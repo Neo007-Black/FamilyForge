@@ -1,0 +1,137 @@
+{
+  "name": "Plywood Panel - Section",
+  "category": "Detail Items",
+  "familyKind": "detail",
+  "mode": "parametric",
+  "description": "Section of a plywood panel as a detail item: outline locked to reference planes so Length and Thickness flex, cross lines for the cut, and a label.",
+  "parameters": [
+    {
+      "name": "Length",
+      "kind": "length",
+      "value": 600,
+      "min": 100
+    },
+    {
+      "name": "Thickness",
+      "kind": "length",
+      "value": 18,
+      "min": 6,
+      "max": 40
+    }
+  ],
+  "materials": [],
+  "planes": [
+    {
+      "name": "Left",
+      "axis": "x",
+      "offset": "-Length/2"
+    },
+    {
+      "name": "Right",
+      "axis": "x",
+      "offset": "Length/2"
+    },
+    {
+      "name": "Top",
+      "axis": "y",
+      "offset": "Thickness"
+    }
+  ],
+  "dimensions": [
+    {
+      "from": "Left",
+      "to": "Right",
+      "param": "Length"
+    },
+    {
+      "from": "Center (Front/Back)",
+      "to": "Top",
+      "param": "Thickness"
+    }
+  ],
+  "equalities": [
+    [
+      "Left",
+      "Center (Left/Right)",
+      "Right"
+    ]
+  ],
+  "solids": [],
+  "symbols": [
+    {
+      "id": "outline",
+      "kind": "polyline",
+      "closed": true,
+      "points": [
+        [
+          "Left",
+          0
+        ],
+        [
+          "Right",
+          0
+        ],
+        [
+          "Right",
+          "Top"
+        ],
+        [
+          "Left",
+          "Top"
+        ]
+      ]
+    },
+    {
+      "id": "cut-1",
+      "kind": "line",
+      "points": [
+        [
+          "-Length/2",
+          0
+        ],
+        [
+          "-Length/2 + Thickness",
+          "Thickness"
+        ]
+      ]
+    },
+    {
+      "id": "cut-2",
+      "kind": "line",
+      "points": [
+        [
+          "Length/2 - Thickness",
+          0
+        ],
+        [
+          "Length/2",
+          "Thickness"
+        ]
+      ]
+    },
+    {
+      "id": "label",
+      "kind": "text",
+      "center": [
+        0,
+        -30
+      ],
+      "text": "PLYWOOD",
+      "height": 2.5
+    }
+  ],
+  "types": [
+    {
+      "name": "18 mm",
+      "values": {
+        "Thickness": 18
+      }
+    },
+    {
+      "name": "25 mm",
+      "values": {
+        "Thickness": 25
+      }
+    }
+  ]
+}

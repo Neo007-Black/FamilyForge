@@ -1,0 +1,1014 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Autodesk.Revit.UI;
+using FamilyForge.Core.AI;
+using FamilyForge.Core.Generation;
+using FamilyForge.Core.Settings;
+using FamilyForge.Core.Spec;
+using FamilyForge.Core.Standards;
+using FamilyForge.Revit.RevitOps;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+namespace FamilyForge.Revit.UI
+{
+    /// <summary>
+    /// One Family Creator window's state and workflow:
+    /// describe → AI spec → validate/repair → temporary Revit build → AI visual review → refine/update → create (save, load, place).
+    /// Runs on the WPF (Revit UI) thread; AI work is awaited, Revit work goes through the dispatcher.
+    /// </summary>
+    public sealed class CreatorSession : IDisposable
+    {
+        private readonly UIApplication _uiapp;
+        private readonly FamilyCreatorWindow _window;
+        private readonly Action<string> _post;
+        private readonly ConcurrentDictionary<string, TaskCompletionSource<JToken>> _pending = new ConcurrentDictionary<string, TaskCompletionSource<JToken>>();
+        private CancellationTokenSource _cts;
+        private readonly Stopwatch _clock = new Stopwatch();
+        /// <summary>Edit existing .rfa: the open family being added to (its title and file), or null for a new family.</summary>
+        private string _editTitle, _editPath;
+
+        // Current draft
+        private Draft _current;
+        private readonly Stack<Draft> _history = new Stack<Draft>();
+        private string _description = "", _units = "metric", _mode = SpecModes.Parametric, _category = "Auto";
+        private readonly HistoryStore _historyStore = new HistoryStore();
+        private bool _simplifiedPlan;
+        private List<AiImage> _references = new List<AiImage>();
+        /// <summary>Images of the 2D plan symbol (a drawing or the user's sketch), kept apart from the 3D references.</summary>
+        private List<AiImage> _symbolRefs = new List<AiImage>();
+
+        private sealed class Draft
+        {
+            public FamilySpec Spec;
+            public ValidationResult Validation;
+            public CheckReport Checks;
+            public BuildReport Build;
+            public ReviewResult Review;
+            public int Attempts;
+            public ChangeSummary Changes;   // what the last update or refine changed
+            public string ChangeRequest;    // the user's words for that change
+        }
+
+        public CreatorSession(UIApplication uiapp, FamilyCreatorWindow window, Action<string> post)
+        {
+            _uiapp = uiapp; _window = window; _post = post;
+        }
+
+        public void Dispose() { try { _cts?.Cancel(); } catch { } }
+
+        // ------------------------------------------------------------------ messaging
+
+        private void Send(string type, object payload = null)
+        {
+            var o = payload == null ? new JObject() : JObject.FromObject(payload);
+            o["type"] = type;
+            _post(o.ToString(Formatting.None));
+        }
+
+        private void Step(string text, string state = "run") =>
+            Send("progress", new { text, state, seconds = Math.Round(_clock.Elapsed.TotalSeconds) });
+
+        public async void OnMessage(string json)
+        {
+            JObject m;
+            try { m = JObject.Parse(json); } catch { return; }
+            string type = (string)m["type"];
+            try
+            {
+                switch (type)
+                {
+                    case "ready": SendInit(); break;
+                    case "generate": await RunAsync(() => GenerateAsync(m)); break;
+                    case "update": await RunAsync(() => UpdateAsync(m)); break;
+                    case "refine": await RunAsync(() => RefineAsync()); break;
+                    case "editExisting": await RunAsync(() => EditExistingAsync(m)); break;
+                    case "pickRfa": await RunAsync(() => PickRfaAsync()); break;
+                    case "refineFix": await RunAsync(() => RefineFixAsync(m)); break;
+                    case "create": await RunAsync(() => CreateAsync(m)); break;
+                    case "previous": Previous(); break;
+                    case "stop": _cts?.Cancel(); Step("Stopping…"); break;
+                    case "renameParam": Rename(m, param: true); break;
+                    case "renameMaterial": Rename(m, param: false); break;
+                    case "saveSettings": SaveSettings(m["settings"] as JObject); break;
+                    case "checkProvider": await CheckProviderAsync(); break;
+                    case "browseFolder": BrowseFolder((string)m["target"], (string)m["current"]); break;
+                    case "openInBrowser": OpenInBrowser((string)m["typeName"]); break;
+                    case "openActivity": OpenFile(ActivityLog.FilePath); break;
+                    case "newWindow": _window.OpenAnother(); break;
+                    case "fullscreen": _window.ToggleFullScreen(m["on"] == null ? (bool?)null : (bool)m["on"]); break;
+                    case "loadSpec": LoadSpec((string)m["json"], (string)m["description"]); break;
+                    case "exportSpec": ExportSpec(); break;
+                    case "openFamily": await OpenFamilyAsync(); break;
+                    case "setParam": SetParam(m); break;
+                    case "symbol": await RunAsync(() => SymbolAsync(m)); break;
+                    case "saveSymbol": await RunAsync(() => SaveSymbolAsync((string)m["name"])); break;
+                    case "suggestSymbols": await RunAsync(() => SuggestSymbolsAsync(m)); break;
+                    case "listModels": await ListModelsAsync((string)m["provider"]); break;
+                    case "templateInfo": await TemplateInfoAsync(); break;
+                    case "browseTemplate": BrowseTemplate(); break;
+                    case "openHistory": OpenHistory((string)m["id"]); break;
+                    case "deleteHistory": _historyStore.Delete((string)m["id"] ?? ""); SendHistory(); break;
+                    case "learn": Learn((string)m["name"]); break;
+                    case "openUrl": OpenUrl((string)m["url"]); break;
+                    case "skipUpdate": { var st = AppSettings.Load(); st.SkipUpdateVersion = (string)m["version"] ?? ""; st.Save(); } break;
+                    case "examples": SendExamples(); break;
+                    case "deleteExample": ExampleLibrary.Delete((string)m["name"]); SendExamples(); break;
+                    case "snapshot":
+                        if (_pending.TryRemove((string)m["id"] ?? "", out var tcs)) tcs.TrySetResult(m["dataUrls"] ?? m["dataUrl"]);
+                        break;
+                }
+            }
+            catch (Exception e) { Send("error", new { message = e.Message }); }
+        }
+
+        private async Task RunAsync(Func<Task> work)
+        {
+            if (_cts != null) { Send("toast", new { message = "Already working — wait or press Stop." }); return; }
+            _cts = new CancellationTokenSource();
+            _clock.Restart();
+            Send("busy", new { busy = true });
+            try { await work(); }
+            catch (OperationCanceledException) { Step("Stopped. The last good version is kept.", "error"); }
+            catch (Exception e)
+            {
+                Step(e.Message, "error");
+                Send("error", new { message = e.Message });
+            }
+            finally
+            {
+                _cts.Dispose(); _cts = null;
+                Send("busy", new { busy = false });
+                SendState();
+            }
+        }
+
+        // ------------------------------------------------------------------ init and settings
+
+        private void SendInit()
+        {
+            var s = AppSettings.Load();
+            Send("init", new
+            {
+                version = typeof(CreatorSession).Assembly.GetName().Version.ToString(3),
+                revit = _uiapp.Application.VersionNumber,
+                categories = new[] { "Auto" }.Concat(Prompts.Categories),
+                settings = SettingsView(s),
+            });
+            SendState();
+            SendHistory();
+            if (_current != null) SendResult(_current);
+            _ = CheckForUpdateAsync();
+        }
+
+        /// <summary>Once a day: is a newer FamilyForge on GitHub Releases? Shows a banner; quiet on any problem.</summary>
+        private async Task CheckForUpdateAsync()
+        {
+            try
+            {
+                var s = AppSettings.Load();
+                string current = typeof(CreatorSession).Assembly.GetName().Version.ToString(3);
+                var r = await UpdateCheck.NewerAsync(current, s);
+                var fresh = AppSettings.Load(); fresh.LastUpdateCheck = s.LastUpdateCheck; fresh.Save();
+                if (r != null) Send("update", new { version = r.Version, page = r.Page, download = r.Download, current });
+            }
+            catch (Exception) { /* an update check never gets in the way */ }
+        }
+
+        private static object SettingsView(AppSettings s) => new
+        {
+            provider = s.Provider.ToString(),
+            model = s.Model,
+            claudePath = s.ClaudePath, codexPath = s.CodexPath, antigravityPath = s.AntigravityPath,
+            hasAnthropicKey = !string.IsNullOrEmpty(s.AnthropicKey),
+            hasOpenAiKey = !string.IsNullOrEmpty(s.OpenAiKey),
+            standardsFolder = s.StandardsFolder, saveFolder = s.SaveFolder,
+            cutVoids = s.CutVoids, timeoutMinutes = s.TimeoutMinutes,
+            theme = string.IsNullOrEmpty(s.Theme) ? "dark" : s.Theme,
+        };
+
+        /// <summary>Partial update: only the fields present in the message change.</summary>
+        private void SaveSettings(JObject j)
+        {
+            if (j == null) return;
+            var s = AppSettings.Load();
+            string Str(string key, string current) => j[key] != null && j[key].Type == JTokenType.String ? ((string)j[key]).Trim() : current;
+            if (j["provider"] != null && Enum.TryParse((string)j["provider"], out AiProviderKind kind)) s.Provider = kind;
+            s.Model = Str("model", s.Model);
+            s.ClaudePath = Str("claudePath", s.ClaudePath);
+            s.CodexPath = Str("codexPath", s.CodexPath);
+            s.AntigravityPath = Str("antigravityPath", s.AntigravityPath);
+            s.StandardsFolder = Str("standardsFolder", s.StandardsFolder);
+            s.SaveFolder = Str("saveFolder", s.SaveFolder);
+            if (j["cutVoids"] != null && j["cutVoids"].Type == JTokenType.Boolean) s.CutVoids = (bool)j["cutVoids"];
+            string theme = Str("theme", s.Theme);
+            if (theme == "dark" || theme == "light" || theme == "system") s.Theme = theme;
+            if (j["timeoutMinutes"] != null && j["timeoutMinutes"].Type == JTokenType.Integer) s.TimeoutMinutes = Math.Max(1, Math.Min(60, (int)j["timeoutMinutes"]));
+            // Keys are only sent when the user typed a new one.
+            if (j["anthropicKey"] != null && j["anthropicKey"].Type == JTokenType.String) s.AnthropicKey = ((string)j["anthropicKey"]).Trim();
+            if (j["openAiKey"] != null && j["openAiKey"].Type == JTokenType.String) s.OpenAiKey = ((string)j["openAiKey"]).Trim();
+            s.Save();
+            Send("settings", new { settings = SettingsView(s) });
+        }
+
+        private async Task CheckProviderAsync()
+        {
+            var s = AppSettings.Load();
+            Send("providerStatus", new { state = "checking", text = "Checking…" });
+            try
+            {
+                using (var cts = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
+                {
+                    string text = await s.CreateProvider().CheckAsync(cts.Token);
+                    Send("providerStatus", new { state = "ok", text });
+                }
+            }
+            catch (Exception e) { Send("providerStatus", new { state = "error", text = e.Message }); }
+        }
+
+        private FamilyGenerator NewGenerator(out AppSettings settings, out FirmStandards standards)
+        {
+            settings = AppSettings.Load();
+            standards = FirmStandards.Load(settings.StandardsFolder);
+            foreach (var w in standards.Warnings) Send("toast", new { message = w });
+            var gen = new FamilyGenerator(settings.CreateProvider(), standards, Math.Min(1, Math.Max(0, settings.MaxRepairAttempts)), TimeSpan.FromMinutes(settings.TimeoutMinutes));
+            gen.Progress += t => Step(t);
+            return gen;
+        }
+
+        // ------------------------------------------------------------------ workflow
+
+        private async Task GenerateAsync(JObject m)
+        {
+            _description = (string)m["description"] ?? "";
+            _editTitle = _editPath = null; Send("editMode", new { title = (string)null });
+            _units = (string)m["units"] == "imperial" ? "imperial" : "metric";
+            _mode = (string)m["mode"] == SpecModes.Complex ? SpecModes.Complex : SpecModes.Parametric;
+            _category = (string)m["category"] ?? "Auto";
+            _simplifiedPlan = (bool?)m["simplifiedPlan"] ?? false;
+            var sym = m["symbol"] as JObject;
+            string symbolSource = ((string)sym?["source"] ?? "none").Trim().ToLowerInvariant();
+            var wanted = symbolSource == "none" ? null : SymbolSettings(sym);
+            string partType = ((string)m["partType"] ?? "").Trim();
+            if (partType.Length > 0 && !_description.Contains("Part Type:")) _description = _description.TrimEnd() + $"\nPart Type: {partType}";
+            _references = ParseImages(m["references"] as JArray);
+            _symbolRefs = wanted == null ? new List<AiImage>() : ParseImages(sym?["references"] as JArray);
+            if (string.IsNullOrWhiteSpace(_description) && _references.Count == 0)
+                throw new InvalidOperationException("Describe the family or attach a reference first.");
+
+            Step($"Preparing references… ({_references.Count + _symbolRefs.Count})", "done");
+            var gen = NewGenerator(out var settings, out _);
+            string request = _description;
+            // A symbol the user saved for this kind of family is used as it is; the AI does not draw one.
+            var saved = wanted != null && symbolSource != "reference" ? SymbolLibrary.Match(_description) : null;
+            if (saved != null)
+                request = request.TrimEnd() + "\nLeave out \"symbols\" and \"planSymbol\": the user's saved 2D symbol is added afterwards.";
+            else if (wanted != null)
+                request = request.TrimEnd() + "\n" + SymbolRequest(symbolSource == "reference" && _symbolRefs.Count > 0, wanted, _references.Count, _symbolRefs.Count);
+
+            var table = TypeTable.Parse((string)m["typeTable"]);
+            if (!table.IsEmpty) request = request.TrimEnd() + "\n" + table.ToPrompt();
+
+            // Critical questions come before the one design attempt: answered, skipped, or none needed.
+            var answers = (m["answers"] as JArray)?.OfType<JObject>()
+                .Select(a => new { q = ((string)a["question"] ?? "").Trim(), a = ((string)a["answer"] ?? "").Trim() })
+                .Where(a => a.q.Length > 0 && a.a.Length > 0).ToList();
+            bool skip = (bool?)m["skipQuestions"] ?? false;
+            if (answers == null && !skip)
+            {
+                var questions = await gen.QuestionsAsync(request, _category, _references.Concat(_symbolRefs).ToList(), settings.Model, _cts.Token);
+                if (questions.Count > 0)
+                {
+                    Send("preQuestions", new { questions });
+                    Step($"{questions.Count} question{(questions.Count > 1 ? "s" : "")} before building · answer them, or skip to use the best guesses.", "done");
+                    return;
+                }
+            }
+            if (answers != null && answers.Count > 0)
+                request = request.TrimEnd() + "\nAnswers to the critical questions (build to match):\n" + string.Join("\n", answers.Select(a => $"- {a.q} → {a.a}"));
+            else if (skip)
+                request = request.TrimEnd() + "\nWhere something is unclear, use your best guess.";
+
+            var own = ExampleLibrary.Matches(_description, _category, _mode);
+            if (own.Count > 0) Step("Using your approved example" + (own.Count > 1 ? "s" : "") + ": " + string.Join(", ", own.Select(e => e.Name)), "done");
+            string estimate = settings.DesignEstimate();
+            if (estimate != null) Step($"Designing · usually {estimate} (from your last runs)", "done");
+            var designClock = Stopwatch.StartNew();
+            var r = await gen.GenerateAsync(new GenerationRequest
+            {
+                Description = request, Mode = _mode, Units = _units, Category = _category,
+                References = _references.Concat(_symbolRefs).ToList(), Model = settings.Model, OwnExamples = own,
+            }, _cts.Token);
+            try { var fresh = AppSettings.Load(); fresh.RecordDesignTime(designClock.Elapsed.TotalSeconds); fresh.Save(); } catch { /* the estimate is a nicety */ }
+            if (saved != null)
+            {
+                r.Spec.Symbols = saved.Symbols;
+                r.Spec.PlanSymbol = new PlanSymbolSpec { Show = wanted.Show, As = saved.As };
+                Step($"2D symbol: your saved '{saved.Name}'.", "done");
+            }
+            else if (wanted != null) KeepSymbolSettings(r.Spec, wanted);
+            if (!table.IsEmpty)
+            {
+                var notes = table.Apply(r.Spec);
+                Step($"Types from your table: {table.Rows.Count} type(s) set" + (notes.Count > 0 ? " · " + string.Join(" ", notes.Take(4)) : ""), notes.Count > 0 ? "error" : "done");
+            }
+            if (_references.Count > 0 && r.Spec.ImageParts != null && r.Spec.ImageParts.Count > 0)
+            {
+                var parts = r.Spec.ImageParts;
+                int est = parts.Count(x => string.Equals(x.Source, "estimated", StringComparison.OrdinalIgnoreCase));
+                var guessed = parts.Where(x => string.Equals(x.Source, "estimated", StringComparison.OrdinalIgnoreCase)).Select(x => x.Part).Take(5).ToList();
+                Step($"{parts.Count} part(s) read from your images" + (est > 0 ? $" · {est} estimated (not clear in the images): {string.Join(", ", guessed)}{(est > guessed.Count ? "…" : "")}" : ""), "done");
+            }
+            Step($"Spec ready after {r.Attempts} attempt(s)", "done");
+
+            // Preview only: nothing is built in Revit until the user clicks Create family.
+            _history.Clear();
+            var draft = NewDraft(r.Spec, r.Attempts);
+            _current = draft;
+            SendResult(draft);
+            Step($"Ready for review · {_clock.Elapsed.TotalMinutes:0}m {_clock.Elapsed.Seconds:00}s" +
+                 ". Check the preview, then Create family builds it in Revit.", "done");
+        }
+
+        private async Task UpdateAsync(JObject m)
+        {
+            if (_current == null) throw new InvalidOperationException("Generate a family first.");
+            string text = (string)m["text"] ?? "";
+            var extra = ParseImages(m["references"] as JArray);
+            if (string.IsNullOrWhiteSpace(text) && extra.Count == 0) throw new InvalidOperationException("Describe the change first.");
+
+            var gen = NewGenerator(out var settings, out _);
+            var refs = _references.Concat(extra).ToList();
+            var r = await gen.ChangeAsync(_current.Spec, text, null, refs, _units, settings.Model, _cts.Token);
+            await ApplyChangeAsync(gen, settings, r, text);
+        }
+
+        /// <summary>
+        /// Refine, step 1: one AI check of clean renders (3D, front, side) against the description and references.
+        /// Runs only when the user presses Refine; the mismatches come back as a list the user can tick and add notes to.
+        /// </summary>
+        private async Task RefineAsync()
+        {
+            if (_current == null) throw new InvalidOperationException("Generate a family first.");
+            Step("Refine: rendering the preview…");
+            var shots = new JArray { new JObject { ["view"] = "3d" }, new JObject { ["view"] = "front" }, new JObject { ["view"] = "side" } };
+            var token = await RequestSnapshotAsync(shots: shots);
+            var renders = new List<AiImage>(); var captions = new List<string>();
+            var names = new[] { "3D view", "Front view", "Side view" };
+            if (token is JArray urls)
+                for (int i = 0; i < urls.Count && i < names.Length; i++)
+                {
+                    string url = (string)urls[i];
+                    if (string.IsNullOrEmpty(url) || !url.StartsWith("data:", StringComparison.Ordinal)) continue;
+                    renders.Add(AiImage.FromDataUrl($"view{i + 1}.jpg", url)); captions.Add(names[i]);
+                }
+            if (renders.Count == 0) throw new InvalidOperationException("The preview could not be rendered for the check.");
+
+            var gen = NewGenerator(out var settings, out _);
+            var r = await gen.ReviewAsync(_current.Spec, _description, _references, renders, settings.Model, _cts.Token, null, null, captions);
+            Send("refineResult", new { good = r.Good, issues = r.Issues, score = r.Score });
+            Step(r.Issues.Count == 0 ? "Refine · no mismatches found" : $"Refine · {r.Issues.Count} mismatch(es) found. Tick the ones to fix, add notes, then Fix.", "done");
+        }
+
+        /// <summary>Refine, step 2: one fix pass for the ticked mismatches plus the user's own notes.</summary>
+        private async Task RefineFixAsync(JObject m)
+        {
+            if (_current == null) throw new InvalidOperationException("Generate a family first.");
+            string notes = ((string)m["notes"] ?? "").Trim();
+            var issues = (m["issues"] as JArray)?.Select(t => (string)t).Where(t => !string.IsNullOrWhiteSpace(t)).ToList() ?? new List<string>();
+            if (issues.Count == 0 && notes.Length == 0) throw new InvalidOperationException("Tick at least one mismatch or write a note.");
+            var gen = NewGenerator(out var settings, out _);
+            var r = await gen.ChangeAsync(_current.Spec, notes, issues, _references, _units, settings.Model, _cts.Token);
+            await ApplyChangeAsync(gen, settings, r, notes.Length > 0 ? notes : "Fix the mismatches found by Refine");
+        }
+
+        /// <summary>
+        /// Compare the size Revit built with the preview's size (first type): each of width, depth and height matches
+        /// within 1% (at least 2 mm), or is reported with both numbers.
+        /// </summary>
+        private void SendSizeCheck(BuildReport build, JArray expected)
+        {
+            if (build?.MeasuredSize == null || expected == null || expected.Count < 3) return;
+            string[] names = { "Width", "Depth", "Height" };
+            var items = new List<object>();
+            int bad = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                double want = (double)expected[i], got = build.MeasuredSize[i];
+                bool ok = Math.Abs(got - want) <= Math.Max(2, 0.01 * Math.Max(Math.Abs(want), Math.Abs(got)));
+                if (!ok) bad++;
+                items.Add(new { name = names[i], ok, preview = Math.Round(want, 1), revit = Math.Round(got, 1) });
+            }
+            Send("sizeCheckRevit", new { items, ok = bad == 0, type = _current?.Spec?.Types?.FirstOrDefault()?.Name });
+            Step(bad == 0 ? "Size check in Revit: width, depth and height match the preview." : $"Size check in Revit: {bad} size(s) differ from the preview (see Size check).", bad == 0 ? "done" : "error");
+        }
+
+        /// <summary>Edit existing .rfa, step 0: pick a family file and open it in Revit as the active document.</summary>
+        private async Task PickRfaAsync()
+        {
+            string path = null;
+            using (var dlg = new System.Windows.Forms.OpenFileDialog { Filter = "Revit family (*.rfa)|*.rfa", Title = "Choose the family to edit" })
+                if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK) path = dlg.FileName;
+            if (path == null) return;
+            Step($"Opening {Path.GetFileName(path)} in Revit…");
+            string title = await App.Dispatcher.InvokeAsync(app => app.OpenAndActivateDocument(path)?.Document?.Title);
+            Send("rfaOpened", new { title });
+            Step($"{title} is open. Describe what to add or change, then press Edit family.", "done");
+        }
+
+        /// <summary>
+        /// Edit existing .rfa: read the family open in Revit, let the AI design only the additions, merged with the
+        /// family's own parameters, planes and types. Create family then builds them into that family and saves it.
+        /// </summary>
+        private async Task EditExistingAsync(JObject m)
+        {
+            string change = ((string)m["description"] ?? "").Trim();
+            _units = (string)m["units"] == "imperial" ? "imperial" : "metric";
+            _mode = (string)m["mode"] == SpecModes.Complex ? SpecModes.Complex : SpecModes.Parametric;
+            _references = ParseImages(m["references"] as JArray);
+            _symbolRefs = new List<AiImage>();
+            if (change.Length == 0 && _references.Count == 0) throw new InvalidOperationException("Describe what to add or change first.");
+            Step("Reading the family open in Revit…");
+            var info = await App.Dispatcher.InvokeAsync(app => FamilyReader.Read(app.ActiveUIDocument?.Document));
+            Step($"Read {info.Title}: {info.Skeleton.Parameters.Count} parameter(s), {info.Skeleton.Planes.Count} named plane(s), {info.Skeleton.Types.Count} type(s).", "done");
+
+            var gen = NewGenerator(out var settings, out _);
+            string skeleton = JObject.FromObject(info.Skeleton, JsonSerializer.Create(new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore })).ToString(Formatting.None);
+            var r = await gen.GenerateAsync(new GenerationRequest
+            {
+                Description = Prompts.EditRequest(info.Summary, skeleton, change), Mode = _mode, Units = _units, Category = info.Category,
+                References = _references, Model = settings.Model, BaseSpec = info.Skeleton,
+            }, _cts.Token);
+            r.Spec.Name = info.Skeleton.Name;
+            _description = change;
+            _category = info.Category;
+            _editTitle = info.Title; _editPath = info.Path;
+            _history.Clear();
+            _current = NewDraft(r.Spec, r.Attempts);
+            SendResult(_current);
+            Send("editMode", new { title = _editTitle });
+            Step($"Additions for {_editTitle} are ready. The preview shows only what will be added. Create family adds them to the open family and saves it.", "done");
+        }
+
+        /// <summary>"Looks right, learn from this": keep the current family as an approved example for similar requests.</summary>
+        private void Learn(string name)
+        {
+            if (_current?.Spec == null) throw new InvalidOperationException("Generate a family first.");
+            name = string.IsNullOrWhiteSpace(name) ? _current.Spec.Name : name.Trim();
+            if (string.IsNullOrWhiteSpace(name)) name = "My family";
+            ExampleLibrary.Save(new SavedExample
+            {
+                Name = name, Category = _current.Spec.Category ?? "", Mode = _mode, Description = _description ?? "",
+                Spec = JObject.FromObject(_current.Spec, JsonSerializer.Create(new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore })),
+            });
+            Send("toast", new { message = $"Learned from '{name}'. Similar requests will follow it." });
+            SendExamples();
+        }
+
+        private void SendExamples() =>
+            Send("examples", new { items = ExampleLibrary.List().Select(e => new { name = e.Name, category = e.Category, mode = e.Mode, saved = e.Saved }) });
+
+        /// <summary>Remembered templates are kept per Revit version ("2023|Pipe Fittings"): a template from a newer Revit cannot be opened by an older one.</summary>
+        private string TemplateKey(string category) => _uiapp.Application.VersionNumber + "|" + category;
+
+        /// <summary>Make the AI's changed spec the current version, show what changed, and check it did what was asked.</summary>
+        private async Task ApplyChangeAsync(FamilyGenerator gen, AppSettings settings, GenerationResult r, string request)
+        {
+            var draft = NewDraft(r.Spec, r.Attempts);
+            draft.Changes = SpecDiff.Compare(_current.Spec, r.Spec);
+            draft.ChangeRequest = request;
+            _history.Push(_current);
+            _current = draft;
+            SendResult(draft);
+            string what = draft.Changes.Empty ? "nothing changed" : $"{draft.Changes.Added.Count + draft.Changes.Changed.Count + draft.Changes.Removed.Count} change(s)";
+            Step($"Updated · {what}", "done");
+        }
+
+        // ------------------------------------------------------------------ 2D plan symbol
+
+        private static PlanSymbolSpec SymbolSettings(JObject j) => new PlanSymbolSpec
+        {
+            Show = (string)j?["show"] == PlanSymbols.With3D ? PlanSymbols.With3D : PlanSymbols.Only,
+            As = (string)j?["as"] == PlanSymbols.Detail ? PlanSymbols.Detail : (string)j?["as"] == PlanSymbols.Annotation ? PlanSymbols.Annotation : PlanSymbols.Lines,
+        };
+
+        /// <summary>What the AI is told about the plan symbol: drawn from the 3D, or traced from the symbol images that follow the 3D references.</summary>
+        private static string SymbolRequest(bool fromImages, PlanSymbolSpec ps, int firstRefs, int symbolRefs)
+        {
+            string settings = $"\"planSymbol\": {{ \"show\": \"{ps.Show}\", \"as\": \"{ps.As}\" }}";
+            if (!fromImages) return $"2D plan symbol: draw one from the 3D with \"symbols\" and set {settings}.";
+            string which = symbolRefs == 1 ? $"Image {firstRefs + 1} is" : $"Images {firstRefs + 1}-{firstRefs + symbolRefs} are";
+            return $"2D plan symbol: {which} the plan symbol to use (a 2D drawing or sketch, not a view of the object). " +
+                   $"Trace its lines, marks and text into \"symbols\", scaled to the family's plan size, and set {settings}.";
+        }
+
+        /// <summary>The user's choices win over the AI's: plan symbol settings are set as chosen.</summary>
+        private void KeepSymbolSettings(FamilySpec spec, PlanSymbolSpec wanted)
+        {
+            spec.PlanSymbol = new PlanSymbolSpec { Show = wanted.Show, As = wanted.As };
+            if (spec.Symbols == null || spec.Symbols.Count == 0)
+            {
+                spec.PlanSymbol = null;
+                Step("The AI drew no 2D symbol; use Redraw under 2D symbol to try again.", "error");
+            }
+        }
+
+        /// <summary>
+        /// The 2D symbol card: change how it shows (no AI), remove it, or have the AI redraw it from the 3D,
+        /// from an image or from a sketch.
+        /// </summary>
+        private async Task SymbolAsync(JObject m)
+        {
+            if (_current == null) throw new InvalidOperationException("Generate a family first.");
+            string action = ((string)m["action"] ?? "").Trim().ToLowerInvariant();
+            var settingsNow = _current.Spec.PlanSymbol ?? SymbolSettings(m);
+            if (action == "settings" || action == "remove" || action == "set")
+            {
+                var spec = _current.Spec.Clone();
+                if (action == "remove") { spec.Symbols = null; spec.PlanSymbol = null; }
+                else if (action == "set")
+                {
+                    // Drawn in the sketch over the family's plan (or on the printed-size grid): used as it is, no AI.
+                    spec.Symbols = (m["symbols"] as JArray)?.ToObject<List<SymbolSpec>>() ?? new List<SymbolSpec>();
+                    if (spec.Symbols.Count == 0) throw new InvalidOperationException("Draw the symbol first.");
+                    spec.PlanSymbol = SymbolSettings(m);
+                }
+                else if (spec.PlanSymbol != null) spec.PlanSymbol = SymbolSettings(m);
+                else return;
+                var v = SpecValidator.Validate(spec);
+                if (!v.Ok) { Send("toast", new { message = v.Errors.First() }); SendResult(_current); return; }
+                var draft = NewDraft(spec, _current.Attempts);
+                draft.Changes = SpecDiff.Compare(_current.Spec, spec);
+                draft.ChangeRequest = action == "remove" ? "Remove the 2D symbol" : action == "set" ? "2D symbol from your sketch" : "2D symbol settings";
+                draft.Review = _current.Review;
+                _history.Push(_current);
+                _current = draft;
+                SendResult(draft);
+                string asText = spec.PlanSymbol?.As == PlanSymbols.Detail ? "a detail item" : spec.PlanSymbol?.As == PlanSymbols.Annotation ? "a generic annotation" : "symbolic lines";
+                Step(action == "remove" ? "2D symbol removed." : $"2D symbol{(action == "set" ? $" from your sketch ({spec.Symbols.Count} items)" : "")}: {(spec.PlanSymbol.Show == PlanSymbols.Only ? "symbol only" : "symbol and 3D")} in plan, as {asText}.", "done");
+                return;
+            }
+            var images = action == "redraw" ? new List<AiImage>() : ParseImages(m["references"] as JArray);
+            if (action != "redraw" && images.Count == 0) throw new InvalidOperationException("Attach an image or draw a sketch of the symbol first.");
+            if (images.Count > 0) _symbolRefs = images;
+            var gen = NewGenerator(out var settings, out _);
+            Step(action == "redraw" ? "Redrawing the 2D symbol…" : "Tracing the 2D symbol…");
+            string text = "Replace the 2D plan symbol (\"symbols\") and change nothing else. " +
+                          SymbolRequest(images.Count > 0, settingsNow, _references.Count, images.Count);
+            var r = await gen.ChangeAsync(_current.Spec, text, null, _references.Concat(images).ToList(), _units, settings.Model, _cts.Token);
+            KeepSymbolSettings(r.Spec, settingsNow);
+            await ApplyChangeAsync(gen, settings, r, action == "redraw" ? "Redraw the 2D symbol" : "2D symbol from your " + (action == "sketch" ? "sketch" : "image"));
+        }
+
+        /// <summary>
+        /// "Save as my symbol": takes the symbol you fixed in Revit (the open "&lt;family&gt; - Plan Tag/Plan Symbol", or the
+        /// active annotation or detail item family) or, when none is open, the current family's symbol, and keeps it in your
+        /// library. The current family takes it too. Next time a family whose description names it is made, it is used.
+        /// </summary>
+        private async Task SaveSymbolAsync(string name)
+        {
+            if (_current == null) throw new InvalidOperationException("Generate a family first.");
+            name = (name ?? "").Trim();
+            if (name.Length == 0) throw new InvalidOperationException("Give the symbol a name.");
+            string familyName = string.IsNullOrWhiteSpace(_current.Spec.Name) ? null : _current.Spec.Name;
+            var fromRevit = await App.Dispatcher.InvokeAsync(app =>
+            {
+                var d = SymbolReader.Find(app, familyName);
+                return d == null ? null : new { title = d.Title, kind = SymbolReader.KindOf(d), symbols = SymbolReader.Read(d) };
+            });
+            List<SymbolSpec> symbols;
+            string kind, source;
+            if (fromRevit != null && fromRevit.symbols.Count > 0)
+            { symbols = fromRevit.symbols; kind = fromRevit.kind; source = $"'{fromRevit.title}' in Revit"; }
+            else
+            {
+                symbols = _current.Spec.Symbols ?? new List<SymbolSpec>();
+                kind = _current.Spec.PlanSymbol?.As ?? PlanSymbols.Lines;
+                source = "this family";
+            }
+            if (symbols.Count == 0) throw new InvalidOperationException("There is no symbol to save: open the fixed Plan Tag family in Revit, or add a 2D symbol first.");
+            var entry = new SavedSymbol { Name = name, As = kind, Symbols = symbols };
+            SymbolLibrary.Save(entry);
+
+            // The family on screen takes the saved symbol too, so the next Create family uses it.
+            var spec = _current.Spec.Clone();
+            spec.Symbols = JArray.FromObject(symbols).ToObject<List<SymbolSpec>>();
+            spec.PlanSymbol = new PlanSymbolSpec { Show = _current.Spec.PlanSymbol?.Show ?? PlanSymbols.Only, As = kind };
+            var v = SpecValidator.Validate(spec);
+            if (v.Ok)
+            {
+                var draft = NewDraft(spec, _current.Attempts);
+                draft.Changes = SpecDiff.Compare(_current.Spec, spec);
+                draft.ChangeRequest = $"2D symbol from {source}";
+                _history.Push(_current);
+                _current = draft;
+                SendResult(draft);
+            }
+            Send("toast", new { message = $"Saved '{name}' ({symbols.Count} items) from {source}." });
+            Step($"Saved your symbol '{name}' from {source}. Families whose description says \"{name}\" will use it.", "done");
+        }
+
+        private readonly List<string> _suggested = new List<string>();
+
+        /// <summary>
+        /// "Ready-made symbols" (only when the user asks): your saved symbols that match this family, then 3-5 standard
+        /// symbols the AI draws for it. "More" asks for different ones.
+        /// </summary>
+        private async Task SuggestSymbolsAsync(JObject m)
+        {
+            if (_current == null) throw new InvalidOperationException("Generate a family first.");
+            string asWhat = (string)m["as"] == PlanSymbols.Annotation ? PlanSymbols.Annotation : (string)m["as"] == PlanSymbols.Detail ? PlanSymbols.Detail : PlanSymbols.Lines;
+            bool more = (bool?)m["more"] ?? false;
+            if (!more) _suggested.Clear();
+            var items = new JArray();
+            if (!more)
+                foreach (var s in SymbolLibrary.Matches($"{_current.Spec.Name} {_description}").Where(s => s.As == asWhat).Take(4))
+                    items.Add(new JObject { ["name"] = s.Name, ["source"] = "mine", ["as"] = s.As, ["symbols"] = JArray.FromObject(s.Symbols) });
+            var gen = NewGenerator(out var settings, out _);
+            var ai = await gen.SuggestSymbolsAsync(_current.Spec, _description, asWhat, _suggested, settings.Model, _cts.Token);
+            foreach (var s in ai)
+            {
+                _suggested.Add(s.Name);
+                items.Add(new JObject { ["name"] = s.Name, ["source"] = "ai", ["as"] = s.As, ["symbols"] = JArray.FromObject(s.Symbols) });
+            }
+            Send("symbolSuggestions", new { items, more });
+            Step(items.Count == 0 ? "No ready-made symbols came back; try More or draw one." : $"{items.Count} ready-made symbol(s) · click one to use it.", items.Count == 0 ? "error" : "done");
+        }
+
+        private Draft NewDraft(FamilySpec spec, int attempts)
+        {
+            var v = SpecValidator.Validate(spec);
+            return new Draft { Spec = spec, Validation = v, Checks = SpecChecks.Run(spec, v), Attempts = attempts };
+        }
+
+        private static List<string> RevitProblems(BuildReport b)
+        {
+            if (b == null) return new List<string>();
+            return b.Errors.Concat(b.Warnings.Where(w => w.Contains("does not flex") || w.Contains("skipped")
+                || w.Contains("could not be created") || w.Contains("were not created"))).Select(w => "Revit: " + w).ToList();
+        }
+
+        private void Previous()
+        {
+            if (_cts != null || _history.Count == 0) return;
+            _current = _history.Pop();
+            SendResult(_current);
+            Step("Returned to the previous version.", "done");
+            SendState();
+        }
+
+        /// <summary>The only step that touches Revit: build into the open family or a template, save, load, place.</summary>
+        private async Task CreateAsync(JObject m)
+        {
+            if (_current?.Spec == null) throw new InvalidOperationException("Generate a family first.");
+            if (m["simplifiedPlan"] != null) _simplifiedPlan = (bool)m["simplifiedPlan"]; // the switch as it is now, also for loaded specs
+            var settings = AppSettings.Load();
+            var standards = FirmStandards.Load(settings.StandardsFolder);
+            string name = ((string)m["familyName"] ?? "").Trim();
+            if (name.Length == 0) name = standards.FamilyName(_current.Spec.Category, _current.Spec.Name);
+            string folder = ((string)m["folder"] ?? "").Trim();
+            if (folder.Length == 0) folder = standards.Config.SaveFolder ?? settings.SaveFolder;
+            if (string.IsNullOrWhiteSpace(folder))
+                folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "FamilyForge");
+            bool intoActive = (string)m["buildInto"] == "active" || _editTitle != null;
+            if (_editTitle != null)
+            {
+                var activeTitle = await App.Dispatcher.InvokeAsync(app => app.ActiveUIDocument?.Document?.Title);
+                if (!string.Equals(activeTitle, _editTitle, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"Make {_editTitle} the active window in Revit first: the additions go into it.");
+                if (!string.IsNullOrEmpty(_editPath)) { folder = Path.GetDirectoryName(_editPath); name = Path.GetFileNameWithoutExtension(_editPath); }
+            }
+            string templatePath = intoActive ? null : ((string)m["templatePath"] ?? "").Trim();
+            if (string.IsNullOrEmpty(templatePath)) templatePath = null;
+            if (templatePath != null)
+            {
+                settings.TemplateByCategory[TemplateKey(_current.Spec.Category ?? "Generic Models")] = templatePath;
+                settings.Save();
+            }
+
+            Step(intoActive ? "Building into the open family…" : $"Building from {(templatePath != null ? Path.GetFileName(templatePath) : "the default template")}…");
+            var spec = _current.Spec;
+            var build = await App.Dispatcher.InvokeAsync(app =>
+            {
+                var opt = new BuildOptions
+                {
+                    Imperial = _units == "imperial", SimplifiedPlan = _simplifiedPlan, SaveFolder = folder, FileName = name,
+                    ExportImage = false, TemplatePath = templatePath, CutVoids = settings.CutVoids,
+                };
+                if (intoActive)
+                {
+                    var doc = app.ActiveUIDocument?.Document;
+                    if (doc == null || !doc.IsFamilyDocument) throw new InvalidOperationException("No family is open in Revit. Open a family template, or choose a template file.");
+                    opt.TargetDocument = doc;
+                }
+                return new FamilyBuilder(app.Application, spec, opt).Build();
+            });
+            _current.Build = build;
+            SendResult(_current);
+            SendSizeCheck(build, m["expectedSize"] as JArray);
+            if (!build.Ok)
+            {
+                Step("Revit could not build it. The problems are listed under Checks; press Refine to let the AI fix them.", "error");
+                return;
+            }
+            Step($"Saved {Path.GetFileName(build.RfaPath)} · {build.FormCount} forms", "done");
+
+            Step("Loading into the project…");
+            string msg = await App.Dispatcher.InvokeAsync(app => ProjectOps.LoadAndPlace(app, build.RfaPath));
+            _lastSaved = build.RfaPath;
+            Send("created", new { message = msg, path = build.RfaPath });
+            Step(msg, "done");
+            await SaveToHistoryAsync(name, build.RfaPath);
+            if (RevitProblems(build).Count > 0)
+                Step("Revit reported warnings (see Checks). Describe the fix in Change with AI, then Create family again.", "error");
+        }
+
+        /// <summary>The created version is the approved one: keep it in the five-family history.</summary>
+        private async Task SaveToHistoryAsync(string name, string rfaPath)
+        {
+            try
+            {
+                string thumb = (string)(await RequestSnapshotAsync(thumbnail: true) as JValue);
+                _historyStore.Save(new HistoryEntry
+                {
+                    Name = name, Category = _current.Spec.Category, Mode = _current.Spec.Mode, Units = _units,
+                    Description = _description, RfaPath = rfaPath, Thumbnail = thumb, Spec = _current.Spec.Clone(),
+                });
+                SendHistory();
+            }
+            catch (Exception e) { Send("toast", new { message = "Could not save to history: " + e.Message }); }
+        }
+
+        private void SendHistory() => Send("history", new { items = _historyStore.List() });
+
+        private void OpenHistory(string id)
+        {
+            if (_cts != null) { Send("toast", new { message = "Busy — wait or press Stop." }); return; }
+            var e = _historyStore.Get(id ?? "") ?? throw new InvalidOperationException("That family is no longer in the history.");
+            var v = SpecValidator.Validate(e.Spec);
+            _description = e.Description ?? "";
+            _units = e.Units == "imperial" ? "imperial" : "metric";
+            _mode = e.Spec.Mode;
+            _lastSaved = e.RfaPath;
+            _history.Clear();
+            _current = new Draft { Spec = e.Spec, Validation = v, Checks = SpecChecks.Run(e.Spec, v) };
+            Send("historyOpened", new { name = e.Name, description = _description, units = _units, rfaPath = e.RfaPath });
+            SendResult(_current);
+            Step($"Opened '{e.Name}' from history (approved {e.SavedAt:g}).", "done");
+            SendState();
+        }
+
+        private async Task ListModelsAsync(string provider)
+        {
+            var s = AppSettings.Load();
+            if (Enum.TryParse(provider, out AiProviderKind kind)) s.Provider = kind;
+            try
+            {
+                using (var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40)))
+                {
+                    var models = await s.CreateProvider().ListModelsAsync(cts.Token);
+                    Send("models", new { provider = s.Provider.ToString(), models });
+                }
+            }
+            catch (Exception e) { Send("models", new { provider = s.Provider.ToString(), models = new string[0], error = e.Message }); }
+        }
+
+        /// <summary>What the "Build into" control needs: the open family (if any) and the .rft files on this PC.</summary>
+        private async Task TemplateInfoAsync()
+        {
+            var info = await App.Dispatcher.InvokeAsync(app =>
+            {
+                var doc = app.ActiveUIDocument?.Document;
+                int forms = 0;
+                if (doc != null && doc.IsFamilyDocument)
+                    forms = new Autodesk.Revit.DB.FilteredElementCollector(doc).OfClass(typeof(Autodesk.Revit.DB.GenericForm)).GetElementCount();
+                return new
+                {
+                    activeTitle = doc != null && doc.IsFamilyDocument ? doc.Title : null,
+                    activeForms = forms,
+                    root = app.Application.FamilyTemplatePath,
+                };
+            });
+            var templates = await Task.Run(() => FindTemplates(info.root));
+            var settings = AppSettings.Load();
+            string remembered = null;
+            if (_current?.Spec?.Category != null) settings.TemplateByCategory.TryGetValue(TemplateKey(_current.Spec.Category), out remembered);
+            // A template remembered from another Revit version may be too new to open here: only offer ones under this Revit's template folders.
+            if (remembered != null && !templates.Any(t => string.Equals((string)t.GetType().GetProperty("path").GetValue(t), remembered, StringComparison.OrdinalIgnoreCase))) remembered = null;
+            Send("templates", new { active = info.activeTitle, activeForms = info.activeForms, templates, remembered });
+        }
+
+        private static List<object> FindTemplates(string root)
+        {
+            var list = new List<object>();
+            try
+            {
+                if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return list;
+                var parent = Directory.GetParent(root.TrimEnd('\\'))?.FullName ?? root;
+                foreach (var f in Directory.EnumerateFiles(parent, "*.rft", SearchOption.AllDirectories).Take(600))
+                    list.Add(new { name = Path.GetFileNameWithoutExtension(f), folder = Path.GetFileName(Path.GetDirectoryName(f)), path = f });
+            }
+            catch { /* unreadable folders are skipped */ }
+            return list;
+        }
+
+        private void BrowseTemplate()
+        {
+            using (var dlg = new System.Windows.Forms.OpenFileDialog { Filter = "Revit family template (*.rft)|*.rft", Title = "Choose a family template" })
+            {
+                if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                    Send("templatePicked", new { path = dlg.FileName, name = Path.GetFileNameWithoutExtension(dlg.FileName) });
+            }
+        }
+
+        private string _lastSaved;
+
+        private async Task OpenFamilyAsync()
+        {
+            if (string.IsNullOrEmpty(_lastSaved) || !File.Exists(_lastSaved)) throw new InvalidOperationException("Create the family first.");
+            string path = _lastSaved;
+            await App.Dispatcher.InvokeAsync(app => ProjectOps.OpenInFamilyEditor(app, path));
+        }
+
+        /// <summary>Ask the preview for images: one (string) or one per view (array), or null after 15 s.</summary>
+        private async Task<JToken> RequestSnapshotAsync(bool thumbnail = false, string[] views = null, JArray shots = null)
+        {
+            string id = Guid.NewGuid().ToString("N");
+            var tcs = new TaskCompletionSource<JToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _pending[id] = tcs;
+            Send("snapshotRequest", new { id, thumbnail, views, shots });
+            var done = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(30)));
+            _pending.TryRemove(id, out _);
+            return done == tcs.Task ? tcs.Task.Result : null;
+        }
+
+        // ------------------------------------------------------------------ results
+
+        private void SendResult(Draft d)
+        {
+            var standards = FirmStandards.Load(AppSettings.Load().StandardsFolder);
+            Send("result", new
+            {
+                spec = JObject.FromObject(d.Spec),
+                scene = PreviewScene.Build(d.Spec),
+                checks = d.Checks,
+                build = d.Build?.ToJson(),
+                review = d.Review,
+                familyName = standards.FamilyName(d.Spec.Category, d.Spec.Name),
+                attempts = d.Attempts,
+                changes = d.Changes == null || d.Changes.Empty && d.ChangeRequest == null ? null : d.Changes,
+                changeRequest = d.ChangeRequest,
+            });
+        }
+
+        private void SendState() => Send("state", new
+        {
+            busy = _cts != null, canPrevious = _history.Count > 0, hasDraft = _current != null,
+            versions = _current == null ? 0 : _history.Count + 1,
+        });
+
+        private void Rename(JObject m, bool param)
+        {
+            if (_current == null) return;
+            var spec = _current.Spec.Clone();
+            if (param) SpecEdits.RenameParameter(spec, (string)m["old"], (string)m["new"]);
+            else SpecEdits.RenameMaterial(spec, (string)m["old"], (string)m["new"]);
+            var v = SpecValidator.Validate(spec);
+            if (!v.Ok) throw new InvalidOperationException(string.Join("\n", v.Errors));
+            // Renames do not change geometry; the next build or Create family applies them.
+            _current.Spec = spec; _current.Validation = v; _current.Checks = SpecChecks.Run(spec, v);
+            SendResult(_current);
+        }
+
+        /// <summary>A slider was released: store the value in the chosen type (the preview already shows it).</summary>
+        private void SetParam(JObject m)
+        {
+            if (_current == null) return;
+            if (_cts != null) { Send("toast", new { message = "Busy — the value was not saved." }); SendResult(_current); return; }
+            string typeName = (string)m["type"], name = (string)m["name"];
+            var spec = _current.Spec.Clone();
+            var p = spec.Parameters.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (p == null || !string.IsNullOrWhiteSpace(p.Formula)) return;
+            if (p.Kind == ParamKinds.YesNo)
+            {
+                if (m["value"]?.Type != JTokenType.Boolean) return;
+                bool on = (bool)m["value"];
+                var yt = spec.Types.FirstOrDefault(t => t.Name == typeName) ?? spec.Types[0];
+                yt.Values[p.Name] = on;
+                if (spec.Types.Count == 1) p.Value = on;
+                var yv = SpecValidator.Validate(spec);
+                if (!yv.Ok) { SendResult(_current); return; }
+                _current = new Draft { Spec = spec, Validation = yv, Checks = SpecChecks.Run(spec, yv), Attempts = _current.Attempts, Review = _current.Review, Changes = _current.Changes, ChangeRequest = _current.ChangeRequest };
+                SendResult(_current);
+                return;
+            }
+            double value = (double?)m["value"] ?? double.NaN;
+            if (double.IsNaN(value) || double.IsInfinity(value)) return;
+            if (p.Kind == ParamKinds.Integer) value = Math.Round(value);
+            var type = spec.Types.FirstOrDefault(t => t.Name == typeName) ?? spec.Types[0];
+            type.Values[p.Name] = value;
+            if (spec.Types.Count == 1) p.Value = value; // single type: keep the default in step
+
+            var v = SpecValidator.Validate(spec);
+            if (!v.Ok)
+            {
+                Send("toast", new { message = $"{p.Name} = {value:0.#} does not work: {v.Errors.First()}" });
+                SendResult(_current); // snap the slider back
+                return;
+            }
+            var review = _current.Review;
+            _current = new Draft { Spec = spec, Validation = v, Checks = SpecChecks.Run(spec, v), Attempts = _current.Attempts, Review = review, Changes = _current.Changes, ChangeRequest = _current.ChangeRequest };
+            SendResult(_current);
+        }
+
+        private void LoadSpec(string json, string description = null)
+        {
+            if (description != null) _description = description;
+            _editTitle = _editPath = null; Send("editMode", new { title = (string)null });
+            var spec = JsonExtract.FirstObject(json).ToObject<FamilySpec>();
+            var v = SpecValidator.Validate(spec);
+            if (!v.Ok) throw new InvalidOperationException("The spec is not valid:\n" + string.Join("\n", v.Errors.Take(10)));
+            _mode = spec.Mode;
+            _history.Clear();
+            _current = new Draft { Spec = spec, Validation = v, Checks = SpecChecks.Run(spec, v) };
+            SendResult(_current);
+            Step("Spec loaded. Review the preview, then Create family builds it in Revit.", "done");
+            SendState();
+        }
+
+        private void ExportSpec()
+        {
+            if (_current == null) return;
+            using (var dlg = new System.Windows.Forms.SaveFileDialog { Filter = "FamilyForge spec (*.json)|*.json", FileName = U.SafeFileName(_current.Spec.Name) + ".json" })
+            {
+                if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
+                File.WriteAllText(dlg.FileName, _current.Spec.ToJson());
+                Send("toast", new { message = "Spec saved to " + dlg.FileName });
+            }
+        }
+
+        // ------------------------------------------------------------------ helpers
+
+        private static List<AiImage> ParseImages(JArray arr)
+        {
+            var list = new List<AiImage>();
+            if (arr == null) return list;
+            foreach (var r in arr)
+            {
+                string url = (string)r["dataUrl"];
+                if (string.IsNullOrEmpty(url)) continue;
+                var img = AiImage.FromDataUrl((string)r["name"] ?? "reference.png", url);
+                if (img.Bytes.Length > 15 * 1024 * 1024) throw new InvalidOperationException($"'{img.Name}' is larger than 15 MB.");
+                list.Add(img);
+            }
+            if (list.Count > 8) throw new InvalidOperationException("Attach at most 8 references.");
+            return list;
+        }
+
+        private void BrowseFolder(string target, string current)
+        {
+            using (var dlg = new System.Windows.Forms.FolderBrowserDialog { SelectedPath = Directory.Exists(current) ? current : "" })
+            {
+                if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK)
+                    Send("folder", new { target, path = dlg.SelectedPath });
+            }
+        }
+
+        private void OpenInBrowser(string typeName)
+        {
+            if (_current == null) return;
+            string dir = Path.Combine(Path.GetTempPath(), "FamilyForge", "previews", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            string web = Path.Combine(App.AssemblyFolder, "web");
+            // One self-contained file: browsers refuse local ES-module imports from file:// pages.
+            var data = new JObject { ["scene"] = PreviewScene.Build(_current.Spec), ["type"] = typeName };
+            string html = File.ReadAllText(Path.Combine(web, "viewer.html"))
+                .Replace("/*__STYLES__*/", File.ReadAllText(Path.Combine(web, "styles.css")))
+                .Replace("//__GEOM__", File.ReadAllText(Path.Combine(web, "geom.js")))
+                .Replace("//__PREVIEW__", File.ReadAllText(Path.Combine(web, "preview.js")))
+                .Replace("//__DATA__", "window.FF_DATA = " + data.ToString(Formatting.None).Replace("</", "<\\/") + ";");
+            string file = Path.Combine(dir, "preview.html");
+            File.WriteAllText(file, html);
+            OpenFile(file);
+        }
+
+        /// <summary>Only web links (update page, help) open in the browser.</summary>
+        private static void OpenUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url) || !(url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))) return;
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+        }
+
+        private static void OpenFile(string path)
+        {
+            if (!File.Exists(path)) return;
+            Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+        }
+    }
+}

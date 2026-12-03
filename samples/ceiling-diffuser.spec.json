@@ -1,0 +1,28 @@
+{
+  "name": "Ceiling Diffuser - Square Face Round Neck",
+  "category": "Air Terminals",
+  "mode": "complex",
+  "description": "595 x 595 square-face ceiling diffuser with stepped cones and a round neck on top; supply-air duct connector on the neck, sized by Neck Diameter.",
+  "parameters": [
+    { "name": "Neck Diameter", "kind": "length", "value": 250, "min": 150, "max": 400 },
+    { "name": "Face Material", "kind": "material", "value": "Powder Coat White" }
+  ],
+  "materials": [
+    { "name": "Powder Coat White", "color": "#F2F2EF", "param": "Face Material" },
+    { "name": "Galvanised Steel", "color": "#B7BCC1" }
+  ],
+  "solids": [
+    { "id": "face", "kind": "box", "material": "Powder Coat White", "x": [-297.5, 297.5], "y": [-297.5, 297.5], "z": [-20, 0], "fillet": 4 },
+    { "id": "cones", "kind": "loft", "material": "Powder Coat White", "sections": [
+        { "z": -60, "size": [300, 300] }, { "z": -20, "size": [540, 540] } ], "detail": ["medium", "fine"] },
+    { "id": "plenum", "kind": "box", "material": "Galvanised Steel", "x": [-280, 280], "y": [-280, 280], "z": [0, 180] },
+    { "id": "neck", "kind": "cylinder", "material": "Galvanised Steel", "axis": "z", "center": [0, 0], "radius": "Neck Diameter / 2", "range": [180, 260] }
+  ],
+  "connectors": [
+    { "id": "supply", "domain": "duct", "system": "SupplyAir", "at": [0, 0, 260], "direction": "+z", "diameter": "Neck Diameter", "flow": "in", "label": "Supply air" }
+  ],
+  "types": [
+    { "name": "Neck 250", "values": { "Neck Diameter": 250 } },
+    { "name": "Neck 315", "values": { "Neck Diameter": 315 } }
+  ]
+}

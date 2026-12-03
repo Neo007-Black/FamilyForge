@@ -1,0 +1,29 @@
+{
+  "name": "Kitchen Faucet Single Lever",
+  "category": "Plumbing Fixtures",
+  "mode": "complex",
+  "description": "Deck-mounted single-lever kitchen faucet with a swept J spout, side lever and rounded deck plate.",
+  "parameters": [
+    { "name": "Finish Material", "kind": "material", "value": "Chrome - Polished" },
+    { "name": "Aerator Material", "kind": "material", "value": "Plastic - Black" },
+    { "name": "Spout Reach", "kind": "length", "value": 150 }
+  ],
+  "materials": [
+    { "name": "Chrome - Polished", "color": "#C9CDD2", "param": "Finish Material" },
+    { "name": "Plastic - Black", "color": "#1B1C1F", "param": "Aerator Material" }
+  ],
+  "solids": [
+    { "id": "deck_plate", "kind": "box", "material": "Chrome - Polished", "fillet": 20, "x": [-40, 40], "y": [-40, 40], "z": [0, 6] },
+    { "id": "body", "kind": "revolve", "material": "Chrome - Polished", "center": [0, 0],
+      "profile": [[0, 6], [28, 6], [28, 14], [22, 22], [20, 70], [0, 70]] },
+    { "id": "spout", "kind": "sweep", "material": "Chrome - Polished", "radius": 11, "bend": 50,
+      "path": [[0, 0, 60], [0, 0, 250], [0, "-Spout Reach", 250], [0, "-Spout Reach", 185]] },
+    { "id": "aerator", "kind": "cylinder", "material": "Plastic - Black", "axis": "z", "center": [0, "-Spout Reach"], "radius": 13, "range": [172, 190] },
+    { "id": "lever_hub", "kind": "cylinder", "material": "Chrome - Polished", "axis": "x", "center": [0, 50], "radius": 12, "range": [18, 34] },
+    { "id": "lever", "kind": "sweep", "material": "Chrome - Polished", "size": [14, 8], "bend": 25,
+      "path": [[30, 0, 50], [70, 0, 64], [120, 0, 66]] }
+  ],
+  "types": [
+    { "name": "Standard", "values": {} }
+  ]
+}

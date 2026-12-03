@@ -1,0 +1,45 @@
+{
+  "name": "Wall Grille - Vertical Blades",
+  "category": "Air Terminals",
+  "mode": "parametric",
+  "description": "Wall grille with a 30 mm frame and vertical blades at 42 mm pitch. The blade count follows the width (Revit array labelled with Blade Count).",
+  "parameters": [
+    { "name": "Width", "kind": "length", "value": 600 },
+    { "name": "Height", "kind": "length", "value": 300 },
+    { "name": "Depth", "kind": "length", "value": 40 },
+    { "name": "Blade Count", "kind": "integer", "formula": "rounddown((Width - 63) / 42) + 1" },
+    { "name": "Frame Material", "kind": "material", "value": "Powder Coat White" },
+    { "name": "Blade Material", "kind": "material", "value": "Aluminium" }
+  ],
+  "materials": [
+    { "name": "Powder Coat White", "color": "#F2F2EF", "param": "Frame Material" },
+    { "name": "Aluminium", "color": "#C4C8CC", "param": "Blade Material" },
+    { "name": "Black Interior", "color": "#202124" }
+  ],
+  "planes": [
+    { "name": "Left", "axis": "x", "offset": "-Width/2" },
+    { "name": "Right", "axis": "x", "offset": "Width/2" },
+    { "name": "Front", "axis": "y", "offset": "-Depth/2" },
+    { "name": "Back", "axis": "y", "offset": "Depth/2" },
+    { "name": "Top", "axis": "z", "offset": "Height" }
+  ],
+  "dimensions": [
+    { "from": "Left", "to": "Right", "param": "Width" },
+    { "from": "Front", "to": "Back", "param": "Depth" },
+    { "from": "Ref. Level", "to": "Top", "param": "Height" }
+  ],
+  "equalities": [ ["Left", "Center (Left/Right)", "Right"], ["Front", "Center (Front/Back)", "Back"] ],
+  "solids": [
+    { "id": "frame-left", "kind": "box", "material": "Powder Coat White", "x": ["Left", "-Width/2 + 30"], "y": ["Front", "Back"], "z": ["Ref. Level", "Top"] },
+    { "id": "frame-right", "kind": "box", "material": "Powder Coat White", "x": ["Width/2 - 30", "Right"], "y": ["Front", "Back"], "z": ["Ref. Level", "Top"] },
+    { "id": "frame-bottom", "kind": "box", "material": "Powder Coat White", "x": ["-Width/2 + 30", "Width/2 - 30"], "y": ["Front", "Back"], "z": ["Ref. Level", 30] },
+    { "id": "frame-top", "kind": "box", "material": "Powder Coat White", "x": ["-Width/2 + 30", "Width/2 - 30"], "y": ["Front", "Back"], "z": ["Height - 30", "Top"] },
+    { "id": "backing", "kind": "box", "material": "Black Interior", "x": ["-Width/2 + 30", "Width/2 - 30"], "y": ["Depth/2 - 4", "Back"], "z": [30, "Height - 30"], "detail": ["medium", "fine"] },
+    { "id": "blade", "kind": "box", "material": "Aluminium", "x": ["-Width/2 + 30", "-Width/2 + 33"], "y": ["-Depth/2 + 4", "Depth/2 - 8"], "z": [30, "Height - 30"],
+      "repeat": { "count": "Blade Count", "step": [42, 0, 0] }, "detail": ["medium", "fine"] }
+  ],
+  "types": [
+    { "name": "600 x 300", "values": { "Width": 600, "Height": 300 } },
+    { "name": "900 x 300", "values": { "Width": 900, "Height": 300 } }
+  ]
+}

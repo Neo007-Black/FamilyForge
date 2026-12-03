@@ -1,0 +1,243 @@
+{
+  "name": "Base Unit - Visibility Demo",
+  "category": "Casework",
+  "mode": "complex",
+  "description": "600 x 560 x 870 mm base unit showing Revit visibility: a simple box at Coarse, the detailed unit at Medium and Fine, the handle only at Fine and switched by a yes/no parameter, and a door swing drawn in plan.",
+  "parameters": [
+    {
+      "name": "Show Handle",
+      "kind": "yesno",
+      "value": true
+    },
+    {
+      "name": "Show Plinth",
+      "kind": "yesno",
+      "value": true
+    },
+    {
+      "name": "Carcass Material",
+      "kind": "material",
+      "value": "Laminate - White"
+    },
+    {
+      "name": "Handle Material",
+      "kind": "material",
+      "value": "Brushed Steel"
+    },
+    {
+      "name": "Plinth Material",
+      "kind": "material",
+      "value": "Plinth Grey"
+    }
+  ],
+  "materials": [
+    {
+      "name": "Laminate - White",
+      "color": "#EDEBE6",
+      "param": "Carcass Material"
+    },
+    {
+      "name": "Brushed Steel",
+      "color": "#A9ADB2",
+      "param": "Handle Material"
+    },
+    {
+      "name": "Plinth Grey",
+      "color": "#5A5D61",
+      "param": "Plinth Material"
+    }
+  ],
+  "solids": [
+    {
+      "id": "standin",
+      "kind": "box",
+      "material": "Laminate - White",
+      "x": [
+        -300,
+        300
+      ],
+      "y": [
+        -280,
+        280
+      ],
+      "z": [
+        0,
+        870
+      ],
+      "detail": [
+        "coarse"
+      ]
+    },
+    {
+      "id": "plinth",
+      "kind": "box",
+      "material": "Plinth Grey",
+      "x": [
+        -290,
+        290
+      ],
+      "y": [
+        -230,
+        270
+      ],
+      "z": [
+        0,
+        100
+      ],
+      "detail": [
+        "medium",
+        "fine"
+      ],
+      "visible": "Show Plinth",
+      "subcategory": "Plinth"
+    },
+    {
+      "id": "carcass",
+      "kind": "box",
+      "material": "Laminate - White",
+      "x": [
+        -300,
+        300
+      ],
+      "y": [
+        -260,
+        280
+      ],
+      "z": [
+        100,
+        852
+      ],
+      "detail": [
+        "medium",
+        "fine"
+      ]
+    },
+    {
+      "id": "worktop",
+      "kind": "box",
+      "material": "Laminate - White",
+      "x": [
+        -300,
+        300
+      ],
+      "y": [
+        -280,
+        280
+      ],
+      "z": [
+        852,
+        870
+      ],
+      "fillet": 3,
+      "detail": [
+        "medium",
+        "fine"
+      ]
+    },
+    {
+      "id": "door",
+      "kind": "box",
+      "material": "Laminate - White",
+      "x": [
+        -297,
+        297
+      ],
+      "y": [
+        -278,
+        -260
+      ],
+      "z": [
+        103,
+        848
+      ],
+      "detail": [
+        "medium",
+        "fine"
+      ],
+      "subcategory": "Doors"
+    },
+    {
+      "id": "handle",
+      "kind": "sweep",
+      "material": "Brushed Steel",
+      "radius": 6,
+      "bend": 20,
+      "path": [
+        [
+          230,
+          -278,
+          700
+        ],
+        [
+          230,
+          -305,
+          700
+        ],
+        [
+          230,
+          -305,
+          820
+        ],
+        [
+          230,
+          -278,
+          820
+        ]
+      ],
+      "detail": [
+        "fine"
+      ],
+      "visible": "Show Handle",
+      "subcategory": "Hardware"
+    }
+  ],
+  "symbols": [
+    {
+      "id": "swing",
+      "kind": "arc",
+      "center": [
+        -297,
+        -278
+      ],
+      "radius": 594,
+      "angle": [
+        270,
+        360
+      ],
+      "detail": [
+        "medium",
+        "fine"
+      ]
+    },
+    {
+      "id": "door-open",
+      "kind": "line",
+      "points": [
+        [
+          -297,
+          -278
+        ],
+        [
+          -297,
+          -872
+        ]
+      ],
+      "detail": [
+        "medium",
+        "fine"
+      ]
+    }
+  ],
+  "types": [
+    {
+      "name": "With handle",
+      "values": {}
+    },
+    {
+      "name": "Handleless",
+      "values": {
+        "Show Handle": false
+      }
+    }
+  ]
+}

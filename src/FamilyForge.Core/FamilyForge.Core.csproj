@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Revit-independent logic: spec, validation, AI providers, prompts. Runs on .NET Framework 4.8 (Revit 2022-2024) and .NET 8 (Revit 2025+). -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <RootNamespace>FamilyForge.Core</RootNamespace>
+    <AssemblyName>FamilyForge.Core</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- One finished sample of the same kind goes to the AI with each request (Generation/Examples.cs). -->
+    <EmbeddedResource Include="..\..\samples\*.spec.json" LogicalName="FamilyForge.Samples.%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+
+</Project>

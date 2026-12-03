@@ -1,0 +1,47 @@
+{
+  "name": "Pedestal Lamp Flex Demo",
+  "category": "Lighting Fixtures",
+  "mode": "parametric",
+  "description": "Shows curved parts that flex: the turned column and the hood follow Height, the rail follows Width.",
+  "parameters": [
+    { "name": "Width", "kind": "length", "value": 600 },
+    { "name": "Depth", "kind": "length", "value": 400 },
+    { "name": "Height", "kind": "length", "value": 1200 },
+    { "name": "Base Height", "kind": "length", "value": 60 },
+    { "name": "Body Material", "kind": "material", "value": "Powder Coat - Black" },
+    { "name": "Hood Material", "kind": "material", "value": "Brushed Brass" }
+  ],
+  "materials": [
+    { "name": "Powder Coat - Black", "color": "#2A2B2E", "param": "Body Material" },
+    { "name": "Brushed Brass", "color": "#B89A5E", "param": "Hood Material" }
+  ],
+  "planes": [
+    { "name": "Left", "axis": "x", "offset": "-Width/2" },
+    { "name": "Right", "axis": "x", "offset": "Width/2" },
+    { "name": "Front", "axis": "y", "offset": "-Depth/2" },
+    { "name": "Back", "axis": "y", "offset": "Depth/2" },
+    { "name": "Base Top", "axis": "z", "offset": "Base Height" },
+    { "name": "Top", "axis": "z", "offset": "Height" }
+  ],
+  "dimensions": [
+    { "from": "Left", "to": "Right", "param": "Width" },
+    { "from": "Front", "to": "Back", "param": "Depth" },
+    { "from": "Ref. Level", "to": "Base Top", "param": "Base Height" },
+    { "from": "Ref. Level", "to": "Top", "param": "Height" }
+  ],
+  "equalities": [ ["Left", "Center (Left/Right)", "Right"], ["Front", "Center (Front/Back)", "Back"] ],
+  "solids": [
+    { "id": "base", "kind": "box", "material": "Powder Coat - Black", "fillet": 20, "x": ["Left", "Right"], "y": ["Front", "Back"], "z": ["Ref. Level", "Base Top"] },
+    { "id": "column", "kind": "revolve", "material": "Powder Coat - Black", "axis": "z", "center": [0, 0],
+      "profile": [[0, "Base Top"], [45, "Base Top"], [45, "Base Height + 30"], [28, "Base Height + 60"], [28, "Height - 120"], [0, "Height - 120"]] },
+    { "id": "hood", "kind": "loft", "material": "Brushed Brass",
+      "bottom": { "z": "Height - 120", "radius": 160 },
+      "top": { "z": "Top", "radius": 60 } },
+    { "id": "rail", "kind": "sweep", "material": "Brushed Brass", "radius": 10, "bend": 40,
+      "path": [["-Width/2 + 60", "-Depth/2 + 30", "Base Height + 120"], ["Width/2 - 60", "-Depth/2 + 30", "Base Height + 120"]] }
+  ],
+  "types": [
+    { "name": "600 x 1200", "values": {} },
+    { "name": "800 x 1600", "values": { "Width": 800, "Height": 1600 } }
+  ]
+}

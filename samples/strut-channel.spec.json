@@ -1,0 +1,136 @@
+{
+  "name": "Strut Channel 41x41 Slotted",
+  "category": "Generic Models",
+  "mode": "complex",
+  "description": "41 x 41 x 2.5 mm slotted strut channel: one bent sheet with rounded bends and inturned lips, slots repeated along the back.",
+  "drawingDims": [
+    {
+      "label": "Width",
+      "value": 41,
+      "measure": "width"
+    },
+    {
+      "label": "Height",
+      "value": 41,
+      "measure": "height"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "Length",
+      "kind": "length",
+      "value": 600
+    },
+    {
+      "name": "Sheet Thickness",
+      "kind": "length",
+      "value": 2.5
+    },
+    {
+      "name": "Strut Material",
+      "kind": "material",
+      "value": "Galvanised Steel"
+    }
+  ],
+  "materials": [
+    {
+      "name": "Galvanised Steel",
+      "color": "#B7BCC1",
+      "param": "Strut Material"
+    }
+  ],
+  "solids": [
+    {
+      "id": "channel",
+      "kind": "extrude",
+      "material": "Galvanised Steel",
+      "plane": "xz",
+      "range": [
+        "Length/2",
+        "-Length/2"
+      ],
+      "thickness": "Sheet Thickness",
+      "bend": 3.25,
+      "profile": [
+        [
+          -10,
+          32
+        ],
+        [
+          -10,
+          39.75
+        ],
+        [
+          -19.25,
+          39.75
+        ],
+        [
+          -19.25,
+          1.25
+        ],
+        [
+          19.25,
+          1.25
+        ],
+        [
+          19.25,
+          39.75
+        ],
+        [
+          10,
+          39.75
+        ],
+        [
+          10,
+          32
+        ]
+      ]
+    },
+    {
+      "id": "slot",
+      "kind": "extrude",
+      "void": true,
+      "plane": "xy",
+      "range": [
+        -1,
+        4
+      ],
+      "profile": [
+        [
+          -6,
+          -289,
+          6
+        ],
+        [
+          6,
+          -289,
+          6
+        ],
+        [
+          6,
+          -261,
+          6
+        ],
+        [
+          -6,
+          -261,
+          6
+        ]
+      ],
+      "repeat": {
+        "count": 12,
+        "step": [
+          0,
+          50,
+          0
+        ]
+      }
+    }
+  ],
+  "types": [
+    {
+      "name": "600 mm",
+      "values": {}
+    }
+  ]
+}

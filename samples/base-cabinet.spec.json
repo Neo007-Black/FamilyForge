@@ -1,0 +1,69 @@
+{
+  "name": "Base Cabinet 2 Door",
+  "category": "Casework",
+  "mode": "parametric",
+  "description": "Two-door base cabinet on a recessed plinth with routed handle grooves.",
+  "parameters": [
+    { "name": "Width", "kind": "length", "value": 1200 },
+    { "name": "Depth", "kind": "length", "value": 450 },
+    { "name": "Height", "kind": "length", "value": 850 },
+    { "name": "Plinth Height", "kind": "length", "value": 100 },
+    { "name": "Door Thickness", "kind": "length", "value": 20 },
+    { "name": "Door Gap", "kind": "length", "value": 3 },
+    { "name": "Carcass Material", "kind": "material", "value": "Laminate - White" },
+    { "name": "Door Material", "kind": "material", "value": "Laminate - Oak" },
+    { "name": "Plinth Material", "kind": "material", "value": "Laminate - Graphite" }
+  ],
+  "materials": [
+    { "name": "Laminate - White", "color": "#F1F1EE", "param": "Carcass Material" },
+    { "name": "Laminate - Oak", "color": "#C8A06A", "param": "Door Material" },
+    { "name": "Laminate - Graphite", "color": "#3A3D42", "param": "Plinth Material" }
+  ],
+  "planes": [
+    { "name": "Left", "axis": "x", "offset": "-Width/2" },
+    { "name": "Right", "axis": "x", "offset": "Width/2" },
+    { "name": "Door L Inner", "axis": "x", "offset": "-Door Gap/2" },
+    { "name": "Door R Inner", "axis": "x", "offset": "Door Gap/2" },
+    { "name": "Front", "axis": "y", "offset": "-Depth/2" },
+    { "name": "Back", "axis": "y", "offset": "Depth/2" },
+    { "name": "Carcass Front", "axis": "y", "offset": "-Depth/2 + Door Thickness" },
+    { "name": "Top", "axis": "z", "offset": "Height" },
+    { "name": "Plinth Top", "axis": "z", "offset": "Plinth Height" },
+    { "name": "Door Bottom", "axis": "z", "offset": "Plinth Height + Door Gap" },
+    { "name": "Door Top", "axis": "z", "offset": "Height - Door Gap" }
+  ],
+  "dimensions": [
+    { "from": "Left", "to": "Right", "param": "Width" },
+    { "from": "Front", "to": "Back", "param": "Depth" },
+    { "from": "Ref. Level", "to": "Top", "param": "Height" },
+    { "from": "Ref. Level", "to": "Plinth Top", "param": "Plinth Height" },
+    { "from": "Plinth Top", "to": "Door Bottom", "param": "Door Gap" },
+    { "from": "Door Top", "to": "Top", "param": "Door Gap" },
+    { "from": "Door L Inner", "to": "Door R Inner", "param": "Door Gap" },
+    { "from": "Front", "to": "Carcass Front", "param": "Door Thickness" }
+  ],
+  "equalities": [
+    ["Left", "Center (Left/Right)", "Right"],
+    ["Front", "Center (Front/Back)", "Back"],
+    ["Door L Inner", "Center (Left/Right)", "Door R Inner"]
+  ],
+  "solids": [
+    { "id": "plinth", "kind": "box", "material": "Laminate - Graphite", "group": "Plinth",
+      "x": ["-Width/2 + 50", "Width/2 - 50"], "y": ["-Depth/2 + 60", "Back"], "z": ["Ref. Level", "Plinth Top"] },
+    { "id": "carcass", "kind": "box", "material": "Laminate - White", "group": "Carcass",
+      "x": ["Left", "Right"], "y": ["Carcass Front", "Back"], "z": ["Plinth Top", "Top"] },
+    { "id": "door_left", "kind": "box", "material": "Laminate - Oak", "group": "Doors",
+      "x": ["Left", "Door L Inner"], "y": ["Front", "Carcass Front"], "z": ["Door Bottom", "Door Top"] },
+    { "id": "door_right", "kind": "box", "material": "Laminate - Oak", "group": "Doors",
+      "x": ["Door R Inner", "Right"], "y": ["Front", "Carcass Front"], "z": ["Door Bottom", "Door Top"] },
+    { "id": "groove_left", "kind": "box", "void": true,
+      "x": ["-Door Gap/2 - 50", "-Door Gap/2 - 30"], "y": ["Front", "-Depth/2 + 8"], "z": ["Height - Door Gap - 250", "Height - Door Gap - 50"] },
+    { "id": "groove_right", "kind": "box", "void": true,
+      "x": ["Door Gap/2 + 30", "Door Gap/2 + 50"], "y": ["Front", "-Depth/2 + 8"], "z": ["Height - Door Gap - 250", "Height - Door Gap - 50"] }
+  ],
+  "types": [
+    { "name": "1200 x 450 x 850", "values": { "Width": 1200, "Depth": 450, "Height": 850 } },
+    { "name": "900 x 450 x 850", "values": { "Width": 900, "Depth": 450, "Height": 850 } },
+    { "name": "600 x 560 x 850", "values": { "Width": 600, "Depth": 560, "Height": 850 } }
+  ]
+}

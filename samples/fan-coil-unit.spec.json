@@ -1,0 +1,391 @@
+{
+  "name": "Fan Coil Unit - Ceiling Concealed",
+  "category": "Mechanical Equipment",
+  "mode": "parametric",
+  "description": "Ceiling-concealed fan coil unit in three models (one type per model): casing, front supply spigot, return air on the back, flow and return pipe connectors and a power connector on the right side. Plan views show a 2D symbol (outline, diagonals, and supply spigot) instead of the 3D.",
+  "parameters": [
+    {
+      "name": "Model",
+      "kind": "text",
+      "value": "FCU-200"
+    },
+    {
+      "name": "Width",
+      "kind": "length",
+      "value": 800
+    },
+    {
+      "name": "Depth",
+      "kind": "length",
+      "value": 450
+    },
+    {
+      "name": "Height",
+      "kind": "length",
+      "value": 250
+    },
+    {
+      "name": "Outlet Width",
+      "kind": "length",
+      "value": 600
+    },
+    {
+      "name": "Outlet Margin",
+      "kind": "length",
+      "value": 40
+    },
+    {
+      "name": "Outlet Height",
+      "kind": "length",
+      "formula": "Height - 2 * Outlet Margin"
+    },
+    {
+      "name": "Spigot Length",
+      "kind": "length",
+      "value": 50
+    },
+    {
+      "name": "Casing Material",
+      "kind": "material",
+      "value": "Galvanised Steel"
+    }
+  ],
+  "materials": [
+    {
+      "name": "Galvanised Steel",
+      "color": "#B7BCC1",
+      "param": "Casing Material"
+    },
+    {
+      "name": "Filter Grey",
+      "color": "#6B6F73"
+    }
+  ],
+  "planes": [
+    {
+      "name": "Left",
+      "axis": "x",
+      "offset": "-Width/2"
+    },
+    {
+      "name": "Right",
+      "axis": "x",
+      "offset": "Width/2"
+    },
+    {
+      "name": "Outlet L",
+      "axis": "x",
+      "offset": "-Outlet Width/2"
+    },
+    {
+      "name": "Outlet R",
+      "axis": "x",
+      "offset": "Outlet Width/2"
+    },
+    {
+      "name": "Front",
+      "axis": "y",
+      "offset": "-Depth/2"
+    },
+    {
+      "name": "Back",
+      "axis": "y",
+      "offset": "Depth/2"
+    },
+    {
+      "name": "Spigot Front",
+      "axis": "y",
+      "offset": "-Depth/2 - Spigot Length"
+    },
+    {
+      "name": "Top",
+      "axis": "z",
+      "offset": "Height"
+    },
+    {
+      "name": "Outlet Top",
+      "axis": "z",
+      "offset": "Height - Outlet Margin"
+    },
+    {
+      "name": "Outlet Bottom",
+      "axis": "z",
+      "offset": "Outlet Margin"
+    }
+  ],
+  "dimensions": [
+    {
+      "from": "Left",
+      "to": "Right",
+      "param": "Width"
+    },
+    {
+      "from": "Outlet L",
+      "to": "Outlet R",
+      "param": "Outlet Width"
+    },
+    {
+      "from": "Front",
+      "to": "Back",
+      "param": "Depth"
+    },
+    {
+      "from": "Spigot Front",
+      "to": "Front",
+      "param": "Spigot Length"
+    },
+    {
+      "from": "Ref. Level",
+      "to": "Top",
+      "param": "Height"
+    },
+    {
+      "from": "Outlet Top",
+      "to": "Top",
+      "param": "Outlet Margin"
+    },
+    {
+      "from": "Ref. Level",
+      "to": "Outlet Bottom",
+      "param": "Outlet Margin"
+    }
+  ],
+  "equalities": [
+    [
+      "Left",
+      "Center (Left/Right)",
+      "Right"
+    ],
+    [
+      "Outlet L",
+      "Center (Left/Right)",
+      "Outlet R"
+    ],
+    [
+      "Front",
+      "Center (Front/Back)",
+      "Back"
+    ]
+  ],
+  "solids": [
+    {
+      "id": "casing",
+      "kind": "box",
+      "material": "Galvanised Steel",
+      "x": [
+        "Left",
+        "Right"
+      ],
+      "y": [
+        "Front",
+        "Back"
+      ],
+      "z": [
+        "Ref. Level",
+        "Top"
+      ]
+    },
+    {
+      "id": "spigot",
+      "kind": "box",
+      "material": "Galvanised Steel",
+      "x": [
+        "Outlet L",
+        "Outlet R"
+      ],
+      "y": [
+        "Spigot Front",
+        "Front"
+      ],
+      "z": [
+        "Outlet Bottom",
+        "Outlet Top"
+      ]
+    },
+    {
+      "id": "filter",
+      "kind": "box",
+      "material": "Filter Grey",
+      "x": [
+        "Outlet L",
+        "Outlet R"
+      ],
+      "y": [
+        "Depth/2 - 20",
+        "Back"
+      ],
+      "z": [
+        "Outlet Bottom",
+        "Outlet Top"
+      ],
+      "detail": [
+        "medium",
+        "fine"
+      ]
+    }
+  ],
+  "connectors": [
+    {
+      "id": "supply",
+      "domain": "duct",
+      "system": "SupplyAir",
+      "shape": "rect",
+      "at": [
+        0,
+        "Spigot Front",
+        "Height/2"
+      ],
+      "direction": "-y",
+      "width": "Outlet Width",
+      "height": "Outlet Height",
+      "flow": "out",
+      "label": "Supply air"
+    },
+    {
+      "id": "return",
+      "domain": "duct",
+      "system": "ReturnAir",
+      "shape": "rect",
+      "at": [
+        0,
+        "Back",
+        "Height/2"
+      ],
+      "direction": "+y",
+      "width": "Outlet Width",
+      "height": "Outlet Height",
+      "flow": "in",
+      "label": "Return air"
+    },
+    {
+      "id": "chw-flow",
+      "domain": "pipe",
+      "system": "SupplyHydronic",
+      "at": [
+        "Right",
+        120,
+        90
+      ],
+      "direction": "+x",
+      "diameter": 22,
+      "flow": "in",
+      "label": "Chilled water flow"
+    },
+    {
+      "id": "chw-return",
+      "domain": "pipe",
+      "system": "ReturnHydronic",
+      "at": [
+        "Right",
+        170,
+        90
+      ],
+      "direction": "+x",
+      "diameter": 22,
+      "flow": "out",
+      "label": "Chilled water return"
+    },
+    {
+      "id": "power",
+      "domain": "electrical",
+      "system": "PowerCircuit",
+      "at": [
+        "Right",
+        -150,
+        180
+      ],
+      "direction": "+x",
+      "label": "Power"
+    }
+  ],
+  "types": [
+    {
+      "name": "FCU-200",
+      "values": {
+        "Model": "FCU-200",
+        "Width": 800,
+        "Depth": 450,
+        "Height": 250,
+        "Outlet Width": 600
+      }
+    },
+    {
+      "name": "FCU-300",
+      "values": {
+        "Model": "FCU-300",
+        "Width": 1000,
+        "Depth": 450,
+        "Height": 250,
+        "Outlet Width": 800
+      }
+    },
+    {
+      "name": "FCU-400",
+      "values": {
+        "Model": "FCU-400",
+        "Width": 1200,
+        "Depth": 500,
+        "Height": 280,
+        "Outlet Width": 1000
+      }
+    }
+  ],
+  "planSymbol": {
+    "show": "only",
+    "as": "lines"
+  },
+  "symbols": [
+    {
+      "id": "outline",
+      "kind": "rect",
+      "center": [
+        0,
+        0
+      ],
+      "size": [
+        "Width",
+        "Depth"
+      ]
+    },
+    {
+      "id": "diag-1",
+      "kind": "line",
+      "points": [
+        [
+          "-Width/2",
+          "-Depth/2"
+        ],
+        [
+          "Width/2",
+          "Depth/2"
+        ]
+      ]
+    },
+    {
+      "id": "diag-2",
+      "kind": "line",
+      "points": [
+        [
+          "-Width/2",
+          "Depth/2"
+        ],
+        [
+          "Width/2",
+          "-Depth/2"
+        ]
+      ]
+    },
+    {
+      "id": "spigot",
+      "kind": "rect",
+      "center": [
+        0,
+        "-Depth/2 - Spigot Length/2"
+      ],
+      "size": [
+        "Outlet Width",
+        "Spigot Length"
+      ]
+    }
+  ]
+}

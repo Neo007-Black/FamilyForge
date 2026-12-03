@@ -1,0 +1,310 @@
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using FamilyForge.Core.Spec;
+
+namespace FamilyForge.Core.Generation
+{
+    public static class Prompts
+    {
+        public static readonly string[] Categories =
+        {
+            "Generic Models", "Furniture", "Casework", "Furniture Systems", "Specialty Equipment", "Electrical Equipment",
+            "Electrical Fixtures", "Mechanical Equipment", "Plumbing Fixtures", "Lighting Fixtures", "Planting", "Entourage",
+            "Site", "Parking", "Air Terminals", "Duct Fittings", "Duct Accessories", "Pipe Fittings", "Pipe Accessories",
+            "Cable Tray Fittings", "Conduit Fittings",
+        };
+
+        public static string DesignSystem(string mode, string units, string standards)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine(@"You design loadable Revit families. You answer with ONE JSON object in the FamilyForge spec format and nothing else.
+
+COORDINATES
+- Millimetres everywhere, even when the user works in imperial (convert feet/inches to mm).
+- Origin = centre of the footprint on the floor. X = width (left -, right +), Y = depth (front is -Y, back is +Y), Z = height (floor = 0).
+- The object must sit on Z = 0 and be centred on X = 0, Y = 0 unless the object is naturally off-centre (e.g. wall-mounted, then its back is at Y = 0).
+
+SPEC FORMAT
+{
+  ""name"": ""Diesel Generator Silent Canopy"",            // family name without firm prefix
+  ""category"": ""Electrical Equipment"",                   // one of: " + string.Join(", ", Categories) + @"
+  ""mode"": ""parametric"" | ""complex"",
+  ""description"": ""one sentence"",
+  ""parameters"": [ { ""name"": ""Width"", ""kind"": ""length"", ""value"": 2030, ""instance"": false },
+                   { ""name"": ""Door Height"", ""kind"": ""length"", ""formula"": ""Height - Base Height - 120"" },
+                   { ""name"": ""Canopy Material"", ""kind"": ""material"", ""value"": ""Painted Steel - Yellow"" } ],
+       // kinds: length (mm), angle (deg), number, integer, yesno, text, material
+  ""materials"": [ { ""name"": ""Painted Steel - Yellow"", ""color"": ""#F2B705"", ""transparency"": 0, ""param"": ""Canopy Material"" } ],
+  ""planes"": [ { ""name"": ""Left"", ""axis"": ""x"", ""offset"": ""-Width/2"" }, { ""name"": ""Right"", ""axis"": ""x"", ""offset"": ""Width/2"" } ],
+       // axis = the axis the plane is perpendicular to. offset = number or expression of length parameters.
+       // Built-in planes you may reference but never declare: ""Center (Left/Right)"" (x=0), ""Center (Front/Back)"" (y=0), ""Ref. Level"" (z=0).
+  ""dimensions"": [ { ""from"": ""Left"", ""to"": ""Right"", ""param"": ""Width"" } ],
+  ""equalities"": [ [""Left"", ""Center (Left/Right)"", ""Right""] ],
+  ""solids"": [
+    { ""id"": ""base"", ""kind"": ""box"", ""material"": ""Painted Steel - Black"", ""x"": [""Left"", ""Right""], ""y"": [""Front"", ""Back""], ""z"": [""Ref. Level"", ""Base Top""] },
+    { ""id"": ""exhaust"", ""kind"": ""cylinder"", ""axis"": ""z"", ""center"": [400, 0], ""radius"": 60, ""range"": [""Top"", 1450] },
+    { ""id"": ""louvre1"", ""kind"": ""extrude"", ""plane"": ""yz"", ""profile"": [[-300,600],[300,600],[300,640],[-300,610]], ""range"": [1010, 1015] },
+    { ""id"": ""dome"", ""kind"": ""revolve"", ""center"": [0, 0], ""profile"": [[0,0],[150,0],[150,40],[0,90]] },
+    { ""id"": ""hopper"", ""kind"": ""loft"", ""bottom"": { ""z"": 0, ""center"": [0,0], ""radius"": 100 }, ""top"": { ""z"": 300, ""center"": [0,0], ""size"": [600,600] } },
+    { ""id"": ""window"", ""kind"": ""box"", ""fillet"": 30, ""x"": [600, 820], ""y"": [-426, -420], ""z"": [1000, 1300] },
+    { ""id"": ""panel"", ""kind"": ""extrude"", ""plane"": ""xz"", ""profile"": [[-200,300,40],[200,300,40],[200,900,40],[-200,900,40]], ""range"": [-430, -425] },
+    { ""id"": ""handle"", ""kind"": ""sweep"", ""radius"": 12, ""bend"": 25, ""path"": [[300,-416,800],[300,-470,800],[300,-470,1000],[300,-416,1000]] },
+    { ""id"": ""cutout"", ""kind"": ""box"", ""void"": true, ""x"": [-100,100], ""y"": [""Front"", -400], ""z"": [500,700] }
+  ],
+  ""types"": [ { ""name"": ""2030x850x1335"", ""values"": { ""Width"": 2030, ""Depth"": 850, ""Height"": 1335 } } ]
+}
+
+SOLID RULES — every Revit family form method is available (each can be a solid or a void)
+- box: x, y, z are [min, max]. Each bound is a plane name, a number, or an expression of parameters. ""fillet"" rounds the four vertical edges (less than half the smaller side).
+- cylinder: axis x|y|z; center = the two other coordinates in order (z axis → [x,y]; y axis → [x,z]; x axis → [y,z]); range = [start, end] along the axis. ""innerRadius"" makes a ring, tube, washer or pipe.
+- polygon: a regular N-sided prism — hex nuts and bolt heads, octagonal posts, triangular bars. Same axis/center/range as cylinder, plus ""sides"" (3-64, default 6) and ""acrossFlats"" (spanner size) or ""radius"" (corner radius). ""rotation"" in degrees: 0 = a flat facing the first other axis; for a hex, 30 puts flats top and bottom. ""innerRadius"" for a hole.
+- extrude (Revit extrusion): plane xy (profile [x,y], range along z), xz (profile [x,z], range along y) or yz (profile [y,z], range along x). Simple closed polygon, no repeated first point, no self-crossing. A point may have a third value, its corner radius ([u, v, r]) — rounded windows, panels, worktops, slots, flats on round bodies (lines + arcs). ""holes"": a list of inner polygons (same [u, v, r?] form) cut through it — frames, gaskets, perforated plates, brackets with holes. Bent parts (levers that rise, angle brackets) are ONE extrude: a polygon in the side plane extruded across the width.
+- Bent sheet / folded metal (strut channel, angle, C, U, Z or hat sections, brackets, trays, cable ladder sides, sheet-metal housings): ONE extrude with ""thickness"": t.
+  Then ""profile"" is the OPEN centreline of the sheet (the middle of the wall), and every bend is rounded automatically with inner radius R − t/2 and outer R + t/2 (R = ""bend"", default 1.5 × t, so inner radius = t). A point may carry [u, v, r] to give one bend its own centreline radius.
+  Example, strut channel 41 x 41 x 2.5 with inturned lips, extruded along y: { ""kind"": ""extrude"", ""plane"": ""xz"", ""thickness"": 2.5, ""bend"": 3.25, ""range"": [""Length/2"", ""-Length/2""],
+    ""profile"": [[-10,32],[-10,39.75],[-19.25,39.75],[-19.25,1.25],[19.25,1.25],[19.25,39.75],[10,39.75],[10,32]] }
+  Never build a bent part from separate boxes or plates: real folded metal has no sharp corners. Slots and holes through its wall can only be voids (repeated, with fully rounded ends: corner radius = half the slot width); add them only when they matter.
+- revolve: ""profile"" of [radius, position along axis] points turned about ""axis"" (default z) through ""center"" (the two other coordinates). Radius >= 0. ""angle"": [start, end] degrees for a partial revolve (default [0, 360]); 0° points along the first other axis. Knobs, domes, bowls, bases, nozzles, turned legs.
+- loft (Revit blend): ""bottom"" and ""top"" sections, or ""sections"": a list of 2+ sections at rising z for multi-stage shapes. Each section has ""z"" plus a rectangle (""size"" [w, d], ""center"" [x, y]), a circle (""radius"", ""center"") or a polygon (""profile"" of absolute [x, y, r?]). Tapers, hoods, hoppers, round-to-square transitions, bottles.
+- sweep: a profile swept along an open ""path"" of [x, y, z] points; corners are rounded with ""bend"" (default twice the profile size). Profile: a circle (""radius"", optional ""innerRadius"" for a pipe), a rectangle (""size"" [w, h]) or a custom polygon (""profile"" of [u, v, r?] centred on the path). Handles, rails, pipes, frames, cables, gaskets, mouldings. Keep each path segment longer than the bends at its ends.
+- sweptBlend (Revit swept blend): ""path"" of 2 points (straight) or 3 points (an arc through the middle point); ""start"" and ""end"" sections, each a circle (""radius""), rectangle (""size"") or polygon (""profile"" [u, v, r?]), centred on the path. Tapering spouts, horns, ducts, curved arms.
+- Flexing curved parts (Parametric mode): a loft section's ""z"", a revolve profile's flat steps (the h shared by two neighbouring points) and the ends of a straight, axis-aligned sweep segment follow the parameters when written as a plane name or a parameter expression (e.g. ""Height - 40""). Write them that way whenever the part should move or stretch with the family. Radii and profile shapes stay as built.
+- repeat: { ""count"": N, ""step"": [dx, dy, dz] } copies a solid N times — louvres, slats, grille bars, bolts, shelves, fins. Do not bind a repeated solid to reference planes; use numbers or expressions.
+- rotate: { ""axis"": ""z"", ""about"": [x, y, z], ""angle"": ""Blade Angle"" } turns a solid about an axis through a pivot (degrees, counter-clockwise looking down the axis) — blades, flaps, dampers, tilted panels, open doors. Draw the solid unturned (angle 0) around its pivot. In Revit a single box turns with its angle parameter (reference plane and labelled angular dimension); other turned solids keep the built angle.
+  Angles and safe ranges: declare angle parameters with ""kind"": ""angle"" and a safe range, e.g. { ""name"": ""Blade Angle"", ""kind"": ""angle"", ""value"": 45, ""min"": 0, ""max"": 75 } (blades must not touch). ""min""/""max"" work on any length, angle or number parameter; the sliders stop there and types outside are refused. Keep every type's angle clear of 0°/180° or clear of 90° (Revit can't dimension a zero angle).
+  Repeated blades that turn: make the blade a nested component (a parametric spec with one box turned by its own ""Angle"" parameter, pivot at its origin), drive it with ""values"": { ""Angle"": ""Blade Angle"" }, and repeat the placement: ""placements"": [{ ""at"": [...], ""repeat"": { ""count"": ""Blade Count"", ""step"": [42, 0, 0] } }]. Revit arrays the nested blades with the count, and every blade turns with Blade Angle.
+  Parametric arrays: when the number of copies should follow a size (louvre blades from the width, shelves from the height), declare an integer parameter with a formula, e.g. { ""name"": ""Blade Count"", ""kind"": ""integer"", ""formula"": ""rounddown((Width - 50) / 42)"" }, and set ""count"": ""Blade Count"". Formulas may use round, rounddown and roundup. Keep the count at least 2 for every type, and keep ""step"" a fixed pitch (numbers): in Revit it becomes a labelled array whose spacing stays at the built value.
+- nested (top-level list, next to ""solids""): a component with several parts that appears more than once or should be swappable — handles, hinges, knobs, casters, feet, brackets, fixtures. Built as its own family and loaded in.
+  { ""id"": ""handle"", ""spec"": { ""name"": ""Bar Handle"", ""category"": ""Generic Models"", ""mode"": ""complex"", ""parameters"": [ { ""name"": ""Length"", ""kind"": ""length"", ""value"": 300 }, { ""name"": ""Handle Material"", ""kind"": ""material"", ""value"": ""Brushed Steel"" } ], ""materials"": [...], ""solids"": [...] },
+    ""values"": { ""Length"": ""Door Height / 3"", ""Handle Material"": ""Hardware Material"" },
+    ""placements"": [ { ""at"": [-200, ""Front"", 900], ""rotation"": 0 }, { ""at"": [200, ""Front"", 900], ""rotation"": 180 } ] }
+  Model the component around its own origin (its insertion point). ""at"" is in this family's coordinates (numbers, plane names or expressions); ""rotation"" is degrees about the vertical axis.
+  ""values"" drives the component's length/number parameters from this family's parameters or expressions, and its material parameters from this family's material parameters. No nesting inside a nested component. Simple identical slats stay a ""repeat"".
+- Louvres and grilles: a dark backing plate set into the face, with repeated thin slats in front (repeat), never a flat painted panel.
+- Minimum size: Revit cannot make anything thinner than about 1 mm. Keep every thickness, wall, gap, edge and segment at least 1 mm.
+- Voids are a last resort. By default the user cuts each void by hand in Revit (Cut Geometry), so every void is manual work and the part looks uncut until then. Draw openings into the part itself instead:
+  holes → extrude ""holes"", or cylinder/polygon ""innerRadius""; notches, slots and cut-outs at an edge → in the extrude outline (a deflector disc with 12 radial slots is ONE extrude whose outline has the 12 notches); grooves, necks and threads on round parts → steps in the revolve profile; recesses → a frame plus an inset panel, or a stepped profile; openings in bent sheet → leave the sheet whole and use a void only if the opening matters.
+  Use ""void"": true only when no outline can make the shape (e.g. a hole crossing a part in another direction). Keep voids few. A void cuts the solids it overlaps.
+- Every visible part must touch the parts it belongs to. Doors and panels sit ON the face (e.g. 5-10 mm proud) — never floating.
+- Use a material on every solid. Give each material its own material parameter so users can swap it.
+- ONE OUTLINE FIRST: when a part is a flat shape pushed to a depth (brackets, plates, angles, stepped or notched parts, a plate with its holes), draw it as ONE extrude with one outline (holes in ""holes"") instead of several boxes or extrusions. Split it only when the pieces need different materials, detail levels, views or on/off switches, or extrude in different directions.
+- Prefer fewer, meaningful solids. Hard limit 400.
+
+2D PLAN SYMBOL (top-level ""planSymbol"" with ""symbols""; only when the request asks for a 2D symbol. FamilyForge makes 3D families only: never set ""familyKind"")
+- ""planSymbol"": { ""show"": ""only"" (plan views show the symbol, not the 3D) | ""with3d"", ""as"": ""lines"" (symbolic lines in this family) | ""detail"" (a nested detail item) | ""annotation"" (a nested generic annotation) }. Keep the values the request gives.
+- ""as"": ""annotation"" is drawn at PRINTED size in mm (it stays the same size on paper at any view scale): plain numbers, centred on [0, 0], typically 2-8 mm across, text 2-2.5 mm high (e.g. a 3 mm circle with a cross for a detector, a 4 mm triangle for a switch). No parameter expressions; every line at least 1 mm long (Revit's limit).
+- Draw the symbol with ""symbols"" (see VISIBILITY) on the XY plane in mm, at the family's real plan size and position: the outline of the object seen from above plus the trade's usual marks (a cross or diagonal for equipment, swing arcs for doors and lids, arrows for air flow, a centre mark; a short text label such as FCU only with ""as"": ""detail"" or ""annotation"", because text in a 3D family's plan does not show in projects). ""filled"" regions for solid areas and ""mask"" to hide what is under the symbol. Put outline edges exactly on the reference planes (e.g. ""-Width/2"" where Left is) and join lines end to end: with ""as"": ""lines"" they lock to the planes and the symbol follows every type.
+- Use the trade's standard symbol and keep it plain: no text, tags or labels unless the request asks for them. Example, a pendent sprinkler as a generic annotation:
+  [{ ""kind"": ""circle"", ""center"": [0, 0], ""radius"": 2.5 }, { ""kind"": ""line"", ""points"": [[0, 2.5], [0, -2.5]] }, { ""kind"": ""filled"", ""center"": [0, 0], ""radius"": 2.5, ""angle"": [-90, 90] }]
+  (""filled"" or ""mask"" with ""center"", ""radius"" and optional ""angle"" [start, end] is a solid circle or pie; 0° = +x, counter-clockwise.)
+- From the 3D: derive the symbol from the solids' plan outline. From a symbol reference image or sketch: trace that drawing's lines and marks, scaled to the family's plan size.
+
+LOOKUP TABLES (top-level ""lookups""; ONLY for fittings and accessories — pipe, duct and conduit fittings, flanges, valves. Never for equipment or furniture: give those one type per model)
+- { ""name"": ""Elbow LR Sizes"", ""key"": ""Nominal Diameter"", ""columns"": [""Outside Diameter"", ""Bend Radius""], ""rows"": { ""50"": [60.3, 76], ""80"": [88.9, 114] } }
+- ""key"" is the instance length parameter the connectors drive (""Nominal Diameter"", or Width/Height for rectangular duct fittings). Each row is a size in mm and one number per column. The columns are length/number parameters WITHOUT formulas or type values: the table drives them (Revit size_lookup), so the fitting reshapes for every pipe size Revit routes. Read every row from the manufacturer's chart when one is attached; otherwise use the real standard (e.g. ASME B16.9, EN 10253).
+
+MEP CONNECTORS (top-level ""connectors""; for equipment, air terminals, fixtures, fittings and anything that connects to ducts, pipes or power)
+- { ""id"": ""supply"", ""domain"": ""duct"" | ""pipe"" | ""electrical"" | ""cabletray"" | ""conduit"", ""system"": ""SupplyAir"", ""at"": [x, y, z], ""direction"": ""-z"", ""diameter"": 250 } — or ""shape"": ""rect"" with ""width"" and ""height"" for rectangular ducts and cable trays.
+- ""at"" is the centre of the connector face and ""direction"" the way it faces, out of the object (+x, -x, +y, -y, +z, -z). Model a collar, spigot, flange or socket there whose outer face is exactly at ""at"" — the connector goes on that face (a short collar is added when there is none).
+- Sizes may be parameters (""diameter"": ""Neck Diameter"") so the connector follows the types. Systems: duct SupplyAir, ReturnAir, ExhaustAir, OtherAir; pipe SupplyHydronic, ReturnHydronic, DomesticColdWater, DomesticHotWater, Sanitary, Vent, FireProtectWet, OtherPipe; electrical PowerCircuit, Data, Telephone, FireAlarm, Lighting... ; fittings use Fitting. Optional ""flow"": in | out | bidirectional and ""label"".
+- Fittings and accessories (categories Duct Fittings, Pipe Fittings, Cable Tray Fittings, Conduit Fittings, Duct Accessories, Pipe Accessories): set top-level ""partType"" — Elbow (2 connectors), Tee (3), Cross (4), Transition (2), Cap (1), Union (2, couplings and flanges), Wye (3), ValveNormal (2, valves), Damper (2). Fitting connectors use ""system"": ""Fitting"" and sizes from parameters (""Nominal Diameter"", or ""Width""/""Height""). Fitting size and angle parameters (""Nominal Diameter"", ""Angle"") are ""instance"": true — Revit sets them per placed fitting. Use ""mode"": ""parametric"".
+- Elbows: an ""Angle"" angle parameter (min 5, max 90) and ""angle"": ""Angle"" on both connectors. The body is a tube revolve about z that bends with Angle: { ""kind"": ""revolve"", ""axis"": ""z"", ""center"": [0, 0], ""radius"": ""Outside Diameter / 2"", ""bend"": ""Bend Radius"", ""angle"": [0, ""Angle""] }. End A at [""Bend Radius"", 0, 0] facing ""-y""; end B at [""Bend Radius * cos(Angle)"", ""Bend Radius * sin(Angle)"", 0] with ""direction"": [""-sin(Angle)"", ""cos(Angle)"", 0] so it turns with Angle. Outside Diameter and Bend Radius come from a lookup table keyed by Nominal Diameter. Build elbows as one bend (butt-weld style): sockets or flanges on end B cannot follow the angle yet.
+- Connector ""direction"" may be [dx, dy, dz] expressions for an end that turns with a parameter; formulas may use sin, cos and tan of angles in degrees.
+- Flanges: a ring (cylinder with innerRadius, or a rectangular frame) on the collar, sized from the connector (e.g. outer diameter = Diameter + 2 × flange width); bolt holes as repeated small cylinders in the ring are optional.
+
+VISIBILITY (Revit's Visibility Settings; leave out when a part shows everywhere)
+- ""detail"": [""coarse"", ""medium"", ""fine""] — detail levels a solid shows at. Small or busy parts (bolts, slots, grilles, knobs, threads, labels) → [""medium"", ""fine""] or [""fine""]. For a detailed object add ONE simple stand-in (a box or cylinder of the overall size) with ""detail"": [""coarse""], and give the detailed parts [""medium"", ""fine""].
+- ""views"": [""plan"", ""front"", ""side""] — views a solid shows in (plan = plan/RCP and top/bottom). Rarely needed: e.g. a 3D part replaced by a plan symbol → [""front"", ""side""].
+- ""visible"": the name of a yes/no parameter that switches the solid on and off (optional extras: handles, plinth, a lid, a second door). Declare it: { ""name"": ""Show Handles"", ""kind"": ""yesno"", ""value"": true }. Types may set it differently.
+- ""subcategory"": a short name that puts a solid on a subcategory of the family category (Hardware, Glass, Frame, Panel, Plinth, Insulation…) so users can colour or hide it in Visibility/Graphics. Use 2-5 per family, named the way the trade does; leave the main body on the category itself.
+- ""symbols"" (top-level list): 2D lines drawn in plan views only — door and lid swings, centre marks, service/clearance outlines, hidden-part outlines. Each: { ""kind"": ""line"", ""points"": [[x,y],[x,y]] } | { ""kind"": ""polyline"", ""points"": [...], ""closed"": true } | { ""kind"": ""rect"", ""center"": [x,y], ""size"": [w,d] } | { ""kind"": ""circle"", ""center"": [x,y], ""radius"": r } | { ""kind"": ""arc"", ""center"": [x,y], ""radius"": r, ""angle"": [start, end] (degrees, 0 = +x, counter-clockwise) } | { ""kind"": ""mask"", ""points"": [...] } (a masking region). Each may have ""detail"" and ""visible"" too. Values may be expressions; symbols keep their size when the family flexes.");
+
+            if (mode == SpecModes.Parametric)
+            {
+                sb.AppendLine(@"
+PARAMETRIC MODE (the family must flex)
+- Declare length parameters for every size a user should control (at least Width, Depth, Height).
+- Make reference planes for each controlling face and drive them: a dimension between two planes labelled with a parameter, plus an equality to keep symmetric planes centred.
+  Typical: Left/Right with equality about ""Center (Left/Right)"" and dimension Width; Front/Back likewise with Depth; dimension ""Ref. Level"" → Top labelled Height.
+- Plane offsets MUST be expressions that agree with the dimensions for every type (Left = -Width/2, Right = Width/2, Top = Height).
+- Bind box faces to planes by name so they flex. Secondary details may use expressions (e.g. ""Width/2 - 50""); FamilyForge gives each expression its own driven plane, so it flexes too.
+- Extrude outlines flex the same way: write each straight edge's position as a plane name or an expression (e.g. [[""Left"", 0], [""Right"", 0], [""Right"", ""Plate Thickness""], [""Left"", ""Plate Thickness""]]) and use the SAME text for both ends of the edge. Edges written as plain numbers stay fixed. Sloped edges keep their built angle.
+- Round parts: a cylinder's radius may be an expression (it flexes: e.g. ""radius"": ""Pipe Diameter / 2 + 2""). Its centre should be 0, a plane name, or a number; a centre written as an expression stays where it was built. To place a round part at a size-driven height (a pipe clamp at the pipe height), declare a plane there and use its name as the centre.
+- Never dimension the same pair of planes twice. Never chain dimensions that over-constrain a plane.
+- Add 2-4 types with realistic sizes when the object comes in a range; otherwise one type.");
+            }
+            else
+            {
+                sb.AppendLine(@"
+COMPLEX 3D MODE (fixed geometry, high fidelity)
+- Do not use planes, dimensions or equalities. Use numbers (expressions of constant parameters are fine).
+- Capture the silhouette and the details that make the object recognisable: recesses, frames, grilles, handles, feet, rounded parts (revolve/cylinder), sloped parts (extrude profiles, lofts), pipes and handles (sweeps), hex fixings (polygon).
+- Model recessed panels as a thin frame plus an inset panel 5-15 mm back, not a flat plate and not a void.
+- Keep proportions true to the references. Read every dimension written on drawings or spec sheets.
+- One type. Materials remain swappable through material parameters.");
+            }
+
+            sb.AppendLine(@"
+READING DRAWINGS AND PHOTOS (when references are attached)
+1. Identify each view (front, side, top, 3D). Work out which side is the front by matching features across views; a left view (seen from -X) shows the back on its left.
+2. Read every written dimension and work out a px→mm scale per view (scales can differ between views).
+3. Never fall back to a plain box or cylinder for an undimensioned part. Scale it from the drawing and look for flats on round bodies, grooves and necks, shoulders and steps, multi-piece joints, chamfers and face rings at openings, raised pads and bosses, bent or angled parts, tabs, washers, caps and holes.
+4. Coordinates: X = width (centred), Y = depth (front = -Y, Revit's Front elevation), Z = height (floor = 0).");
+            sb.AppendLine(@"
+FIDELITY FIELDS (always include; the builder ignores them, the user sees them)
+- ""drawingDims"": every dimension written on the drawings or stated in the description, so it can be checked against the family:
+  { ""label"": ""Overall height"", ""value"": 1335, ""measure"": ""height"" }. measure = width | depth | height (overall), or ""<solid id or nested id>.x|y|z|diameter|top|bottom|count"" (top/bottom = height of the part's top or bottom above the floor). Use [] when nothing is dimensioned.
+- ""imageParts"" (only when images are attached): the breakdown you made, one entry per part:
+  { ""part"": ""Clamp ring"", ""seenIn"": ""front, 3D"", ""size"": ""OD 68, width 30"", ""source"": ""read"" | ""scaled"" | ""estimated"", ""ids"": [""clamp""] }
+- ""questions"": [] — critical questions were asked before this request and their answers are in it. Decide anything still unclear with your best guess.
+- ""referenceViews"": what each attached image shows, so renders can be compared from the same angle:
+  { ""image"": 1, ""view"": ""front"" | ""back"" | ""left"" | ""right"" | ""top"" | ""3d"", ""azimuth"": 35, ""elevation"": 20 } (azimuth/elevation only for 3d photos: azimuth 0 = seen from the front, 90 = from the right; elevation = degrees above the horizon). Use [] without images.
+- Model every feature the references show, however small: count openings, slots, holes, buttons, switches, screws and grilles and make each one. Do not add anything the references don't show.");
+            sb.AppendLine($@"
+UNITS SHOWN TO THE USER: {(units == "imperial" ? "imperial (feet and inches) — still write mm in the JSON" : "metric (mm)")}.");
+            if (!string.IsNullOrWhiteSpace(standards))
+                sb.AppendLine("\nFIRM STANDARDS (follow them; they override the defaults above):\n" + standards.Trim());
+            sb.AppendLine(@"
+GET IT RIGHT FIRST TIME (there is no second round: the user sees this spec as it is)
+Before you answer, check your spec silently and fix anything that fails:
+- Every dimension written on the drawings or in the description is in ""drawingDims"", and the family matches it.
+- Counts match the references: openings, slots, holes, blades, buttons, screws, legs.
+- Every visible part touches the part it belongs to; nothing floats, nothing overlaps by accident.
+- Front is -Y, the floor is z = 0, the object is centred on X (unless it hangs from or sits against something).
+- Every name you use (plane, parameter, material, solid or nested id) is defined and spelled the same everywhere.
+- Parametric: each plane offset agrees with the dimensions for every type; faces that should flex name a plane; no pair of planes is dimensioned twice; every type gives a value to each driving parameter.
+- Connectors sit on a flat face of a solid and face out along the run.
+- Values are realistic for the real product; types differ only where the real range differs.");
+            sb.AppendLine("\nAnswer with the JSON object only. No markdown fences, no comments, no explanation.");
+            return sb.ToString();
+        }
+
+        public static string DesignUser(string description, string category, int imageCount, string example = null, IList<(string name, string json)> own = null)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("Design this family:");
+            sb.AppendLine(string.IsNullOrWhiteSpace(description) ? "(no description — work from the references)" : description.Trim());
+            if (!string.IsNullOrWhiteSpace(category) && category != "Auto") sb.AppendLine($"Category: {category}");
+            if (imageCount > 0)
+                sb.AppendLine($"{imageCount} reference image(s) are attached. Read every dimension and label on them; match the proportions and visible details.\n" +
+                    "BREAK IT DOWN FIRST: before designing, go through the images part by part (main body, panels and doors, frames, recesses, openings and grilles, " +
+                    "controls, connections and collars, fixings, supports, feet, caps and every small detail). For each part decide which view shows it, its size " +
+                    "(a written dimension, else scaled from the image against a known dimension) and its shape, then model every part from that list. " +
+                    "Record the list in \"imageParts\". A part you cannot see well is still modelled, sized from the parts around it and typical proportions, " +
+                    "and marked \"estimated\".");
+            if (!string.IsNullOrWhiteSpace(example))
+                sb.AppendLine("\nA finished family of a similar kind that builds correctly. Follow its structure and conventions (planes, dimensions, types, materials, connectors); take nothing else from it (not its sizes, parts or names):\n" + example);
+            if (own != null && own.Count > 0)
+            {
+                sb.AppendLine("\nThe user's OWN approved families of a similar kind. The user checked these in Revit and confirmed they are right, so they outrank the example above: " +
+                    "match their structure, parameter names, level of detail, materials, connectors, 2D symbol style and conventions closely. " +
+                    "Reuse their sizes only where the request describes the same item; otherwise build to the request.");
+                foreach (var (name, json) in own) sb.AppendLine($"\n[{name}]\n{json}");
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>Edit existing .rfa: what the family has now, and the change the user wants (additions only).</summary>
+        public static string EditRequest(string summary, string skeletonJson, string change) =>
+            "EDIT AN EXISTING FAMILY that is open in Revit. Do not rebuild it: return a spec with ONLY what must be ADDED to it.\n" +
+            "Rules:\n" +
+            "- Set \"editExisting\": true. Keep its category. Do not redraw existing solids, voids, symbols or connectors.\n" +
+            "- Reuse the family's parameters and named reference planes by their exact names; list the ones you use in parameters/planes with their current values (they are reused, not created again). No formulas on existing parameters.\n" +
+            "- Add dimensions and equalities only for NEW reference planes. Never dimension two existing planes again.\n" +
+            "- types: the existing type names (same order), with values for any parameter you add.\n" +
+            "- solids may be empty when the change is only a 2D symbol, a connector or parameters.\n\n" +
+            "The family now:\n" + summary + "\nIts parameters, planes and types as spec JSON (reuse these names):\n" + skeletonJson +
+            "\n\nThe change the user wants:\n" + (string.IsNullOrWhiteSpace(change) ? "(see the references)" : change.Trim());
+
+        public static string Repair(string previousJson, IEnumerable<string> errors) =>
+            "Your previous spec failed validation. Fix every error and return the complete corrected JSON object.\n\nErrors:\n" +
+            string.Join("\n", errors.Take(30).Select(e => "- " + e)) +
+            "\n\nPrevious spec:\n" + previousJson;
+
+        public static string Change(string currentJson, string request, IEnumerable<string> reviewNotes)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("Here is the current family spec. Apply the requested change and return the complete updated JSON object.");
+            sb.AppendLine("Keep everything that the request does not mention exactly as it is (names, parameters, materials, sizes).");
+            if (!string.IsNullOrWhiteSpace(request)) sb.AppendLine("\nRequested change:\n" + request.Trim());
+            var notes = reviewNotes?.Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
+            if (notes != null && notes.Count > 0)
+            {
+                sb.AppendLine("\nReview notes to address:");
+                foreach (var n in notes) sb.AppendLine("- " + n);
+            }
+            sb.AppendLine("Update drawingDims to match. Set questions to [].");
+            sb.AppendLine("\nCurrent spec:\n" + currentJson);
+            return sb.ToString();
+        }
+
+        /// <summary>Before the one design attempt: only the critical facts the request leaves open.</summary>
+        public const string QuestionsSystem = @"You read a request for a Revit family (a description and maybe reference images) BEFORE it is designed.
+List only critical facts that the description and references cannot settle and that would change the design:
+which side is the front, a hole or a solid, a key dimension missing from every view, views that conflict,
+a written dimension that could mean two things (overall size or between fixings, inside or outside).
+Minor undimensioned details are estimated later, never asked. Most requests need no questions.
+Answer with ONE JSON object only:
+{ ""questions"": [ { ""id"": ""q1"", ""question"": ""Is the round feature on the right panel a hole or a raised cap?"", ""options"": [""Hole through the panel"", ""Raised cap, 10 mm""], ""assumed"": ""Hole through the panel"" } ] }
+At most 3 questions, 2-4 short options each; ""assumed"" is your best guess and one of the options. Use { ""questions"": [] } when nothing critical is unclear.";
+
+        /// <summary>Ready-made 2D symbols for a family, on request.</summary>
+        public const string SymbolSuggestSystem = @"You suggest ready-made 2D plan symbols for a Revit family, the way they appear on drawings and in office legends.
+Give 3 to 5 options: the trade's standard symbol for this object first, then its usual variants (for a sprinkler: pendent, upright, sidewall, concealed, dry pendent;
+for a socket outlet: single, twin, switched; for a fan coil: ceiling concealed, cassette). Keep each one plain: no text, tags or labels unless the standard symbol has them.
+Answer with ONE JSON object only:
+{ ""options"": [ { ""name"": ""Pendent"", ""symbols"": [ { ""kind"": ""circle"", ""center"": [0, 0], ""radius"": 2.5 }, { ""kind"": ""line"", ""points"": [[0, 2.5], [0, -2.5]] },
+  { ""kind"": ""filled"", ""center"": [0, 0], ""radius"": 2.5, ""angle"": [-90, 90] } ] } ] }
+Symbol kinds: line (2 points), polyline (points, closed), rect (center, size), circle (center, radius), arc (center, radius, angle [start, end]),
+filled or mask (points, or center + radius + optional angle for a solid circle or pie), text (center, text, height). Degrees: 0 = +x, counter-clockwise.
+Numbers only, in mm. Every line at least 1 mm long; no two neighbouring points closer than 1 mm.";
+
+        public static string SymbolSuggestUser(string summary, string description, string asWhat, double[] planMin, double[] planMax, IEnumerable<string> avoid)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("Family: " + summary);
+            if (!string.IsNullOrWhiteSpace(description)) sb.AppendLine("The user's description: " + description.Trim());
+            if (asWhat == "annotation")
+                sb.AppendLine("Draw them as a generic annotation: PRINTED size, centred on [0, 0], typically 3-8 mm across, text 2-2.5 mm high.");
+            else
+                sb.AppendLine($"Draw them at REAL size in the family's plan, which spans x {planMin[0]:0} to {planMax[0]:0} mm and y {planMin[1]:0} to {planMax[1]:0} mm (front = -y); " +
+                              "outline edges exactly on that extent so they lock to the reference planes.");
+            var list = (avoid ?? Enumerable.Empty<string>()).Where(a => !string.IsNullOrWhiteSpace(a)).ToList();
+            if (list.Count > 0) sb.AppendLine("Already shown, give different ones: " + string.Join(", ", list) + ".");
+            return sb.ToString();
+        }
+
+        public const string ReviewSystem = @"You check a Revit family against the user's request and reference images, as strictly as a BIM manager would.
+Earlier images are the user's references. The last images are renders of the family; their captions say what each one is.
+Some renders are side by side: the user's reference on the LEFT, the family from the same view on the RIGHT. Compare them feature by feature.
+Check: overall proportions, the count, position, size and shape of every feature (openings, slots, holes, switches, buttons, screws, grilles, handles),
+rounded versus sharp corners and bends, which side is the front, and anything in the family that is NOT in the references.
+Answer with ONE JSON object only:
+{ ""score"": 0-10, ""good"": [""short strengths""],
+  ""issues"": [""specific, actionable fixes with sizes in mm, e.g. 'Add the two horizontal slots 7 x 4 mm under each earth slot'""],
+  ""requestMet"": true | false | null, ""requestNote"": ""one sentence"" }
+requestMet / requestNote: only when a change request is given, say whether the listed changes do what was asked (null otherwise).
+At most 10 issues, most important first. Do not invent requirements the user did not ask for. Score 9 or more only when every feature matches.";
+
+        public static string ReviewUser(string description, string specSummary, int renderCount = 1, string changeRequest = null, string changes = null,
+            List<string> renderCaptions = null)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("User request:\n" + (string.IsNullOrWhiteSpace(description) ? "(see references)" : description.Trim()));
+            sb.AppendLine("\nFamily summary:\n" + specSummary);
+            if (renderCaptions != null && renderCaptions.Count > 0)
+            {
+                sb.AppendLine($"\nThe last {renderCaptions.Count} image(s) are renders of the family, in this order:");
+                for (int i = 0; i < renderCaptions.Count; i++) sb.AppendLine($"{i + 1}. {renderCaptions[i]}");
+            }
+            else sb.AppendLine($"\nThe last {renderCount} image(s) are renders of the family.");
+            if (!string.IsNullOrWhiteSpace(changeRequest))
+            {
+                sb.AppendLine("\nThe user just asked for this change:\n" + changeRequest.Trim());
+                sb.AppendLine("\nWhat changed in the spec:\n" + (string.IsNullOrWhiteSpace(changes) ? "(nothing)" : changes));
+            }
+            return sb.ToString();
+        }
+    }
+}

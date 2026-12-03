@@ -1,0 +1,27 @@
+{
+  "name": "Pipe Elbow 90 - Socket",
+  "category": "Pipe Fittings",
+  "mode": "complex",
+  "partType": "Elbow",
+  "description": "90° socket elbow: a swept body along the bend and a socket at each end, with pipe connectors on the open ends (Fitting system, size from Nominal Diameter, angle from Angle).",
+  "parameters": [
+    { "name": "Nominal Diameter", "kind": "length", "value": 50 },
+    { "name": "Angle", "kind": "angle", "value": 90, "min": 5, "max": 90 },
+    { "name": "Fitting Material", "kind": "material", "value": "PVC Grey" }
+  ],
+  "materials": [ { "name": "PVC Grey", "color": "#8E9499", "param": "Fitting Material" } ],
+  "solids": [
+    { "id": "body", "kind": "sweep", "material": "PVC Grey", "radius": "Nominal Diameter / 2 + 3", "innerRadius": "Nominal Diameter / 2", "bend": 60,
+      "path": [[0, -100, 0], [0, 0, 0], [100, 0, 0]] },
+    { "id": "socket-a", "kind": "cylinder", "material": "PVC Grey", "axis": "y", "center": [0, 0], "radius": "Nominal Diameter / 2 + 6", "innerRadius": "Nominal Diameter / 2 + 3", "range": [-100, -60] },
+    { "id": "socket-b", "kind": "cylinder", "material": "PVC Grey", "axis": "x", "center": [0, 0], "radius": "Nominal Diameter / 2 + 6", "innerRadius": "Nominal Diameter / 2 + 3", "range": [60, 100] }
+  ],
+  "connectors": [
+    { "id": "end-a", "domain": "pipe", "at": [0, -100, 0], "direction": "-y", "diameter": "Nominal Diameter", "angle": "Angle" },
+    { "id": "end-b", "domain": "pipe", "at": [100, 0, 0], "direction": "+x", "diameter": "Nominal Diameter", "angle": "Angle" }
+  ],
+  "types": [
+    { "name": "DN50", "values": { "Nominal Diameter": 50 } },
+    { "name": "DN80", "values": { "Nominal Diameter": 80 } }
+  ]
+}

@@ -1,0 +1,494 @@
+{
+  "name": "Wall Grille - Nested Blade Array",
+  "category": "Air Terminals",
+  "mode": "parametric",
+  "description": "Wall grille built the hand-made way, in three families: a Blade, nested in a Blade Array whose count follows its Length (round(Length / Spacing)), nested in this host. The host drives the array's Length with Blade Span and locks its start to the Blade Start plane. Changing Width adds or removes blades.",
+  "parameters": [
+    {
+      "name": "Width",
+      "kind": "length",
+      "value": 600
+    },
+    {
+      "name": "Height",
+      "kind": "length",
+      "value": 300
+    },
+    {
+      "name": "Depth",
+      "kind": "length",
+      "value": 40
+    },
+    {
+      "name": "Blade Count",
+      "kind": "integer",
+      "formula": "rounddown((Width - 63) / 42) + 1"
+    },
+    {
+      "name": "Blade Offset",
+      "kind": "length",
+      "value": 10.5
+    },
+    {
+      "name": "Blade Span",
+      "kind": "length",
+      "formula": "Blade Count * 42"
+    },
+    {
+      "name": "Blade Length",
+      "kind": "length",
+      "formula": "Height - 60"
+    },
+    {
+      "name": "Frame Material",
+      "kind": "material",
+      "value": "Powder Coat White"
+    },
+    {
+      "name": "Blade Material",
+      "kind": "material",
+      "value": "Aluminium"
+    }
+  ],
+  "materials": [
+    {
+      "name": "Powder Coat White",
+      "color": "#F2F2EF",
+      "param": "Frame Material"
+    },
+    {
+      "name": "Aluminium",
+      "color": "#C4C8CC",
+      "param": "Blade Material"
+    },
+    {
+      "name": "Black Interior",
+      "color": "#202124"
+    }
+  ],
+  "planes": [
+    {
+      "name": "Left",
+      "axis": "x",
+      "offset": "-Width/2"
+    },
+    {
+      "name": "Right",
+      "axis": "x",
+      "offset": "Width/2"
+    },
+    {
+      "name": "Front",
+      "axis": "y",
+      "offset": "-Depth/2"
+    },
+    {
+      "name": "Back",
+      "axis": "y",
+      "offset": "Depth/2"
+    },
+    {
+      "name": "Top",
+      "axis": "z",
+      "offset": "Height"
+    },
+    {
+      "name": "Blade Start",
+      "axis": "x",
+      "offset": "-Width/2 + Blade Offset"
+    },
+    {
+      "name": "Blade End",
+      "axis": "x",
+      "offset": "-Width/2 + Blade Offset + Blade Span"
+    }
+  ],
+  "dimensions": [
+    {
+      "from": "Left",
+      "to": "Right",
+      "param": "Width"
+    },
+    {
+      "from": "Front",
+      "to": "Back",
+      "param": "Depth"
+    },
+    {
+      "from": "Ref. Level",
+      "to": "Top",
+      "param": "Height"
+    },
+    {
+      "from": "Left",
+      "to": "Blade Start",
+      "param": "Blade Offset"
+    },
+    {
+      "from": "Blade Start",
+      "to": "Blade End",
+      "param": "Blade Span"
+    }
+  ],
+  "equalities": [
+    [
+      "Left",
+      "Center (Left/Right)",
+      "Right"
+    ],
+    [
+      "Front",
+      "Center (Front/Back)",
+      "Back"
+    ]
+  ],
+  "solids": [
+    {
+      "id": "frame-left",
+      "kind": "box",
+      "material": "Powder Coat White",
+      "x": [
+        "Left",
+        "-Width/2 + 30"
+      ],
+      "y": [
+        "Front",
+        "Back"
+      ],
+      "z": [
+        "Ref. Level",
+        "Top"
+      ]
+    },
+    {
+      "id": "frame-right",
+      "kind": "box",
+      "material": "Powder Coat White",
+      "x": [
+        "Width/2 - 30",
+        "Right"
+      ],
+      "y": [
+        "Front",
+        "Back"
+      ],
+      "z": [
+        "Ref. Level",
+        "Top"
+      ]
+    },
+    {
+      "id": "frame-bottom",
+      "kind": "box",
+      "material": "Powder Coat White",
+      "x": [
+        "-Width/2 + 30",
+        "Width/2 - 30"
+      ],
+      "y": [
+        "Front",
+        "Back"
+      ],
+      "z": [
+        "Ref. Level",
+        30
+      ]
+    },
+    {
+      "id": "frame-top",
+      "kind": "box",
+      "material": "Powder Coat White",
+      "x": [
+        "-Width/2 + 30",
+        "Width/2 - 30"
+      ],
+      "y": [
+        "Front",
+        "Back"
+      ],
+      "z": [
+        "Height - 30",
+        "Top"
+      ]
+    },
+    {
+      "id": "backing",
+      "kind": "box",
+      "material": "Black Interior",
+      "x": [
+        "-Width/2 + 30",
+        "Width/2 - 30"
+      ],
+      "y": [
+        "Depth/2 - 4",
+        "Back"
+      ],
+      "z": [
+        30,
+        "Height - 30"
+      ],
+      "detail": [
+        "medium",
+        "fine"
+      ]
+    }
+  ],
+  "nested": [
+    {
+      "id": "blade-array",
+      "values": {
+        "Length": "Blade Span",
+        "Blade Length": "Blade Length",
+        "Blade Material": "Blade Material"
+      },
+      "placements": [
+        {
+          "at": [
+            "-Width/2 + Blade Offset",
+            -2,
+            30
+          ],
+          "from": "Blade Start"
+        }
+      ],
+      "spec": {
+        "name": "Blade Array",
+        "category": "Generic Models",
+        "mode": "parametric",
+        "parameters": [
+          {
+            "name": "Length",
+            "kind": "length",
+            "value": 546
+          },
+          {
+            "name": "Spacing",
+            "kind": "length",
+            "value": 42
+          },
+          {
+            "name": "Count",
+            "kind": "integer",
+            "formula": "round(Length / Spacing)"
+          },
+          {
+            "name": "Blade Thickness",
+            "kind": "length",
+            "value": 3
+          },
+          {
+            "name": "Blade Length",
+            "kind": "length",
+            "value": 240
+          },
+          {
+            "name": "Blade Width",
+            "kind": "length",
+            "value": 28
+          },
+          {
+            "name": "Blade Material",
+            "kind": "material",
+            "value": "Aluminium"
+          }
+        ],
+        "materials": [
+          {
+            "name": "Aluminium",
+            "color": "#C4C8CC"
+          }
+        ],
+        "solids": [],
+        "nested": [
+          {
+            "id": "blade",
+            "values": {
+              "Blade Thickness": "Blade Thickness",
+              "Blade Length": "Blade Length",
+              "Blade Width": "Blade Width",
+              "Blade Material": "Blade Material"
+            },
+            "placements": [
+              {
+                "at": [
+                  "Spacing/2",
+                  0,
+                  0
+                ],
+                "repeat": {
+                  "count": "Count",
+                  "step": [
+                    "Spacing",
+                    0,
+                    0
+                  ]
+                }
+              }
+            ],
+            "spec": {
+              "name": "Blade",
+              "category": "Generic Models",
+              "mode": "parametric",
+              "parameters": [
+                {
+                  "name": "Blade Thickness",
+                  "kind": "length",
+                  "value": 3
+                },
+                {
+                  "name": "Blade Length",
+                  "kind": "length",
+                  "value": 240
+                },
+                {
+                  "name": "Blade Width",
+                  "kind": "length",
+                  "value": 28
+                },
+                {
+                  "name": "Blade Material",
+                  "kind": "material",
+                  "value": "Aluminium"
+                }
+              ],
+              "materials": [
+                {
+                  "name": "Aluminium",
+                  "color": "#C4C8CC",
+                  "param": "Blade Material"
+                }
+              ],
+              "planes": [
+                {
+                  "name": "Item -X",
+                  "axis": "x",
+                  "offset": "-Blade Thickness/2"
+                },
+                {
+                  "name": "Item +X",
+                  "axis": "x",
+                  "offset": "Blade Thickness/2"
+                },
+                {
+                  "name": "Item -Y",
+                  "axis": "y",
+                  "offset": "-Blade Width/2"
+                },
+                {
+                  "name": "Item +Y",
+                  "axis": "y",
+                  "offset": "Blade Width/2"
+                },
+                {
+                  "name": "Item -Z",
+                  "axis": "z",
+                  "offset": 0
+                },
+                {
+                  "name": "Item +Z",
+                  "axis": "z",
+                  "offset": "Blade Length"
+                }
+              ],
+              "dimensions": [
+                {
+                  "from": "Item -X",
+                  "to": "Item +X",
+                  "param": "Blade Thickness"
+                },
+                {
+                  "from": "Item -Y",
+                  "to": "Item +Y",
+                  "param": "Blade Width"
+                },
+                {
+                  "from": "Item -Z",
+                  "to": "Item +Z",
+                  "param": "Blade Length"
+                }
+              ],
+              "equalities": [
+                [
+                  "Item -X",
+                  "Center (Left/Right)",
+                  "Item +X"
+                ],
+                [
+                  "Item -Y",
+                  "Center (Front/Back)",
+                  "Item +Y"
+                ]
+              ],
+              "solids": [
+                {
+                  "id": "blade",
+                  "kind": "box",
+                  "material": "Aluminium",
+                  "x": [
+                    "Item -X",
+                    "Item +X"
+                  ],
+                  "y": [
+                    "Item -Y",
+                    "Item +Y"
+                  ],
+                  "z": [
+                    "Item -Z",
+                    "Item +Z"
+                  ]
+                }
+              ],
+              "types": [
+                {
+                  "name": "Blade",
+                  "values": {}
+                }
+              ]
+            }
+          }
+        ],
+        "types": [
+          {
+            "name": "Blade Array",
+            "values": {}
+          }
+        ],
+        "planes": [
+          {
+            "name": "Left",
+            "axis": "x",
+            "offset": 0
+          },
+          {
+            "name": "Right",
+            "axis": "x",
+            "offset": "Length"
+          }
+        ],
+        "dimensions": [
+          {
+            "from": "Left",
+            "to": "Right",
+            "param": "Length"
+          }
+        ]
+      }
+    }
+  ],
+  "types": [
+    {
+      "name": "600 x 300",
+      "values": {
+        "Width": 600,
+        "Height": 300
+      }
+    },
+    {
+      "name": "900 x 300",
+      "values": {
+        "Width": 900,
+        "Height": 300
+      }
+    }
+  ]
+}

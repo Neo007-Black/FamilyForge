@@ -1,0 +1,1095 @@
+// Pure helpers shared by the preview, the app and the tests. No DOM, no Three.js.
+// Loaded as a classic script (sets globalThis.FFGeom) so it also works inlined and under Node.
+(function (root) {
+  'use strict';
+
+  const AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+
+  /** Bounding box of scene objects (mm). Voids are ignored unless includeVoids. */
+  function fitBox(objects, includeVoids) {
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    let n = 0;
+    for (const o of objects || []) {
+      if (o.void && !includeVoids) continue;
+      for (let i = 0; i < 3; i++) { min[i] = Math.min(min[i], o.min[i]); max[i] = Math.max(max[i], o.max[i]); }
+      n++;
+    }
+    if (!n) return { min: [-500, -500, 0], max: [500, 500, 1000], center: [0, 0, 500], size: [1000, 1000, 1000], radius: 866, empty: true };
+    const size = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+    const center = [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2];
+    return { min, max, center, size, radius: Math.hypot(size[0], size[1], size[2]) / 2, empty: false };
+  }
+
+  /** Local (u, v, w=extrusion) axes in world space for an extrude sketch plane. */
+  function extrudeBasis(plane) {
+    switch (plane) {
+      case 'xz': return { u: AXES.x, v: AXES.z, w: AXES.y };
+      case 'yz': return { u: AXES.y, v: AXES.z, w: AXES.x };
+      default: return { u: AXES.x, v: AXES.y, w: AXES.z };
+    }
+  }
+
+  /** Map a local extrude point (u, v, w) to world [x, y, z]. */
+  function extrudePoint(plane, u, v, w) {
+    const b = extrudeBasis(plane);
+    return [0, 1, 2].map(i => b.u[i] * u + b.v[i] * v + b.w[i] * w);
+  }
+
+  /** Signed area (positive = counter-clockwise). */
+  function polygonArea(pts) {
+    let a = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i], q = pts[(i + 1) % pts.length];
+      a += p[0] * q[1] - q[0] * p[1];
+    }
+    return a / 2;
+  }
+
+  /** Triangulated closed loft between two sections [cx, cy, w, d, z, r] (r > 0 = circle). Returns { positions, indices }. */
+  function loftMesh(bottom, top) {
+    if ((bottom[5] || 0) > 0 || (top[5] || 0) > 0) return roundLoftMesh(bottom, top, 64);
+    const ring = s => [
+      [s[0] - s[2] / 2, s[1] - s[3] / 2, s[4]], [s[0] + s[2] / 2, s[1] - s[3] / 2, s[4]],
+      [s[0] + s[2] / 2, s[1] + s[3] / 2, s[4]], [s[0] - s[2] / 2, s[1] + s[3] / 2, s[4]],
+    ];
+    const v = ring(bottom).concat(ring(top));
+    const idx = [
+      0, 2, 1, 0, 3, 2,       // bottom (facing down)
+      4, 5, 6, 4, 6, 7,       // top (facing up)
+    ];
+    for (let i = 0; i < 4; i++) {
+      const a = i, b = (i + 1) % 4, c = b + 4, d = a + 4;
+      idx.push(a, b, c, a, c, d);
+    }
+    return { positions: v.flat(), indices: idx };
+  }
+
+  /** Point on a section's outline in direction `a` (radians): circles by radius, rectangles by ray intersection. */
+  function sectionPoint(s, a) {
+    const c = Math.cos(a), sn = Math.sin(a);
+    if ((s[5] || 0) > 0) return [s[0] + s[5] * c, s[1] + s[5] * sn, s[4]];
+    const k = Math.min(Math.abs(c) > 1e-9 ? (s[2] / 2) / Math.abs(c) : Infinity, Math.abs(sn) > 1e-9 ? (s[3] / 2) / Math.abs(sn) : Infinity);
+    return [s[0] + k * c, s[1] + k * sn, s[4]];
+  }
+
+  function roundLoftMesh(bottom, top, n) {
+    const pos = [], idx = [];
+    for (const s of [bottom, top]) for (let i = 0; i < n; i++) pos.push(...sectionPoint(s, -0.75 * Math.PI + (i / n) * 2 * Math.PI));
+    pos.push(bottom[0], bottom[1], bottom[4], top[0], top[1], top[4]); // cap centres
+    const cb = 2 * n, ct = 2 * n + 1;
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      idx.push(i, j, n + j, i, n + j, n + i);   // side
+      idx.push(cb, j, i);                        // bottom cap (facing down)
+      idx.push(ct, n + i, n + j);                // top cap
+    }
+    return { positions: pos, indices: idx };
+  }
+
+  // ---------------------------------------------------------------- rounded corners and bends (mirror of C# Curves)
+
+
+  const v3 = { sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
+    mul: (a, k) => [a[0] * k, a[1] * k, a[2] * k], dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
+    cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
+    len: a => Math.hypot(a[0], a[1], a[2]) };
+  v3.norm = a => { const l = v3.len(a); return l < 1e-12 ? [0, 0, 0] : v3.mul(a, 1 / l); };
+  const angleBetween = (a, b) => { const la = v3.len(a), lb = v3.len(b); return la < 1e-12 || lb < 1e-12 ? 0 : Math.acos(Math.max(-1, Math.min(1, v3.dot(a, b) / (la * lb)))); };
+
+  /** n points around a section { s, poly? } in its plane: circles/rectangles from -135°, polygons resampled by length from the vertex nearest -135°. */
+  function ring2D(sec, n) {
+    const s = sec.s || sec;
+    if (!sec.poly) {
+      const out = [];
+      for (let i = 0; i < n; i++) { const p = sectionPoint(s, -0.75 * Math.PI + (i / n) * 2 * Math.PI); out.push([p[0], p[1]]); }
+      return out;
+    }
+    let pts = sec.poly.some(p => (p[2] || 0) > 0) ? polyline(fillet2D(sec.poly), 8) : sec.poly.map(p => [p[0], p[1]]);
+    if (pts.length > 2 && Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]) < 1e-6) pts = pts.slice(0, -1);
+    if (polygonArea(pts) < 0) pts = pts.slice().reverse(); // anticlockwise like the rectangles
+    const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length, cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+    let k0 = 0, best = -Infinity;
+    pts.forEach((p, i) => { const d = (-(p[0] - cx) - (p[1] - cy)) / (Math.hypot(p[0] - cx, p[1] - cy) || 1); if (d > best) { best = d; k0 = i; } });
+    pts = pts.slice(k0).concat(pts.slice(0, k0));
+    const lens = [0];
+    for (let i = 0; i < pts.length; i++) { const a = pts[i], b = pts[(i + 1) % pts.length]; lens.push(lens[i] + Math.hypot(b[0] - a[0], b[1] - a[1])); }
+    const total = lens[lens.length - 1], out = [];
+    let j = 0;
+    for (let i = 0; i < n; i++) {
+      const t = (i / n) * total;
+      while (lens[j + 1] < t) j++;
+      const a = pts[j], b = pts[(j + 1) % pts.length], f = (t - lens[j]) / ((lens[j + 1] - lens[j]) || 1);
+      out.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
+    }
+    return out;
+  }
+
+  /** Closed mesh through rings of equal length ([x, y, z] points), capped at both ends by a fan from each end ring's centroid. */
+  function ringsMesh(rings) {
+    const n = rings[0].length, m = rings.length, pos = [], idx = [];
+    for (const r of rings) for (const p of r) pos.push(p[0], p[1], p[2]);
+    const centroid = r => [0, 1, 2].map(i => r.reduce((a, p) => a + p[i], 0) / r.length);
+    pos.push(...centroid(rings[0]), ...centroid(rings[m - 1]));
+    const cb = m * n, ct = m * n + 1;
+    for (let k = 0; k < m - 1; k++)
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n, a = k * n + i, b = k * n + j, c = (k + 1) * n + j, d = (k + 1) * n + i;
+        idx.push(a, b, c, a, c, d);
+      }
+    for (let i = 0; i < n; i++) { const j = (i + 1) % n; idx.push(cb, j, i, ct, (m - 1) * n + i, (m - 1) * n + j); }
+    return { positions: pos, indices: idx };
+  }
+
+  /** Multi-section loft (Revit blend) as one mesh. */
+  function sectionsMesh(sections, n = 64) {
+    return ringsMesh(sections.map(sec => ring2D(sec, n).map(p => [p[0], p[1], sec.s[4]])));
+  }
+
+  /** Profile plane (u, v) for a path tangent; mirrors FamilyBuilder.ProfileFrame. */
+  function profileFrame(t, preferredV) {
+    t = v3.norm(t);
+    if (preferredV && Math.abs(v3.dot(v3.norm(preferredV), t)) < 0.99) {
+      const v = v3.norm(v3.sub(preferredV, v3.mul(t, v3.dot(preferredV, t))));
+      return { u: v3.norm(v3.cross(v, t)), v };
+    }
+    const up = Math.abs(t[2]) < 0.95 ? [0, 0, 1] : [1, 0, 0];
+    const u = v3.norm(v3.cross(up, t));
+    return { u, v: v3.norm(v3.cross(t, u)) };
+  }
+
+  /** Swept blend: start section blending into the end section along a straight (2 pts) or arc (3 pts) path. */
+  function sweptBlendMesh(o, steps = 24, n = 48) {
+    const [p0, p1, p2] = o.path;
+    let at, tan, normal = null;
+    if (o.path.length === 3) {
+      // circle through three points
+      const a = v3.sub(p1, p0), b = v3.sub(p2, p0), nrm = v3.cross(a, b), nn = v3.dot(nrm, nrm);
+      const c = v3.add(p0, v3.mul(v3.add(v3.mul(v3.cross(nrm, a), v3.dot(b, b)), v3.mul(v3.cross(b, nrm), v3.dot(a, a))), 1 / (2 * nn)));
+      const e1 = v3.norm(v3.sub(p0, c)), R = v3.len(v3.sub(p0, c)), e2 = v3.norm(v3.cross(v3.norm(nrm), e1));
+      const ang = q => { const d = v3.sub(q, c); return (Math.atan2(v3.dot(d, e2), v3.dot(d, e1)) + 2 * Math.PI) % (2 * Math.PI); };
+      const end = ang(p2) || 2 * Math.PI;
+      at = f => v3.add(c, v3.add(v3.mul(e1, R * Math.cos(f * end)), v3.mul(e2, R * Math.sin(f * end))));
+      tan = f => v3.add(v3.mul(e1, -Math.sin(f * end)), v3.mul(e2, Math.cos(f * end)));
+      normal = nrm;
+    } else {
+      const last = o.path[o.path.length - 1];
+      at = f => v3.add(p0, v3.mul(v3.sub(last, p0), f));
+      tan = () => v3.sub(last, p0);
+    }
+    const local = sec => ring2D(sec.poly ? sec : { s: [0, 0, sec.s[2], sec.s[3], 0, sec.s[5]] }, n);
+    const ra = local(o.start), rb = local(o.end), rings = [];
+    for (let k = 0; k <= steps; k++) {
+      const f = k / steps, p = at(f), fr = profileFrame(tan(f), normal);
+      rings.push(ra.map((q, i) => {
+        const u = q[0] + (rb[i][0] - q[0]) * f, v = q[1] + (rb[i][1] - q[1]) * f;
+        return v3.add(p, v3.add(v3.mul(fr.u, u), v3.mul(fr.v, v)));
+      }));
+    }
+    return ringsMesh(rings);
+  }
+
+  function corner(prev, p, next, r) {
+    if (!(r > 0)) return { in: p, out: p };
+    const d1 = v3.norm(v3.sub(prev, p)), d2 = v3.norm(v3.sub(next, p));
+    const th = angleBetween(d1, d2);
+    if (th < 1e-3 || Math.PI - th < 1e-4) return { in: p, out: p };
+    const t = r / Math.tan(th / 2);
+    const a = v3.add(p, v3.mul(d1, t)), b = v3.add(p, v3.mul(d2, t));
+    const c = v3.add(p, v3.mul(v3.norm(v3.add(d1, d2)), r / Math.sin(th / 2)));
+    return { in: a, out: b, mid: v3.add(c, v3.mul(v3.norm(v3.sub(p, c)), r)), arc: true };
+  }
+
+  /** Closed [u, v, r?] polygon → [{ arc, a, b, m }] with points as [u, v, 0]. */
+  function fillet2D(pts) {
+    const n = pts.length, P = q => [q[0], q[1], 0];
+    const cs = pts.map((q, i) => corner(P(pts[(i - 1 + n) % n]), P(q), P(pts[(i + 1) % n]), q[2] || 0));
+    const segs = [];
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      if (v3.len(v3.sub(cs[i].out, cs[j].in)) > 1e-6) segs.push({ arc: false, a: cs[i].out, b: cs[j].in });
+      if (cs[j].arc) segs.push({ arc: true, a: cs[j].in, b: cs[j].out, m: cs[j].mid });
+    }
+    return segs;
+  }
+
+  /** Open [x, y, z] path → segments with bend arcs at interior corners. */
+  function bend3D(path, bend) {
+    const n = path.length;
+    const cs = path.map((p, i) => (i === 0 || i === n - 1 ? { in: p, out: p } : corner(path[i - 1], p, path[i + 1], bend)));
+    const segs = [];
+    for (let i = 0; i < n - 1; i++) {
+      if (v3.len(v3.sub(cs[i].out, cs[i + 1].in)) > 1e-6) segs.push({ arc: false, a: cs[i].out, b: cs[i + 1].in });
+      if (cs[i + 1].arc) segs.push({ arc: true, a: cs[i + 1].in, b: cs[i + 1].out, m: cs[i + 1].mid });
+    }
+    return segs;
+  }
+
+  /** Points along an arc through a → m → b (any plane). */
+  function sampleArc(a, m, b, steps) {
+    const v1 = v3.sub(m, a), v2 = v3.sub(b, a), w = v3.cross(v1, v2), ww = v3.dot(w, w);
+    if (ww < 1e-12) return [a, b];
+    const c = v3.add(a, v3.mul(v3.add(v3.mul(v3.cross(w, v1), v3.dot(v2, v2)), v3.mul(v3.cross(v2, w), v3.dot(v1, v1))), 1 / (2 * ww)));
+    const r = v3.len(v3.sub(a, c)), n = v3.norm(w), e1 = v3.norm(v3.sub(a, c)), e2 = v3.cross(n, e1);
+    let end = Math.atan2(v3.dot(v3.sub(b, c), e2), v3.dot(v3.sub(b, c), e1));
+    if (end <= 0) end += 2 * Math.PI;
+    const out = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = (i / steps) * end;
+      out.push(v3.add(c, v3.add(v3.mul(e1, r * Math.cos(t)), v3.mul(e2, r * Math.sin(t)))));
+    }
+    return out;
+  }
+
+  /** Segments → dense polyline (no duplicate joints). */
+  function polyline(segs, arcSteps = 12) {
+    const out = [];
+    for (const s of segs) {
+      const pts = s.arc ? sampleArc(s.a, s.m, s.b, arcSteps) : [s.a, s.b];
+      for (const p of pts) if (!out.length || v3.len(v3.sub(out[out.length - 1], p)) > 1e-6) out.push(p);
+    }
+    return out;
+  }
+
+  /** mm → display string. */
+  function formatLength(mm, units) {
+    if (mm === null || mm === undefined || isNaN(mm)) return '';
+    if (units !== 'imperial') return `${Math.round(mm * 10) / 10} mm`;
+    const totalIn = mm / 25.4;
+    const sign = totalIn < 0 ? '-' : '';
+    let inches = Math.abs(totalIn);
+    let feet = Math.floor(inches / 12);
+    inches -= feet * 12;
+    let sixteenths = Math.round(inches * 16);
+    if (sixteenths === 192) { feet += 1; sixteenths = 0; }
+    let whole = Math.floor(sixteenths / 16), frac = sixteenths % 16;
+    let fracText = '';
+    if (frac) { let n = frac, d = 16; while (n % 2 === 0) { n /= 2; d /= 2; } fracText = ` ${n}/${d}`; }
+    return `${sign}${feet}' ${whole}${fracText}"`;
+  }
+
+  function formatValue(param, value, units) {
+    if (value === null || value === undefined) return '';
+    switch (param.kind) {
+      case 'length': return formatLength(Number(value), units);
+      case 'angle': return `${Math.round(Number(value) * 100) / 100}°`;
+      case 'yesno': return (value === true || Number(value) === 1) ? 'Yes' : 'No';
+      default: return String(value);
+    }
+  }
+
+  /** Which solids use each material (by id), for the materials table. */
+  function materialUsage(spec) {
+    const use = {};
+    for (const m of spec.materials || []) use[m.name] = [];
+    for (const s of spec.solids || []) if (s.material && use[s.material]) use[s.material].push(s.group || s.id);
+    for (const k of Object.keys(use)) use[k] = [...new Set(use[k])];
+    return use;
+  }
+
+  /** Two endpoints of a reference plane drawn as a line in an orthographic view; null if the plane is not seen edge-on. */
+  function planeSegment(plane, view, box) {
+    const pad = Math.max(box.size[0], box.size[1], box.size[2]) * 0.25 + 150;
+    const o = plane.offset;
+    if (view === 'plan') {
+      if (plane.axis === 'x') return [[o, box.min[1] - pad, box.max[2] + 1], [o, box.max[1] + pad, box.max[2] + 1]];
+      if (plane.axis === 'y') return [[box.min[0] - pad, o, box.max[2] + 1], [box.max[0] + pad, o, box.max[2] + 1]];
+      return null;
+    }
+    if (view === 'front') {
+      if (plane.axis === 'x') return [[o, box.min[1] - 1, box.min[2] - pad], [o, box.min[1] - 1, box.max[2] + pad]];
+      if (plane.axis === 'z') return [[box.min[0] - pad, box.min[1] - 1, o], [box.max[0] + pad, box.min[1] - 1, o]];
+      return null;
+    }
+    if (view === 'side') {
+      if (plane.axis === 'y') return [[box.max[0] + 1, o, box.min[2] - pad], [box.max[0] + 1, o, box.max[2] + pad]];
+      if (plane.axis === 'z') return [[box.max[0] + 1, box.min[1] - pad, o], [box.max[0] + 1, box.max[1] + pad, o]];
+      return null;
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------- spec evaluation (mirror of C# Expr/SpecResolver/PreviewScene)
+
+  /** Revit-style formula: + - * / ( ), unary minus, names with spaces or [brackets], min/max/abs/sqrt. */
+  function evalExpr(text, lookup) {
+    const s = String(text ?? '');
+    let i = 0;
+    const ws = () => { while (i < s.length && /\s/.test(s[i])) i++; };
+    const fail = m => { throw new Error(`${m} in "${s}"`); };
+    function expr() {
+      let v = term();
+      for (;;) { ws(); if (s[i] === '+') { i++; v += term(); } else if (s[i] === '-') { i++; v -= term(); } else return v; }
+    }
+    function term() {
+      let v = unary();
+      for (;;) {
+        ws();
+        if (s[i] === '*') { i++; v *= unary(); }
+        else if (s[i] === '/') { i++; const d = unary(); if (Math.abs(d) < 1e-12) fail('Division by zero'); v /= d; }
+        else return v;
+      }
+    }
+    function unary() { ws(); if (s[i] === '-') { i++; return -unary(); } if (s[i] === '+') { i++; return unary(); } return primary(); }
+    function primary() {
+      ws();
+      if (i >= s.length) fail('Expression ended early');
+      const c = s[i];
+      if (c === '(') { i++; const v = expr(); ws(); if (s[i] !== ')') fail("Missing ')'"); i++; return v; }
+      if (/[0-9.]/.test(c)) {
+        const m = /^(\d*\.?\d+(?:[eE][+-]?\d+)?|\d+\.)/.exec(s.slice(i));
+        if (!m) fail(`Bad number`);
+        i += m[0].length; return parseFloat(m[0]);
+      }
+      if (/[A-Za-z_\[]/.test(c)) {
+        let name;
+        if (c === '[') { const close = s.indexOf(']', i); if (close < 0) fail("Missing ']'"); name = s.slice(i + 1, close).trim(); i = close + 1; }
+        else { const st = i; while (i < s.length && /[A-Za-z0-9_ ]/.test(s[i])) i++; name = s.slice(st, i).trim(); }
+        ws();
+        if (s[i] === '(') {
+          i++; const args = [];
+          ws();
+          if (s[i] === ')') i++;
+          else for (;;) { args.push(expr()); ws(); if (s[i] === ',') { i++; continue; } if (s[i] === ')') { i++; break; } fail("Missing ')'"); }
+          const f = name.toLowerCase();
+          if (f === 'min' && args.length === 2) return Math.min(...args);
+          if (f === 'max' && args.length === 2) return Math.max(...args);
+          if (f === 'abs' && args.length === 1) return Math.abs(args[0]);
+          if (f === 'sqrt' && args.length === 1) return Math.sqrt(args[0]);
+          if (f === 'sin' && args.length === 1) return Math.sin(args[0] * Math.PI / 180);
+          if (f === 'cos' && args.length === 1) return Math.cos(args[0] * Math.PI / 180);
+          if (f === 'tan' && args.length === 1) return Math.tan(args[0] * Math.PI / 180);
+          if (f === 'round' && args.length === 1) return Math.sign(args[0]) * Math.round(Math.abs(args[0]));
+          if (f === 'rounddown' && args.length === 1) return Math.floor(args[0] + 1e-9);
+          if (f === 'roundup' && args.length === 1) return Math.ceil(args[0] - 1e-9);
+          fail(`Unknown function '${name}'`);
+        }
+        const v = lookup(name);
+        if (v === undefined || v === null) fail(`Unknown parameter '${name}'`);
+        return v;
+      }
+      fail(`Unexpected '${c}'`);
+    }
+    const v = expr(); ws();
+    if (i < s.length) fail(`Unexpected '${s.slice(i)}'`);
+    if (!isFinite(v)) fail('Not a finite number');
+    return v;
+  }
+
+  const BUILTIN_PLANES = { 'Center (Left/Right)': 'x', 'Center (Front/Back)': 'y', 'Ref. Level': 'z' };
+  const NUMERIC = ['length', 'angle', 'number', 'integer'];
+  const AXIS = a => (a === 'x' ? 0 : a === 'y' ? 1 : 2);
+  const OTHER = ax => (ax === 0 ? [1, 2] : ax === 1 ? [0, 2] : [0, 1]);
+  const PLANE_AXES = p => (p === 'xz' ? [0, 2] : p === 'yz' ? [1, 2] : [0, 1]);
+  const NORMAL = p => (p === 'xz' ? 1 : p === 'yz' ? 0 : 2);
+  const num = t => (typeof t === 'number' ? t : typeof t === 'boolean' ? (t ? 1 : 0) : (typeof t === 'string' && t.trim() !== '' && !isNaN(+t) ? +t : undefined));
+
+  const KIND_ALIASES = { box: 'box', cylinder: 'cylinder', polygon: 'polygon', hex: 'polygon', prism: 'polygon', extrude: 'extrude', revolve: 'revolve',
+    loft: 'loft', blend: 'loft', sweep: 'sweep', sweptblend: 'sweptBlend', swept_blend: 'sweptBlend' };
+
+  /** Drawing dimensions vs the resolved scene (mirrors C# SizeCheck): [{ label, measure, drawing, family, ok, note }]. */
+  function sizeCheck(dims, objects) {
+    const real = (objects || []).filter(o => !o.void);
+    const byId = new Map();
+    const add = (k, o) => { if (!byId.has(k)) byId.set(k, []); byId.get(k).push(o); };
+    for (const o of objects || []) {
+      add(String(o.id).replace(/#\d+/g, '').toLowerCase(), o);
+      if (o.nest) add(String(o.nest.id).toLowerCase(), o);
+    }
+    const extent = (list, i) => Math.max(...list.map(o => o.max[i])) - Math.min(...list.map(o => o.min[i]));
+    const diameter = o => {
+      if ((o.kind === 'cylinder' || o.kind === 'sweep' || o.kind === 'polygon') && o.radius > 0) return 2 * o.radius;
+      if (o.kind === 'revolve' && o.profile?.length) return 2 * Math.max(...o.profile.map(p => p[0]));
+      return [0, 1, 2].map(i => o.max[i] - o.min[i]).sort((a, b) => b - a)[1];
+    };
+    return (dims || []).map(d => {
+      const row = { label: d.label || d.measure, measure: d.measure, drawing: d.value, family: null, ok: false, note: null };
+      const key = String(d.measure || '').trim().toLowerCase();
+      const overall = { width: 0, x: 0, depth: 1, y: 1, height: 2, z: 2 }[key];
+      if (overall !== undefined) { if (real.length) row.family = extent(real, overall); else row.note = 'No solids'; }
+      else {
+        const dot = key.lastIndexOf('.');
+        const parts = dot > 0 ? byId.get(key.slice(0, dot)) : null;
+        const what = dot > 0 ? key.slice(dot + 1) : '';
+        if (dot <= 0) row.note = `Can't read '${d.measure}'`;
+        else if (!parts) row.note = `No part called '${d.measure.slice(0, dot)}'`;
+        else if (what === 'x' || what === 'width') row.family = extent(parts, 0);
+        else if (what === 'y' || what === 'depth') row.family = extent(parts, 1);
+        else if (what === 'z' || what === 'height') row.family = extent(parts, 2);
+        else if (what === 'diameter' || what === 'd') row.family = diameter(parts[0]);
+        else if (what === 'count') row.family = parts.length;
+        else if (what === 'top') row.family = Math.max(...parts.map(o => o.max[2]));
+        else if (what === 'bottom') row.family = Math.min(...parts.map(o => o.min[2]));
+        else row.note = `Can't read '.${what}'`;
+      }
+      if (row.family !== null) {
+        row.family = Math.round(row.family * 10) / 10;
+        const diff = row.family - d.value;
+        row.ok = Math.abs(diff) <= Math.max(2, Math.abs(d.value) * 0.01);
+        if (!row.ok) row.note = `${Math.round(Math.abs(diff) * 10) / 10} mm ${diff > 0 ? 'over' : 'under'}`;
+      }
+      return row;
+    });
+  }
+
+  /** Bent sheet: open centreline → closed outline of constant thickness, bends inner R − t/2, outer R + t/2 (mirrors C# Curves.Thicken). */
+  function thicken(centre, t, bend) {
+    const n = centre.length, h = t / 2;
+    if (n < 2) throw new Error('a sheet centreline needs at least 2 points');
+    if (!(t > 0)) throw new Error("'thickness' must be positive");
+    const dirs = [];
+    for (let i = 0; i < n - 1; i++) {
+      const dx = centre[i + 1][0] - centre[i][0], dy = centre[i + 1][1] - centre[i][1], len = Math.hypot(dx, dy);
+      if (len < 1e-6) throw new Error(`sheet centreline points ${i + 1} and ${i + 2} are the same`);
+      dirs.push([dx / len, dy / len]);
+    }
+    const left = [], right = [];
+    for (let i = 0; i < n; i++) {
+      const p = centre[i];
+      if (i === 0 || i === n - 1) {
+        const d = dirs[i === 0 ? 0 : n - 2];
+        left.push([p[0] - d[1] * h, p[1] + d[0] * h, 0]); right.push([p[0] + d[1] * h, p[1] - d[0] * h, 0]);
+        continue;
+      }
+      const a = dirs[i - 1], b = dirs[i], cross = a[0] * b[1] - a[1] * b[0], dot = a[0] * b[0] + a[1] * b[1];
+      if (1 + dot < 1e-6) throw new Error(`the sheet folds back on itself at point ${i + 1}`);
+      const nx = -(a[1] + b[1]), ny = a[0] + b[0], k = h / (1 + dot);
+      const l = [p[0] + nx * k, p[1] + ny * k, 0], r = [p[0] - nx * k, p[1] - ny * k, 0];
+      const R = p[2] > 0 ? p[2] : bend;
+      if (Math.abs(cross) > 1e-9 && R > 0) {
+        if (R < h) throw new Error(`bend radius ${R} at point ${i + 1} is less than half the thickness`);
+        l[2] = cross > 0 ? R - h : R + h; r[2] = cross > 0 ? R + h : R - h;
+      }
+      left.push(l); right.push(r);
+    }
+    return left.concat(right.reverse());
+  }
+
+  /** Move a resolved solid in place (mirrors ResolvedSolid.Translate). */
+  function translate(r, d) {
+    for (let i = 0; i < 3; i++) { r.min[i] += d[i]; r.max[i] += d[i]; }
+    if (r.rotate) r.rotate = { ...r.rotate, about: r.rotate.about.map((v, i) => v + d[i]) };
+    switch (r.kind) {
+      case 'cylinder': case 'polygon': case 'revolve': {
+        const ax = AXIS(r.axis || 'z'), o = OTHER(ax);
+        r.center = [r.center[0] + d[o[0]], r.center[1] + d[o[1]]];
+        if (r.kind === 'revolve') r.profile = r.profile.map(p => [p[0], p[1] + d[ax]]);
+        else r.range = [r.range[0] + d[ax], r.range[1] + d[ax]];
+        break;
+      }
+      case 'extrude': {
+        const uv = PLANE_AXES(r.plane), n = NORMAL(r.plane);
+        const mv = p => [p[0] + d[uv[0]], p[1] + d[uv[1]], p[2]];
+        r.profile = r.profile.map(mv);
+        if (r.holes) r.holes = r.holes.map(h => h.map(mv));
+        r.range = [r.range[0] + d[n], r.range[1] + d[n]];
+        break;
+      }
+      case 'loft':
+        for (const sec of r.sections) {
+          sec.s = [sec.s[0] + d[0], sec.s[1] + d[1], sec.s[2], sec.s[3], sec.s[4] + d[2], sec.s[5]];
+          if (sec.poly) sec.poly = sec.poly.map(p => [p[0] + d[0], p[1] + d[1], p[2]]);
+        }
+        r.bottom = r.sections[0].s; r.top = r.sections[r.sections.length - 1].s;
+        break;
+      case 'sweep': case 'sweptBlend':
+        r.path = r.path.map(p => [p[0] + d[0], p[1] + d[1], p[2] + d[2]]);
+        break;
+    }
+    return r;
+  }
+
+  /** Evaluate a spec for one type, with optional live overrides { paramName: mm }. */
+  function resolver(spec, typeName, overrides) {
+    const lc = n => String(n).trim().toLowerCase();
+    const values = new Map();
+    for (const p of spec.parameters || []) if (NUMERIC.includes(p.kind) && num(p.value) !== undefined) values.set(lc(p.name), num(p.value));
+    const type = (spec.types || []).find(t => t.name === typeName) || (spec.types || [])[0];
+    for (const [k, v] of Object.entries(type?.values || {})) if (num(v) !== undefined) values.set(lc(k), num(v));
+    for (const [k, v] of Object.entries(overrides || {})) if (typeof v === 'number') values.set(lc(k), v);
+    // Lookup tables (mirrors C# Lookups.Apply): the size (e.g. Nominal Diameter) picks a row that drives the column parameters.
+    for (const l of spec.lookups || []) {
+      const rows = l.rows || {}, keys = Object.keys(rows);
+      if (!keys.length) continue;
+      const sizeOf = k => { const m = /-?\d+(\.\d+)?/.exec(k); return m ? Number(m[0]) : NaN; };
+      const size = values.get(lc(l.key));
+      const hit = size === undefined ? undefined : keys.find(k => Math.abs(sizeOf(k) - size) < 0.01);
+      const row = rows[hit ?? keys[0]] || [];
+      (l.columns || []).forEach((c, i) => { if (typeof row[i] === 'number') values.set(lc(c), row[i]); });
+    }
+    const lookup = n => values.get(lc(n));
+    const formulas = (spec.parameters || []).filter(p => NUMERIC.includes(p.kind) && p.formula);
+    for (let pass = 0; pass <= formulas.length; pass++) {
+      let changed = false;
+      for (const f of formulas) {
+        try { const v = evalExpr(f.formula, lookup); if (values.get(lc(f.name)) !== v) { values.set(lc(f.name), v); changed = true; } } catch (e) { /* reported elsewhere */ }
+      }
+      if (!changed) break;
+    }
+    const planes = new Map((spec.planes || []).map(p => [lc(p.name), p]));
+    const cache = new Map();
+    const isPlane = n => typeof n === 'string' && (n.trim() in BUILTIN_PLANES || planes.has(lc(n)));
+    function planeOffset(n) {
+      if (n.trim() in BUILTIN_PLANES) return 0;
+      const k = lc(n);
+      if (cache.has(k)) return cache.get(k);
+      const p = planes.get(k);
+      if (!p) throw new Error(`Unknown plane '${n}'`);
+      const v = ev(p.offset, false); // offsets use parameters only, so planes cannot recurse
+      cache.set(k, v);
+      return v;
+    }
+    function ev(t, allowPlanes = true) {
+      if (t === null || t === undefined) throw new Error('Missing value');
+      if (typeof t === 'number') return t;
+      if (typeof t === 'string') {
+        if (allowPlanes && isPlane(t)) return planeOffset(t);
+        if (t.trim() !== '' && !isNaN(+t)) return +t;
+        return evalExpr(t, lookup);
+      }
+      throw new Error('Expected a number or expression');
+    }
+    const bound = t => (isPlane(t) ? planeOffset(t) : ev(t, false));
+    const req = (list, i, name) => { if (!list || list.length <= i || list[i] === null || list[i] === undefined) throw new Error(`'${name}' needs ${i + 1} values`); return list[i]; };
+
+    const opt = t => (t === undefined || t === null ? 0 : ev(t));
+    const uvr = (pts, name) => (pts || []).map(p => [ev(req(p, 0, name)), ev(req(p, 1, name)), p.length > 2 && p[2] !== null && p[2] !== undefined ? ev(p[2]) : 0]);
+    const xyz = (pts, name) => (pts || []).map(p => [ev(req(p, 0, name)), ev(req(p, 1, name)), ev(req(p, 2, name))]);
+    const fromPath = (r, half) => {
+      r.min = [0, 1, 2].map(i => Math.min(...r.path.map(p => p[i])) - half);
+      r.max = [0, 1, 2].map(i => Math.max(...r.path.map(p => p[i])) + half);
+    };
+    /** { s: [cx, cy, w, d, z, r], poly? } — same as the C# ResolvedSection. */
+    function section(x, label, needZ) {
+      if (!x) throw new Error(`Missing section '${label}'`);
+      const cx = x.center?.length > 0 ? ev(x.center[0]) : 0, cy = x.center?.length > 1 ? ev(x.center[1]) : 0;
+      const z = needZ ? bound(x.z) : 0;
+      if (x.profile && x.profile.length >= 3) {
+        const poly = uvr(x.profile, label + '.profile');
+        const xs = poly.map(p => p[0]), ys = poly.map(p => p[1]);
+        const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+        return { s: [(x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, z, 0], poly };
+      }
+      if (x.radius !== undefined && x.radius !== null) { const rad = ev(x.radius); return { s: [cx, cy, 2 * rad, 2 * rad, z, rad] }; }
+      return { s: [cx, cy, ev(req(x.size, 0, label + '.size')), ev(req(x.size, 1, label + '.size')), z, 0] };
+    }
+    const secMin = (sec, i) => (sec.poly ? Math.min(...sec.poly.map(p => p[i])) : sec.s[i] - sec.s[2 + i] / 2);
+    const secMax = (sec, i) => (sec.poly ? Math.max(...sec.poly.map(p => p[i])) : sec.s[i] + sec.s[2 + i] / 2);
+
+    function solid(s) {
+      const kind = KIND_ALIASES[String(s.kind || 'box').toLowerCase()] || s.kind;
+      s = { ...s, kind };
+      const r = { id: s.id, kind, void: !!s.void, material: s.material };
+      switch (kind) {
+        case 'box':
+          r.min = ['x', 'y', 'z'].map(a => bound(req(s[a], 0, a)));
+          r.max = ['x', 'y', 'z'].map(a => bound(req(s[a], 1, a)));
+          if (opt(s.fillet) > 0) r.fillet = ev(s.fillet);
+          break;
+        case 'cylinder':
+        case 'polygon': {
+          r.axis = s.axis || 'z';
+          const c0 = ev(req(s.center, 0, 'center')), c1 = ev(req(s.center, 1, 'center'));
+          const a0 = bound(req(s.range, 0, 'range')), a1 = bound(req(s.range, 1, 'range'));
+          r.center = [c0, c1]; r.range = [a0, a1];
+          if (opt(s.innerRadius) > 0) r.innerRadius = ev(s.innerRadius);
+          let reach;
+          if (s.kind === 'cylinder') { r.radius = ev(s.radius); reach = r.radius; }
+          else {
+            r.sides = s.sides === undefined || s.sides === null ? 6 : Math.round(ev(s.sides));
+            if (r.sides < 3 || r.sides > 64) throw new Error("'sides' must be 3-64");
+            const corner = s.acrossFlats !== undefined && s.acrossFlats !== null ? ev(s.acrossFlats) / 2 / Math.cos(Math.PI / r.sides) : ev(s.radius);
+            r.radius = corner;
+            const rot = opt(s.rotation);
+            r.vertices = [];
+            for (let i = 0; i < r.sides; i++) {
+              const a = rot * Math.PI / 180 + Math.PI / r.sides + i * 2 * Math.PI / r.sides;
+              r.vertices.push([corner * Math.cos(a), corner * Math.sin(a), 0]);
+            }
+            reach = corner;
+          }
+          const ax = AXIS(r.axis), o = OTHER(ax);
+          r.min = [0, 0, 0]; r.max = [0, 0, 0];
+          r.min[ax] = Math.min(a0, a1); r.max[ax] = Math.max(a0, a1);
+          r.min[o[0]] = c0 - reach; r.max[o[0]] = c0 + reach;
+          r.min[o[1]] = c1 - reach; r.max[o[1]] = c1 + reach;
+          break;
+        }
+        case 'extrude': {
+          r.plane = s.plane || 'xy';
+          r.profile = uvr(s.profile, 'profile');
+          if (s.thickness !== undefined && s.thickness !== null) {
+            const t = ev(s.thickness);
+            r.profile = thicken(r.profile, t, s.bend === undefined || s.bend === null ? 1.5 * t : ev(s.bend));
+          }
+          const holes = (s.holes || []).map(h => uvr(h, 'hole'));
+          if (holes.length) r.holes = holes;
+          r.range = [bound(req(s.range, 0, 'range')), bound(req(s.range, 1, 'range'))];
+          const uv = PLANE_AXES(r.plane), n = NORMAL(r.plane);
+          r.min = [0, 0, 0]; r.max = [0, 0, 0];
+          r.min[uv[0]] = Math.min(...r.profile.map(p => p[0])); r.max[uv[0]] = Math.max(...r.profile.map(p => p[0]));
+          r.min[uv[1]] = Math.min(...r.profile.map(p => p[1])); r.max[uv[1]] = Math.max(...r.profile.map(p => p[1]));
+          r.min[n] = Math.min(...r.range); r.max[n] = Math.max(...r.range);
+          break;
+        }
+        case 'revolve': {
+          r.axis = s.axis || 'z';
+          const c0 = s.center?.length > 0 ? ev(s.center[0]) : 0, c1 = s.center?.length > 1 ? ev(s.center[1]) : 0;
+          r.center = [c0, c1];
+          if ((!s.profile || s.profile.length < 3) && s.radius !== undefined && s.bend !== undefined) {
+            // A tube (mirrors C#): a round section 'radius' whose centre sits 'bend' from the axis, turned by angle (elbow bodies).
+            const tr = ev(s.radius), tb = ev(s.bend), th = s.range?.length ? ev(s.range[0]) : 0;
+            r.profile = Array.from({ length: 24 }, (_, i) => [tb + tr * Math.cos(2 * Math.PI * i / 24), th + tr * Math.sin(2 * Math.PI * i / 24)]);
+          } else r.profile = (s.profile || []).map(p => [ev(req(p, 0, 'profile')), ev(req(p, 1, 'profile'))]);
+          r.angle = [s.angle?.length > 0 ? ev(s.angle[0]) : 0, s.angle?.length > 1 ? ev(s.angle[1]) : 360];
+          const R = Math.max(...r.profile.map(p => p[0]));
+          const ax = AXIS(r.axis), o = OTHER(ax);
+          r.min = [0, 0, 0]; r.max = [0, 0, 0];
+          r.min[ax] = Math.min(...r.profile.map(p => p[1])); r.max[ax] = Math.max(...r.profile.map(p => p[1]));
+          r.min[o[0]] = c0 - R; r.max[o[0]] = c0 + R;
+          r.min[o[1]] = c1 - R; r.max[o[1]] = c1 + R;
+          break;
+        }
+        case 'loft': {
+          const list = s.sections && s.sections.length ? s.sections : [s.bottom, s.top];
+          if (list.length < 2) throw new Error('A loft needs at least 2 sections');
+          r.sections = list.map((x, i) => section(x, i === 0 ? 'bottom' : i === list.length - 1 ? 'top' : `section ${i + 1}`, true));
+          r.bottom = r.sections[0].s; r.top = r.sections[r.sections.length - 1].s;
+          r.min = [secMinAll(r.sections, 0), secMinAll(r.sections, 1), Math.min(...r.sections.map(x => x.s[4]))];
+          r.max = [secMaxAll(r.sections, 0), secMaxAll(r.sections, 1), Math.max(...r.sections.map(x => x.s[4]))];
+          break;
+        }
+        case 'sweep': {
+          r.path = xyz(s.path, 'path');
+          if (r.path.length < 2) throw new Error("'path' needs at least 2 points");
+          let half;
+          if (s.profile && s.profile.length >= 3) { r.profile = uvr(s.profile, 'profile'); half = Math.max(...r.profile.map(p => Math.max(Math.abs(p[0]), Math.abs(p[1])))); }
+          else if (s.size && s.size.length >= 2) { r.size = [ev(s.size[0]), ev(s.size[1])]; half = Math.max(...r.size) / 2; }
+          else { r.radius = ev(s.radius); if (opt(s.innerRadius) > 0) r.innerRadius = ev(s.innerRadius); half = r.radius; }
+          r.bend = s.bend === undefined || s.bend === null ? half * 2 : ev(s.bend);
+          fromPath(r, half);
+          break;
+        }
+        case 'sweptBlend': {
+          r.path = xyz(s.path, 'path');
+          if (r.path.length < 2 || r.path.length > 3) throw new Error('a swept blend path needs 2 points (straight) or 3 points (arc)');
+          r.start = section(s.start, 'start', false); r.end = section(s.end, 'end', false);
+          fromPath(r, Math.max(...[r.start, r.end].map(x => Math.max(x.s[2], x.s[3]) / 2)));
+          break;
+        }
+        default: throw new Error(`Unknown solid kind '${s.kind}'`);
+      }
+      return r;
+    }
+    const secMinAll = (secs, i) => Math.min(...secs.map(x => secMin(x, i)));
+    const secMaxAll = (secs, i) => Math.max(...secs.map(x => secMax(x, i)));
+
+    /** Repeat → copies with ids "id#k", moved by k × step (mirrors SpecResolver.ResolveAll). */
+    /** Solid plus its turn (mirrors SpecResolver.Resolve): rotate { axis, about, deg }, shape left unturned. */
+    function solidTurned(s) {
+      const r = solid(s);
+      if (s.rotate) {
+        if (s.rotate.angle === undefined || s.rotate.angle === null) throw new Error(`Solid '${s.id}': 'rotate' needs an 'angle' in degrees`);
+        const a = s.rotate.about || [];
+        const deg = ev(s.rotate.angle, false);
+        if (Math.abs(deg) > 1e-9) r.rotate = { axis: s.rotate.axis || 'z', about: [0, 1, 2].map(i => (a[i] === undefined ? 0 : ev(a[i]))), deg };
+      }
+      return r;
+    }
+
+    function solidAll(s) {
+      const first = solidTurned(s);
+      if (!s.repeat) return [first];
+      const count = Math.round(ev(s.repeat.count));
+      if (count < 1 || count > 200) throw new Error("'repeat.count' must be 1-200");
+      const step = [0, 1, 2].map(i => ev(req(s.repeat.step, i, 'repeat.step')));
+      const out = [first];
+      for (let k = 1; k < count; k++) {
+        const c = solidTurned(s); c.id = `${s.id}#${k + 1}`;
+        translate(c, step.map(d => d * k));
+        out.push(c);
+      }
+      return out;
+    }
+    return { values, lookup, planeOffset, solid, solidAll, type, ev, bound };
+  }
+
+  /** Same shape as one entry of the C# PreviewScene: { objects, planes, values, errors }. */
+  function resolveScene(spec, typeName, overrides) {
+    const R = resolver(spec, typeName, overrides);
+    const mats = new Map((spec.materials || []).map(m => [String(m.name).toLowerCase(), m]));
+    const objects = [], errors = [];
+    for (const s of spec.solids || []) {
+      try {
+        const m = mats.get(String(s.material || '').toLowerCase());
+        const on = isOn(spec, typeName, s.visible, overrides);
+        for (const o of R.solidAll(s)) {
+          if (s.detail) o.detail = s.detail;
+          if (s.views) o.views = s.views;
+          if (s.visible) { o.visible = s.visible; o.hidden = !on; }
+          o.color = o.void ? '#FF5A5A' : (m?.color || '#B0B0B0');
+          o.opacity = o.void ? 0.25 : 1 - (m?.transparency || 0) / 100;
+          for (let i = 0; i < 3; i++) if (o.max[i] - o.min[i] < 0.1) errors.push(`'${o.id}' is flat or inverted along ${'xyz'[i]}`);
+          objects.push(o);
+        }
+      } catch (e) { errors.push(`'${s.id}': ${e.message}`); }
+    }
+    // Nested families: resolve the component with values from this family, then place each copy (rotation about z, then move).
+    for (const n of spec.nested || []) {
+      try {
+        if (!n.spec) throw new Error('missing spec');
+        const sub = n.spec, over = {};
+        for (const [k, v] of Object.entries(n.values || {})) {
+          const p = (sub.parameters || []).find(x => x.name.toLowerCase() === k.toLowerCase());
+          if (p && NUMERIC.includes(p.kind)) over[p.name] = R.ev(v, false);
+        }
+        const subType = (sub.types || [])[0]?.name;
+        const local = resolveScene(sub, subType, over);
+        const spots = [];
+        for (const pl of n.placements || []) {
+          if (pl.along) { lineBased(n, sub, subType, over, pl); continue; }
+          const at = [0, 1, 2].map(i => R.bound(pl.at[i]));
+          const rot = pl.rotation === undefined || pl.rotation === null ? 0 : R.ev(pl.rotation, false);
+          let count = 1, step = [0, 0, 0];
+          if (pl.repeat) {
+            count = Math.round(R.ev(pl.repeat.count, false));
+            if (count < 1 || count > 200) throw new Error(`placement 'repeat.count' must be 1-200 (it is ${count})`);
+            step = [0, 1, 2].map(i => (pl.repeat.step && pl.repeat.step[i] !== undefined ? R.ev(pl.repeat.step[i], false) : 0));
+          }
+          for (let c = 0; c < count; c++) spots.push({ at: at.map((v, i) => v + step[i] * c), rot });
+        }
+        spots.forEach(({ at, rot }, k) => {
+          const prefix = n.id + (k === 0 ? '' : `#${k + 1}`);
+          for (const o0 of local.objects) {
+            const o = { ...o0, id: `${prefix}/${o0.id}`, lmin: o0.min, lmax: o0.max, nest: { id: n.id, at, rotation: rot } };
+            const b = placeBox(o0.min, o0.max, at, rot);
+            o.min = b.min; o.max = b.max;
+            objects.push(o);
+          }
+        });
+        for (const e of local.errors) errors.push(`Nested '${n.id}': ${e}`);
+      } catch (e) { errors.push(`Nested '${n.id}': ${e.message}`); }
+    }
+    /**
+     * A line-based component (mirrors FamilyBuilder.PlaceLineBased): its line runs from 'at' along 'along'; its +Y
+     * points 'facing' and +Z along 'normal'. With 'from'/'to' the line spans those host planes, and its Length
+     * follows, so an array inside it shows the right count.
+     */
+    function lineBased(n, sub, subType, over, pl) {
+      const ax = 'xyz'.indexOf(pl.along), fc = String(pl.facing || '+z').toLowerCase().replace(/^([xyz])$/, '+$1');
+      const fy = 'xyz'.indexOf(fc[fc.length - 1]), sy = fc[0] === '-' ? -1 : 1;
+      if (ax < 0 || fy < 0 || fy === ax) throw new Error("line-based placement needs 'along' and a 'facing' across it");
+      const fz = 3 - ax - fy;
+      const e = i => [0, 1, 2].map(j => (j === i ? 1 : 0));
+      const X = e(ax), Y = e(fy).map(v => v * sy);
+      const Z = [X[1] * Y[2] - X[2] * Y[1], X[2] * Y[0] - X[0] * Y[2], X[0] * Y[1] - X[1] * Y[0]]; // right-handed
+      const at = [0, 1, 2].map(i => R.bound(pl.at[i]));
+      let len = pl.length === undefined || pl.length === null ? NaN : R.ev(pl.length, false);
+      if (pl.from && pl.to) { at[ax] = R.planeOffset(pl.from); len = R.planeOffset(pl.to) - at[ax]; }
+      if (!(len > 0)) throw new Error('the line has no length');
+      const lenParam = (sub.parameters || []).find(x => x.name.toLowerCase() === 'length');
+      const local = resolveScene(sub, subType, lenParam ? { ...over, [lenParam.name]: len } : over);
+      for (const o0 of local.objects) {
+        const min = [0, 0, 0], max = [0, 0, 0];
+        for (let i = 0; i < 3; i++) {
+          // host i = at + X*lx + Y*ly + Z*lz, each a ±1 on one axis
+          const lo = at[i] + X[i] * (X[i] >= 0 ? o0.min[0] : o0.max[0]) + Y[i] * (Y[i] >= 0 ? o0.min[1] : o0.max[1]) + Z[i] * (Z[i] >= 0 ? o0.min[2] : o0.max[2]);
+          const hi = at[i] + X[i] * (X[i] >= 0 ? o0.max[0] : o0.min[0]) + Y[i] * (Y[i] >= 0 ? o0.max[1] : o0.min[1]) + Z[i] * (Z[i] >= 0 ? o0.max[2] : o0.min[2]);
+          min[i] = Math.round(lo * 1e6) / 1e6 + 0; max[i] = Math.round(hi * 1e6) / 1e6 + 0;
+        }
+        // Already in host coordinates: no nest matrix (the item's own placement inside the array is folded in above).
+        const o = { ...o0, id: `${n.id}/${o0.id}`, min, max, line: { id: n.id, along: pl.along, length: len } };
+        delete o.nest; delete o.lmin; delete o.lmax;
+        objects.push(o);
+      }
+      for (const e2 of local.errors) errors.push(`Nested '${n.id}': ${e2}`);
+    }
+    const planes = [];
+    if (spec.mode === 'parametric') for (const p of spec.planes || []) { try { planes.push({ name: p.name, axis: p.axis, offset: R.planeOffset(p.name) }); } catch (e) { errors.push(e.message); } }
+    const values = {};
+    for (const p of spec.parameters || []) { const v = R.lookup(p.name); if (v !== undefined) values[p.name] = v; }
+    const symbols = [];
+    for (const [i, y] of (spec.symbols || []).entries()) {
+      try { const o = resolveSymbol(y, R); if (y.visible) { o.visible = y.visible; o.hidden = !isOn(spec, typeName, y.visible, overrides); } symbols.push(o); }
+      catch (e) { errors.push(`Symbol '${y.id || i + 1}': ${e.message}`); }
+    }
+    const connectors = [];
+    for (const [i, c] of (spec.connectors || []).entries()) {
+      try { connectors.push(resolveConnector(c, R)); }
+      catch (e) { errors.push(`Connector '${c.id || i + 1}': ${e.message}`); }
+    }
+    const symbolOnly = !!spec.planSymbol && String(spec.planSymbol.show || 'only').toLowerCase() !== 'with3d';
+    // A generic annotation is drawn in printed mm (mirrors C#): the preview shows it at 1:50.
+    if (spec.planSymbol && /annotation/i.test(String(spec.planSymbol.as || ''))) {
+      const k = 50, S = p => p.map(v => v * k);
+      for (const o of symbols) {
+        if (o.points) o.points = o.points.map(S);
+        if (o.center) o.center = S(o.center);
+        if (typeof o.radius === 'number') o.radius *= k;
+      }
+    }
+    return { objects, symbols, connectors, planes, values, errors, symbolOnly };
+  }
+
+  /** Value of a yes/no parameter (override, type value, default); true when unknown. Mirrors C# Visibility.IsOn. */
+  function isOn(spec, typeName, name, overrides) {
+    if (!name) return true;
+    const lc = String(name).toLowerCase();
+    const pick = obj => { for (const [k, v] of Object.entries(obj || {})) if (k.toLowerCase() === lc) return v; return undefined; };
+    const type = (spec.types || []).find(t => t.name === typeName) || (spec.types || [])[0];
+    let v = pick(overrides);
+    if (v === undefined) v = pick(type?.values);
+    if (v === undefined) v = (spec.parameters || []).find(p => p.name.toLowerCase() === lc)?.value;
+    if (v === undefined || v === null) return true;
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'number') return v !== 0;
+    return !['no', 'false', 'off', '0'].includes(String(v).trim().toLowerCase());
+  }
+
+  /** An MEP connector with numbers (mirrors C# Connectors.Resolve): { domain, shape, at, dir, diameter | width, height }. */
+  function resolveConnector(c, R) {
+    const domain = String(c.domain || 'duct').toLowerCase().replace(/[\s_]/g, '');
+    let vec;
+    if (Array.isArray(c.direction)) {
+      if (c.direction.length !== 3) throw new Error("'direction' must be [dx, dy, dz]");
+      vec = c.direction.map(v => R.ev(v, false));
+      const len = Math.hypot(...vec);
+      if (len < 1e-9) throw new Error("'direction' must not be [0, 0, 0]");
+      vec = vec.map(v => v / len);
+    } else {
+      let dir = String(c.direction || '-z').toLowerCase(); if (dir.length === 1) dir = '+' + dir;
+      const axis = 'xyz'.indexOf(dir[1]);
+      if (axis < 0 || (dir[0] !== '+' && dir[0] !== '-')) throw new Error("'direction' must be +x, -x, +y, -y, +z, -z or [dx, dy, dz]");
+      vec = [0, 1, 2].map(i => (i === axis ? (dir[0] === '-' ? -1 : 1) : 0));
+    }
+    if (!Array.isArray(c.at) || c.at.length !== 3) throw new Error("'at' must be [x, y, z]");
+    let shape = String(c.shape || (c.width !== undefined && c.height !== undefined ? 'rect' : 'round')).toLowerCase();
+    if (shape.startsWith('rect')) shape = 'rect'; else shape = 'round';
+    if (domain === 'pipe' || domain === 'conduit') shape = 'round';
+    if (domain === 'cabletray') shape = 'rect';
+    const o = { id: c.id, domain, shape, system: c.system, label: c.label, flow: c.flow, at: c.at.map(v => R.bound(v)), dir: vec };
+    const size = (t, what) => { if (t === undefined || t === null) throw new Error(`'${what}' is required`); const v = R.ev(t, false); if (v < 1) throw new Error(`'${what}' must be at least 1 mm`); return v; };
+    if (domain !== 'electrical') {
+      if (shape === 'rect') { o.width = size(c.width, 'width'); o.height = size(c.height, 'height'); }
+      else o.diameter = size(c.diameter, 'diameter');
+    }
+    return o;
+  }
+
+  /** A plan symbol with numbers (mirrors C# Visibility.Resolve): { kind: 'lines'|'arc'|'mask', points, closed, center, radius, a0, a1 }. */
+  function resolveSymbol(y, R) {
+    const kind = String(y.kind || 'line').toLowerCase().replace('rectangle', 'rect').replace(/^lines$/, 'polyline');
+    const pt = p => { if (!Array.isArray(p) || p.length < 2) throw new Error('points must be [x, y]'); return [R.ev(p[0]), R.ev(p[1])]; };
+    const pos = (t, what) => { if (t === undefined || t === null) throw new Error(`'${what}' is required`); const v = R.ev(t, false); if (v < 1) throw new Error(`'${what}' must be at least 1 mm`); return v; };
+    const o = { id: y.id };
+    if (y.detail) o.detail = y.detail;
+    if (kind === 'text') {
+      if (!y.text || !String(y.text).trim()) throw new Error("'text' is empty");
+      o.kind = 'text'; o.text = String(y.text).trim(); o.height = typeof y.height === 'number' ? y.height : 2.5; o.center = pt(y.center || [0, 0]);
+    } else if ((kind === 'mask' || kind === 'filled') && !Array.isArray(y.points) && y.radius !== undefined) {
+      // A filled circle, or a pie from 'angle' [start, end] (mirrors C#): the arc plus the two radii.
+      o.kind = kind; o.sector = true; o.closed = true; o.center = pt(y.center || [0, 0]); o.radius = pos(y.radius, 'radius');
+      o.a0 = 0; o.a1 = 360;
+      if (Array.isArray(y.angle) && y.angle.length >= 2) { o.a0 = R.ev(y.angle[0], false); o.a1 = R.ev(y.angle[1], false); if (o.a1 <= o.a0) o.a1 += 360; }
+      const full = o.a1 - o.a0 >= 359.999, n = Math.max(8, Math.ceil((o.a1 - o.a0) / 10));
+      o.points = [];
+      for (let i = 0; i <= (full ? n - 1 : n); i++) { const a = (o.a0 + (o.a1 - o.a0) * i / n) * Math.PI / 180; o.points.push([o.center[0] + o.radius * Math.cos(a), o.center[1] + o.radius * Math.sin(a)]); }
+      if (!full) o.points.push([...o.center]);
+    } else if (kind === 'line' || kind === 'polyline' || kind === 'mask' || kind === 'filled') {
+      const area = kind === 'mask' || kind === 'filled', need = area ? 3 : 2;
+      if (!Array.isArray(y.points) || y.points.length < need) throw new Error(`'points' needs at least ${need} points`);
+      o.kind = area ? kind : 'lines'; o.points = y.points.map(pt); o.closed = area || (kind === 'polyline' && y.closed === true);
+    } else if (kind === 'rect') {
+      const c = pt(y.center || [0, 0]);
+      if (!Array.isArray(y.size) || y.size.length < 2) throw new Error("'size' must be [width, depth]");
+      const w = pos(y.size[0], 'size'), d = pos(y.size[1], 'size');
+      o.kind = 'lines'; o.closed = true;
+      o.points = [[c[0] - w / 2, c[1] - d / 2], [c[0] + w / 2, c[1] - d / 2], [c[0] + w / 2, c[1] + d / 2], [c[0] - w / 2, c[1] + d / 2]];
+    } else if (kind === 'circle' || kind === 'arc') {
+      o.kind = 'arc'; o.center = pt(y.center || [0, 0]); o.radius = pos(y.radius, 'radius');
+      if (kind === 'circle') { o.a0 = 0; o.a1 = 360; }
+      else {
+        if (!Array.isArray(y.angle) || y.angle.length < 2) throw new Error("'angle' must be [start, end]");
+        o.a0 = R.ev(y.angle[0], false); o.a1 = R.ev(y.angle[1], false); if (o.a1 <= o.a0) o.a1 += 360;
+      }
+    } else throw new Error(`unknown kind '${y.kind}'`);
+    return o;
+  }
+
+  /** Bounding box of a local box rotated about z by deg and moved to at (mirrors C# Nested.Place). */
+  function placeBox(min, max, at, deg) {
+    const a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    const xs = [], ys = [];
+    for (const x of [min[0], max[0]]) for (const y of [min[1], max[1]]) { xs.push(x * c - y * s + at[0]); ys.push(x * s + y * c + at[1]); }
+    const r = v => Math.round(v * 1e6) / 1e6 + 0; // + 0 turns -0 into 0
+    return { min: [r(Math.min(...xs)), r(Math.min(...ys)), min[2] + at[2]], max: [r(Math.max(...xs)), r(Math.max(...ys)), max[2] + at[2]] };
+  }
+
+  /** Sensible slider range for a numeric parameter. */
+  function sliderRange(param, value) {
+    const r = sliderRangeDefault(param, value);
+    if (typeof param.min === 'number') r.min = param.min;
+    if (typeof param.max === 'number') r.max = param.max;
+    return r;
+  }
+  function sliderRangeDefault(param, value) {
+    const v = Number(value) || 0;
+    if (param.kind === 'angle') return { min: -180, max: 180, step: 0.5 };
+    if (param.kind === 'integer') return { min: 0, max: Math.max(10, Math.ceil(v * 3)), step: 1 };
+    if (param.kind === 'number') { const m = Math.max(1, Math.abs(v) * 3); return { min: v < 0 ? -m : 0, max: m, step: m > 50 ? 1 : 0.01 }; }
+    const max = Math.max(50, Math.ceil(v * 3 / 50) * 50);
+    const step = max > 3000 ? 10 : max > 600 ? 5 : 1;
+    return { min: step, max, step };
+  }
+
+  /** Ramer-Douglas-Peucker: keep the corners of a drawn path, drop the pixel steps. */
+  function simplifyPath(pts, eps) {
+    if (pts.length < 3) return pts;
+    const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+    const st = [[0, pts.length - 1]];
+    while (st.length) {
+      const [a, b] = st.pop();
+      let best = -1, dmax = 0;
+      const [ax, ay] = pts[a], [bx, by] = pts[b], L = Math.hypot(bx - ax, by - ay) || 1;
+      for (let i = a + 1; i < b; i++) {
+        const dd = Math.abs((bx - ax) * (ay - pts[i][1]) - (ax - pts[i][0]) * (by - ay)) / L;
+        if (dd > dmax) { dmax = dd; best = i; }
+      }
+      if (dmax > eps) { keep[best] = 1; st.push([a, best], [best, b]); }
+    }
+    return pts.filter((_, i) => keep[i]);
+  }
+
+  /**
+   * Sketch strokes (canvas px) → plan symbols in mm, using m = { s: mm per px, cx, cy: origin in px, digits, snapX?, snapY? }.
+   * Plan y points up, the canvas y down. Edges near the snap values land on them (the family outline → reference planes).
+   * Segments shorter than 1.2 mm are merged away (Revit's short-line limit).
+   */
+  function strokesToSymbols(strokes, m) {
+    const r = v => Number(v.toFixed(m.digits));
+    const snap = (v, list) => { if (!list) return v; let best = v, d = 8 * m.s; for (const c of list) if (Math.abs(c - v) < d) { d = Math.abs(c - v); best = c; } return best; };
+    const mm = p => [r(snap((p[0] - m.cx) * m.s, m.snapX)), r(snap((m.cy - p[1]) * m.s, m.snapY))];
+    const clean = (pts, closed) => {
+      const out = [];
+      for (const p of pts) if (!out.length || Math.hypot(p[0] - out[out.length - 1][0], p[1] - out[out.length - 1][1]) >= 1.2) out.push(p);
+      if (closed && out.length > 2 && Math.hypot(out[0][0] - out[out.length - 1][0], out[0][1] - out[out.length - 1][1]) < 1.2) out.pop();
+      return out;
+    };
+    const out = [];
+    let n = 0;
+    const id = k => `${k}-${++n}`;
+    for (const st of strokes) {
+      const a = st.pts[0], b = st.pts[st.pts.length - 1];
+      if (st.tool === 'line') {
+        const pts = clean([mm(a), mm(b)]); if (pts.length === 2) out.push({ id: id('line'), kind: 'line', points: pts });
+      } else if (st.tool === 'arrow') {
+        const A = mm(a), B = mm(b), ang = Math.atan2(B[1] - A[1], B[0] - A[0]), L = Math.max(1.5, Math.hypot(B[0] - A[0], B[1] - A[1]) * 0.15);
+        const head = [[r(B[0] - L * Math.cos(ang - 0.4)), r(B[1] - L * Math.sin(ang - 0.4))], B, [r(B[0] - L * Math.cos(ang + 0.4)), r(B[1] - L * Math.sin(ang + 0.4))]];
+        if (clean([A, B]).length === 2) out.push({ id: id('arrow'), kind: 'line', points: [A, B] });
+        if (clean(head).length === 3) out.push({ id: id('arrow-head'), kind: 'polyline', points: head });
+      } else if (st.tool === 'rect') {
+        const A = mm(a), B = mm(b), w = Math.abs(B[0] - A[0]), d = Math.abs(B[1] - A[1]);
+        if (w >= 1.2 && d >= 1.2) out.push({ id: id('box'), kind: 'rect', center: [r((A[0] + B[0]) / 2), r((A[1] + B[1]) / 2)], size: [r(w), r(d)] });
+      } else if (st.tool === 'circle') {
+        const rad = Math.hypot(b[0] - a[0], b[1] - a[1]) * m.s;
+        if (rad >= 0.6) out.push({ id: id('circle'), kind: 'circle', center: mm(a), radius: r(rad) });
+      } else if (st.tool === 'arc') {
+        // Half circle tool: canvas degrees run clockwise (y down); plan angles run counter-clockwise, so [a0, a1] becomes [-a1, -a0].
+        let a0 = -st.a1, a1 = -st.a0;
+        while (a0 <= -180) { a0 += 360; a1 += 360; } while (a0 > 180) { a0 -= 360; a1 -= 360; }
+        const rad = st.r * m.s;
+        if (rad >= 0.6) out.push({ id: id('arc'), kind: 'arc', center: mm(st.c), radius: r(rad), angle: [Number(a0.toFixed(1)), Number(a1.toFixed(1))] });
+      } else if (st.tool === 'fill' && st.sector) {
+        // Plan angles run counter-clockwise with y up: the canvas range [a0, a1] becomes [-a1, -a0].
+        const q = st.sector, full = q.a1 - q.a0 >= 359.9;
+        const y = { id: id('fill'), kind: st.mask ? 'mask' : 'filled', center: mm(q.c), radius: r(q.r * m.s) };
+        if (!full) { let a0 = -q.a1, a1 = -q.a0; while (a0 <= -180) { a0 += 360; a1 += 360; } while (a0 > 180) { a0 -= 360; a1 -= 360; } y.angle = [a0, a1]; }
+        if (y.radius >= 0.6) out.push(y);
+      } else if (st.tool === 'fill') {
+        const pts = clean(st.poly.map(mm), true); if (pts.length >= 3) out.push({ id: id('fill'), kind: st.mask ? 'mask' : 'filled', points: pts });
+      } else if (st.tool === 'pen') {
+        const closed = st.pts.length > 3 && Math.hypot(a[0] - b[0], a[1] - b[1]) < 12;
+        const path = simplifyPath(st.pts, 2);
+        if (closed && path.length > 3) path.pop();   // the end that came back to the start
+        const raw = path.map(mm);
+        const pts = clean(raw, closed);
+        if (pts.length >= 2) out.push(pts.length === 2 ? { id: id('line'), kind: 'line', points: pts } : { id: id('stroke'), kind: 'polyline', points: pts, closed });
+      } else if (st.tool === 'text' && st.text) {
+        out.push({ id: id('text'), kind: 'text', center: mm(a), text: st.text, height: 2.5 });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The paint bucket filled an area traced as a polygon (canvas px). If that area is a whole circle, or a pie bounded by
+   * a circle stroke and lines through its centre (a half-filled sprinkler symbol), return it exactly:
+   * { c, r, a0, a1 } in canvas degrees (y down, clockwise on screen). Otherwise null.
+   */
+  function sectorOf(poly, strokes, tol = 3) {
+    for (const st of strokes || []) {
+      if (st.tool !== 'circle' && st.tool !== 'arc') continue;
+      const c = st.tool === 'arc' ? st.c : st.pts[0], e = st.pts[st.pts.length - 1], r = st.tool === 'arc' ? st.r : Math.hypot(e[0] - c[0], e[1] - c[1]);
+      if (r < 4) continue;
+      // The traced outline sits just inside the drawn line, by about half its width.
+      const inset = (st.width || 2) / 2 + 1;
+      const onArc = [], other = [];
+      for (const p of poly) {
+        const d = Math.hypot(p[0] - c[0], p[1] - c[1]);
+        if (Math.abs(d - (r - inset)) < tol + inset) onArc.push(p); else other.push(p);
+      }
+      if (onArc.length < 3 || onArc.length < poly.length * 0.3) continue;
+      if (other.some(p => Math.hypot(p[0] - c[0], p[1] - c[1]) > r + tol)) continue;
+      const ang = onArc.map(p => ((Math.atan2(p[1] - c[1], p[0] - c[0]) * 180 / Math.PI) + 360) % 360).sort((a, b) => a - b);
+      let gap = 360 - ang[ang.length - 1] + ang[0], at = ang.length - 1;
+      for (let i = 1; i < ang.length; i++) if (ang[i] - ang[i - 1] > gap) { gap = ang[i] - ang[i - 1]; at = i - 1; }
+      if (gap < 25) return { c: [...c], r, a0: 0, a1: 360 };
+      // A pie: some straight edge of the outline runs through the centre (a line across the circle, or two radii).
+      // The simplified outline may keep only the line's two ends, so edges are checked, not just corners.
+      const segDist = (p, q) => {
+        const dx = q[0] - p[0], dy = q[1] - p[1], L2 = dx * dx + dy * dy || 1;
+        const t = Math.max(0, Math.min(1, ((c[0] - p[0]) * dx + (c[1] - p[1]) * dy) / L2));
+        return Math.hypot(p[0] + t * dx - c[0], p[1] + t * dy - c[1]);
+      };
+      let throughCentre = false;
+      for (let i = 0; i < poly.length; i++) if (segDist(poly[i], poly[(i + 1) % poly.length]) < tol + 6) { throughCentre = true; break; }
+      if (!throughCentre) continue;
+      let a0 = ang[(at + 1) % ang.length], a1 = ang[at];
+      if (a1 <= a0) a1 += 360;
+      const snap = v => Math.round(v / 5) * 5;   // hand-drawn lines: 5° steps (a half is exactly 180°)
+      a0 = snap(a0); a1 = snap(a1);
+      if (a1 - a0 < 5) continue;
+      return { c: [...c], r, a0, a1 };
+    }
+    return null;
+  }
+
+  /**
+   * The other way round, to edit a ready-made symbol in the sketch: resolved symbols (mm) → sketch strokes (px),
+   * with m as in strokesToSymbols. Masks become white fills marked mask, so they come back as masks.
+   */
+  function symbolsToStrokes(resolved, m) {
+    const px = p => [m.cx + p[0] / m.s, m.cy - p[1] / m.s];
+    const ink = '#2c2c2a', base = t => ({ tool: t, color: ink, width: 2 });
+    const out = [];
+    for (const y of resolved || []) {
+      if (y.kind === 'text') { out.push({ ...base('text'), pts: [px(y.center)], text: y.text }); continue; }
+      if (y.kind === 'arc' && y.a1 - y.a0 >= 359.9) { out.push({ ...base('circle'), pts: [px(y.center), px([y.center[0] + y.radius, y.center[1]])] }); continue; }
+      if (y.kind === 'arc') { out.push({ ...base('arc'), pts: [px(y.center)], c: px(y.center), r: y.radius / m.s, a0: -y.a1, a1: -y.a0 }); continue; }
+      if (y.kind === 'filled' || y.kind === 'mask') {
+        const st = { ...base('fill'), pts: [px(y.points[0])], poly: y.points.map(px) };
+        if (y.kind === 'mask') { st.color = '#ffffff'; st.mask = true; }
+        if (y.sector) st.sector = { c: px(y.center), r: y.radius / m.s, a0: -y.a1, a1: -y.a0 };
+        out.push(st); continue;
+      }
+      const pts = y.points.map(px);
+      if (pts.length === 2 && !y.closed) out.push({ ...base('line'), pts });
+      else out.push({ ...base('pen'), pts: y.closed ? pts.concat([pts[0]]) : pts });
+    }
+    return out;
+  }
+
+  const api = { simplifyPath, strokesToSymbols, symbolsToStrokes, sectorOf, fitBox, extrudeBasis, extrudePoint, polygonArea, loftMesh, sectionPoint, fillet2D, bend3D, sampleArc, polyline,
+    formatLength, formatValue, materialUsage, planeSegment, evalExpr, resolveScene, sliderRange, translate, placeBox, thicken, sizeCheck, ring2D, ringsMesh, sectionsMesh, profileFrame, sweptBlendMesh, isOn, resolveSymbol, resolveConnector };
+  root.FFGeom = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);

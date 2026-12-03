@@ -1,0 +1,289 @@
+{
+  "name": "Pump Skid Geometry Showcase",
+  "category": "Mechanical Equipment",
+  "mode": "complex",
+  "description": "Pump skid that uses every Revit form method: extrusion with holes, ring and hex prisms, revolve (full and partial), multi-section blend, hollow and custom-profile sweeps, swept blend, repeated louvres and a void cut.",
+  "parameters": [
+    {
+      "name": "Steel Material",
+      "kind": "material",
+      "value": "Painted Steel - Blue"
+    },
+    {
+      "name": "Base Material",
+      "kind": "material",
+      "value": "Galvanised Steel"
+    },
+    {
+      "name": "Trim Material",
+      "kind": "material",
+      "value": "Rubber - Black"
+    }
+  ],
+  "materials": [
+    {
+      "name": "Painted Steel - Blue",
+      "color": "#2F5D8C",
+      "param": "Steel Material"
+    },
+    {
+      "name": "Galvanised Steel",
+      "color": "#A7ADB4",
+      "param": "Base Material"
+    },
+    {
+      "name": "Rubber - Black",
+      "color": "#1C1D20",
+      "param": "Trim Material"
+    }
+  ],
+  "solids": [
+    {
+      "id": "base_plate",
+      "kind": "extrude",
+      "material": "Galvanised Steel",
+      "plane": "xy",
+      "range": [0, 20],
+      "profile": [
+        [-500, -300, 30],
+        [500, -300, 30],
+        [500, 300, 30],
+        [-500, 300, 30]
+      ],
+      "holes": [
+        [
+          [-470, -270],
+          [-440, -270],
+          [-440, -240],
+          [-470, -240]
+        ],
+        [
+          [440, -270],
+          [470, -270],
+          [470, -240],
+          [440, -240]
+        ],
+        [
+          [440, 240],
+          [470, 240],
+          [470, 270],
+          [440, 270]
+        ],
+        [
+          [-470, 240],
+          [-440, 240],
+          [-440, 270],
+          [-470, 270]
+        ]
+      ]
+    },
+    {
+      "id": "motor_foot",
+      "kind": "box",
+      "material": "Painted Steel - Blue",
+      "x": [-400, -100],
+      "y": [-110, 110],
+      "z": [20, 60]
+    },
+    {
+      "id": "cabinet",
+      "kind": "box",
+      "material": "Painted Steel - Blue",
+      "fillet": 10,
+      "x": [-480, -140],
+      "y": [-290, -200],
+      "z": [20, 340]
+    },
+    {
+      "id": "anchor_nut",
+      "kind": "polygon",
+      "material": "Galvanised Steel",
+      "axis": "z",
+      "center": [-300, 260],
+      "sides": 6,
+      "acrossFlats": 30,
+      "innerRadius": 9,
+      "range": [20, 36],
+      "repeat": {
+        "count": 3,
+        "step": [300, 0, 0]
+      }
+    },
+    {
+      "id": "motor",
+      "kind": "cylinder",
+      "material": "Painted Steel - Blue",
+      "axis": "x",
+      "center": [0, 220],
+      "radius": 180,
+      "range": [-450, -50]
+    },
+    {
+      "id": "motor_cap",
+      "kind": "cylinder",
+      "material": "Rubber - Black",
+      "axis": "x",
+      "center": [0, 220],
+      "radius": 182,
+      "innerRadius": 120,
+      "range": [-460, -450]
+    },
+    {
+      "id": "coupling",
+      "kind": "cylinder",
+      "material": "Galvanised Steel",
+      "axis": "x",
+      "center": [0, 220],
+      "radius": 60,
+      "range": [-50, 0]
+    },
+    {
+      "id": "louvre_back",
+      "kind": "box",
+      "material": "Rubber - Black",
+      "x": [-460, -160],
+      "y": [-294, -290],
+      "z": [110, 330]
+    },
+    {
+      "id": "louvre_slat",
+      "kind": "extrude",
+      "material": "Painted Steel - Blue",
+      "plane": "yz",
+      "range": [-455, -165],
+      "profile": [
+        [-296, 130],
+        [-294, 130],
+        [-294, 146],
+        [-304, 150]
+      ],
+      "repeat": {
+        "count": 8,
+        "step": [0, 0, 24]
+      }
+    },
+    {
+      "id": "pump_body",
+      "kind": "revolve",
+      "material": "Painted Steel - Blue",
+      "axis": "x",
+      "center": [0, 220],
+      "profile": [
+        [0, 0],
+        [120, 0],
+        [150, 30],
+        [150, 160],
+        [90, 220],
+        [0, 220]
+      ]
+    },
+    {
+      "id": "guard",
+      "kind": "revolve",
+      "material": "Galvanised Steel",
+      "axis": "x",
+      "center": [0, 220],
+      "angle": [0, 180],
+      "profile": [
+        [90, -48],
+        [100, -48],
+        [100, -2],
+        [90, -2]
+      ]
+    },
+    {
+      "id": "hopper",
+      "kind": "loft",
+      "material": "Galvanised Steel",
+      "sections": [
+        {
+          "z": 400,
+          "center": [300, 0],
+          "radius": 40
+        },
+        {
+          "z": 480,
+          "center": [300, 0],
+          "radius": 90
+        },
+        {
+          "z": 600,
+          "profile": [
+            [220, -80, 15],
+            [380, -80, 15],
+            [380, 80, 15],
+            [220, 80, 15]
+          ]
+        }
+      ]
+    },
+    {
+      "id": "hopper_neck",
+      "kind": "cylinder",
+      "material": "Galvanised Steel",
+      "axis": "z",
+      "center": [300, 0],
+      "radius": 40,
+      "range": [380, 400]
+    },
+    {
+      "id": "suction_pipe",
+      "kind": "sweep",
+      "material": "Painted Steel - Blue",
+      "radius": 40,
+      "innerRadius": 32,
+      "bend": 90,
+      "path": [
+        [200, 0, 220],
+        [300, 0, 220],
+        [300, 0, 380]
+      ]
+    },
+    {
+      "id": "edge_trim",
+      "kind": "sweep",
+      "material": "Rubber - Black",
+      "bend": 30,
+      "profile": [
+        [-6, -3],
+        [6, -3],
+        [6, 3, 2],
+        [-6, 3, 2]
+      ],
+      "path": [
+        [-500, -300, 10],
+        [500, -300, 10]
+      ]
+    },
+    {
+      "id": "discharge",
+      "kind": "sweptBlend",
+      "material": "Painted Steel - Blue",
+      "path": [
+        [100, 0, 360],
+        [60, 0, 470],
+        [-40, 0, 500]
+      ],
+      "start": {
+        "radius": 45
+      },
+      "end": {
+        "size": [60, 40]
+      }
+    },
+    {
+      "id": "service_slot",
+      "kind": "box",
+      "void": true,
+      "x": [-80, 80],
+      "y": [-310, -250],
+      "z": [-1, 21]
+    }
+  ],
+  "types": [
+    {
+      "name": "Standard",
+      "values": {}
+    }
+  ]
+}

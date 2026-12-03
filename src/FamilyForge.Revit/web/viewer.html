@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>FamilyForge preview</title>
+  <style>/*__STYLES__*/</style>
+  <script type="importmap">
+  { "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  } }
+  </script>
+  <script>//__GEOM__</script>
+  <script>//__DATA__</script>
+</head>
+<body class="viewer">
+  <div class="toolbar">
+    <div class="seg" id="viewModes">
+      <button data-view="3d" class="on">3D</button><button data-view="plan">Plan</button><button data-view="front">Front</button><button data-view="side">Side</button>
+    </div>
+    <select id="typeSelect"></select>
+  </div>
+  <div id="preview3d"></div>
+  <script type="module">
+//__PREVIEW__
+
+const data = window.FF_DATA;
+const preview = createPreview(document.getElementById('preview3d'));
+const sel = document.getElementById('typeSelect');
+for (const t of data.scene.types) sel.add(new Option('Type: ' + t, t));
+sel.value = data.type && data.scene.scenes[data.type] ? data.type : data.scene.types[0];
+const show = () => preview.show(data.scene.scenes[sel.value]);
+sel.onchange = show;
+document.title = data.scene.name + ' — FamilyForge preview';
+document.querySelectorAll('#viewModes button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#viewModes button').forEach(x => x.classList.toggle('on', x === b));
+  preview.setView(b.dataset.view);
+});
+show();
+  </script>
+</body>
+</html>

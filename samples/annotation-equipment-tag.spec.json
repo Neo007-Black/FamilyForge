@@ -1,0 +1,68 @@
+{
+  "name": "Equipment Symbol - Circle",
+  "category": "Generic Annotations",
+  "familyKind": "annotation",
+  "mode": "complex",
+  "description": "Generic annotation: a 10 mm circle split by a line, with the equipment code above and the number below (fixed size, mm on paper).",
+  "parameters": [
+    {
+      "name": "Show Number",
+      "kind": "yesno",
+      "value": true
+    }
+  ],
+  "materials": [],
+  "solids": [],
+  "symbols": [
+    {
+      "id": "ring",
+      "kind": "circle",
+      "center": [
+        0,
+        0
+      ],
+      "radius": 5
+    },
+    {
+      "id": "split",
+      "kind": "line",
+      "points": [
+        [
+          -5,
+          0
+        ],
+        [
+          5,
+          0
+        ]
+      ]
+    },
+    {
+      "id": "code",
+      "kind": "text",
+      "center": [
+        0,
+        2.2
+      ],
+      "text": "FCU",
+      "height": 2
+    },
+    {
+      "id": "number",
+      "kind": "text",
+      "center": [
+        0,
+        -2.4
+      ],
+      "text": "01",
+      "height": 2,
+      "visible": "Show Number"
+    }
+  ],
+  "types": [
+    {
+      "name": "Standard",
+      "values": {}
+    }
+  ]
+}

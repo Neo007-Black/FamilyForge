@@ -1,0 +1,160 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Autodesk.Revit.ApplicationServices;
+using Autodesk.Revit.DB;
+
+namespace FamilyForge.Revit.RevitOps
+{
+    internal static class U
+    {
+        public static double Mm(double mm) => UnitUtils.ConvertToInternalUnits(mm, UnitTypeId.Millimeters);
+        public static double ToMm(double ft) => UnitUtils.ConvertFromInternalUnits(ft, UnitTypeId.Millimeters);
+        public static double Deg(double deg) => UnitUtils.ConvertToInternalUnits(deg, UnitTypeId.Degrees);
+        public static XYZ P(double xMm, double yMm, double zMm) => new XYZ(Mm(xMm), Mm(yMm), Mm(zMm));
+        public static XYZ Axis(int i) => i == 0 ? XYZ.BasisX : i == 1 ? XYZ.BasisY : XYZ.BasisZ;
+
+        public static Color ParseColor(string hex)
+        {
+            try
+            {
+                string h = (hex ?? "#9E9E9E").TrimStart('#');
+                return new Color(Convert.ToByte(h.Substring(0, 2), 16), Convert.ToByte(h.Substring(2, 2), 16), Convert.ToByte(h.Substring(4, 2), 16));
+            }
+            catch { return new Color(158, 158, 158); }
+        }
+
+        public static string SafeFileName(string name)
+        {
+            foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');
+            return name.Trim().TrimEnd('.');
+        }
+    }
+
+    /// <summary>Category name → built-in category and the template that best fits it.</summary>
+    internal static class Categories
+    {
+        private static readonly Dictionary<string, (BuiltInCategory cat, string metric, string imperial)> Map =
+            new Dictionary<string, (BuiltInCategory, string, string)>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Generic Models"] = (BuiltInCategory.OST_GenericModel, "Metric Generic Model.rft", "Generic Model.rft"),
+                ["Furniture"] = (BuiltInCategory.OST_Furniture, "Metric Furniture.rft", "Furniture.rft"),
+                ["Casework"] = (BuiltInCategory.OST_Casework, "Metric Casework.rft", "Casework.rft"),
+                ["Furniture Systems"] = (BuiltInCategory.OST_FurnitureSystems, "Metric Furniture System.rft", "Furniture System.rft"),
+                ["Specialty Equipment"] = (BuiltInCategory.OST_SpecialityEquipment, "Metric Specialty Equipment.rft", "Specialty Equipment.rft"),
+                ["Electrical Equipment"] = (BuiltInCategory.OST_ElectricalEquipment, "Metric Electrical Equipment.rft", "Electrical Equipment.rft"),
+                ["Electrical Fixtures"] = (BuiltInCategory.OST_ElectricalFixtures, null, null),
+                ["Mechanical Equipment"] = (BuiltInCategory.OST_MechanicalEquipment, "Metric Mechanical Equipment.rft", "Mechanical Equipment.rft"),
+                ["Plumbing Fixtures"] = (BuiltInCategory.OST_PlumbingFixtures, "Metric Plumbing Fixture.rft", "Plumbing Fixture.rft"),
+                // Lighting templates add a light source; build from Generic Model and switch category instead.
+                ["Lighting Fixtures"] = (BuiltInCategory.OST_LightingFixtures, null, null),
+                ["Planting"] = (BuiltInCategory.OST_Planting, "Metric Planting.rft", "Planting.rft"),
+                ["Entourage"] = (BuiltInCategory.OST_Entourage, "Metric Entourage.rft", "Entourage.rft"),
+                ["Site"] = (BuiltInCategory.OST_Site, null, null),
+                ["Parking"] = (BuiltInCategory.OST_Parking, null, null),
+                // MEP: build from the Air Terminal template or Generic Model and switch category.
+                ["Air Terminals"] = (BuiltInCategory.OST_DuctTerminal, "Metric Air Terminal.rft", "Air Terminal.rft"),
+                ["Duct Fittings"] = (BuiltInCategory.OST_DuctFitting, null, null),
+                ["Duct Accessories"] = (BuiltInCategory.OST_DuctAccessory, null, null),
+                ["Pipe Fittings"] = (BuiltInCategory.OST_PipeFitting, null, null),
+                ["Pipe Accessories"] = (BuiltInCategory.OST_PipeAccessory, null, null),
+                ["Cable Tray Fittings"] = (BuiltInCategory.OST_CableTrayFitting, null, null),
+                ["Conduit Fittings"] = (BuiltInCategory.OST_ConduitFitting, null, null),
+                // Line-based components (repeated parts built as nested families): Generic Model line based only.
+                ["Generic Models (line based)"] = (BuiltInCategory.OST_GenericModel, "Metric Generic Model line based.rft", "Generic Model line based.rft"),
+                // 2D families (familyKind detail / annotation): their own templates, no Generic Model fallback.
+                ["Detail Items"] = (BuiltInCategory.OST_DetailComponents, "Metric Detail Item.rft", "Detail Item.rft"),
+                ["Generic Annotations"] = (BuiltInCategory.OST_GenericAnnotation, "Metric Generic Annotation.rft", "Generic Annotation.rft"),
+            };
+
+        public static BuiltInCategory Get(string name) =>
+            Map.TryGetValue(name ?? "", out var v) ? v.cat : BuiltInCategory.OST_GenericModel;
+
+        public static string FindTemplate(Application app, string category, bool imperial, List<string> warnings, ICollection<string> exclude = null)
+        {
+            Map.TryGetValue(category ?? "", out var v);
+            var names = new List<string>();
+            string specific = imperial ? v.imperial : v.metric;
+            if (!string.IsNullOrEmpty(specific)) names.Add(specific);
+            names.Add(imperial ? "Generic Model.rft" : "Metric Generic Model.rft");
+            names.Add(imperial ? "Metric Generic Model.rft" : "Generic Model.rft");
+
+            var roots = new List<string>();
+            if (!string.IsNullOrEmpty(app.FamilyTemplatePath))
+            {
+                roots.Add(app.FamilyTemplatePath);
+                var parent = Directory.GetParent(app.FamilyTemplatePath.TrimEnd('\\'));
+                if (parent != null) roots.Add(parent.FullName); // sibling language folders (English, English_I)
+            }
+            roots.Add($@"C:\ProgramData\Autodesk\RVT {app.VersionNumber}\Family Templates");
+
+            foreach (var n in names)
+                foreach (var root in roots.Where(Directory.Exists))
+                {
+                    try
+                    {
+                        var hit = Directory.GetFiles(root, n, SearchOption.AllDirectories).FirstOrDefault(f => exclude == null || !exclude.Contains(f));
+                        if (hit != null)
+                        {
+                            if (n != names[0]) warnings.Add($"Template '{names[0]}' not found; used '{Path.GetFileName(hit)}' and set the category.");
+                            return hit;
+                        }
+                    }
+                    catch (UnauthorizedAccessException) { }
+                }
+            throw new InvalidOperationException("No Generic Model family template was found. Install Revit's family templates or set the template path in Revit Options → File Locations.");
+        }
+    }
+
+    /// <summary>Collects warnings and errors instead of showing Revit dialogs; errors roll the transaction back.</summary>
+    internal sealed class QuietFailures : IFailuresPreprocessor
+    {
+        public List<string> Errors { get; } = new List<string>();
+        public List<string> Warnings { get; } = new List<string>();
+
+        public FailureProcessingResult PreprocessFailures(FailuresAccessor fa)
+        {
+            bool resolved = false;
+            int errors = 0;
+            foreach (var f in fa.GetFailureMessages())
+            {
+                if (f.GetSeverity() == FailureSeverity.Warning)
+                {
+                    Warnings.Add(f.GetDescriptionText());
+                    fa.DeleteWarning(f);
+                }
+                else if (f.HasResolutionOfType(FailureResolutionType.DetachElements))
+                {
+                    // "Can't keep elements joined" and similar: unjoin (Revit's own fix) instead of losing the whole build.
+                    f.SetCurrentResolutionType(FailureResolutionType.DetachElements);
+                    fa.ResolveFailure(f);
+                    Warnings.Add("Revit unjoined some parts to keep the family (a void may no longer cut): " + f.GetDescriptionText());
+                    resolved = true;
+                }
+                else { Errors.Add(f.GetDescriptionText()); errors++; }
+            }
+            if (errors > 0) return FailureProcessingResult.ProceedWithRollBack;
+            return resolved ? FailureProcessingResult.ProceedWithCommit : FailureProcessingResult.Continue;
+        }
+
+        public static QuietFailures Attach(Transaction t)
+        {
+            var q = new QuietFailures();
+            var o = t.GetFailureHandlingOptions();
+            o.SetFailuresPreprocessor(q);
+            o.SetClearAfterRollback(true);
+            t.SetFailureHandlingOptions(o);
+            return q;
+        }
+    }
+
+    internal sealed class OverwriteLoadOptions : IFamilyLoadOptions
+    {
+        public bool OnFamilyFound(bool familyInUse, out bool overwriteParameterValues) { overwriteParameterValues = true; return true; }
+        public bool OnSharedFamilyFound(Family sharedFamily, bool familyInUse, out FamilySource source, out bool overwriteParameterValues)
+        {
+            source = FamilySource.Family; overwriteParameterValues = true; return true;
+        }
+    }
+}

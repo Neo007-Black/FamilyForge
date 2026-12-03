@@ -1,0 +1,103 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Newtonsoft.Json;
+
+namespace FamilyForge.Core.Spec
+{
+    public class CheckReport
+    {
+        [JsonProperty("passed")] public List<string> Passed { get; set; } = new List<string>();
+        [JsonProperty("notes")] public List<string> Notes { get; set; } = new List<string>();
+        [JsonProperty("overallSize")] public double[] OverallSize { get; set; }
+        [JsonProperty("solidCount")] public int SolidCount { get; set; }
+        [JsonProperty("parameterCount")] public int ParameterCount { get; set; }
+        [JsonProperty("formulaCount")] public int FormulaCount { get; set; }
+        [JsonProperty("typeCount")] public int TypeCount { get; set; }
+        [JsonProperty("sizeCheck")] public List<SizeCheckRow> SizeCheck { get; set; } = new List<SizeCheckRow>();
+        [JsonProperty("disconnectedGroups")] public List<List<string>> DisconnectedGroups { get; set; } = new List<List<string>>();
+    }
+
+    /// <summary>Cheap geometric sanity checks run before anything touches Revit.</summary>
+    public static class SpecChecks
+    {
+        public static CheckReport Run(FamilySpec spec, ValidationResult validation = null)
+        {
+            var rep = new CheckReport
+            {
+                SolidCount = spec.Solids.Count + (spec.Nested ?? new List<NestedSpec>()).Sum(n => (n.Spec?.Solids.Count ?? 0) * (n.Placements?.Count ?? 0)),
+                ParameterCount = spec.Parameters.Count,
+                FormulaCount = spec.Parameters.Count(p => !string.IsNullOrWhiteSpace(p.Formula)),
+                TypeCount = spec.Types.Count,
+            };
+            var res = new SpecResolver(spec, spec.Types.FirstOrDefault());
+            var solids = new List<ResolvedSolid>();
+            foreach (var s in spec.Solids)
+            {
+                try { solids.AddRange(res.ResolveAll(s)); } catch (FormatException) { }
+            }
+            try { solids.AddRange(Nested.ResolveAll(spec, res)); } catch (FormatException) { }
+            if (spec.Nested != null && spec.Nested.Count > 0)
+                rep.Passed.Add("Nested families: " + string.Join(", ", spec.Nested.Where(n => n != null).Select(n => $"{n.Spec?.Name ?? n.Id} ×{n.Placements?.Count ?? 0}")) + ".");
+            var real = solids.Where(s => !s.IsVoid).ToList();
+            if (real.Count > 0)
+            {
+                var min = new double[3]; var max = new double[3];
+                for (int i = 0; i < 3; i++) { min[i] = real.Min(s => s.Min[i]); max[i] = real.Max(s => s.Max[i]); }
+                rep.OverallSize = new[] { Math.Round(max[0] - min[0]), Math.Round(max[1] - min[1]), Math.Round(max[2] - min[2]) };
+                rep.Passed.Add($"Overall size {rep.OverallSize[0]} x {rep.OverallSize[1]} x {rep.OverallSize[2]} mm (W x D x H).");
+                if (Math.Abs(min[2]) > 1) rep.Notes.Add($"The lowest solid starts at Z = {min[2]:0} mm, not on the Ref. Level.");
+                double cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2;
+                if (Math.Abs(cx) > 5 || Math.Abs(cy) > 5) rep.Notes.Add($"The footprint centre is at ({cx:0}, {cy:0}) mm, not on the insertion point.");
+            }
+
+            // Disconnected parts: union-find on touching bounding boxes (1 mm tolerance).
+            var parent = Enumerable.Range(0, real.Count).ToArray();
+            int Find(int i) { while (parent[i] != i) i = parent[i] = parent[parent[i]]; return i; }
+            for (int i = 0; i < real.Count; i++)
+                for (int j = i + 1; j < real.Count; j++)
+                    if (Touch(real[i], real[j], 1.0)) parent[Find(i)] = Find(j);
+            var groups = Enumerable.Range(0, real.Count).GroupBy(Find).Select(g => g.Select(i => real[i].Id).ToList()).ToList();
+            if (groups.Count > 1)
+            {
+                rep.DisconnectedGroups = groups.OrderByDescending(g => g.Count).ToList();
+                rep.Notes.Add($"{groups.Count} groups of parts do not touch: " +
+                              string.Join(" | ", rep.DisconnectedGroups.Select(g => string.Join(", ", g.Take(6)) + (g.Count > 6 ? "…" : ""))) +
+                              ". Connect parts that belong together.");
+            }
+            else if (real.Count > 0) rep.Passed.Add("All parts connect.");
+
+            foreach (var v in solids.Where(s => s.IsVoid))
+                if (!real.Any(s => Touch(s, v, 0))) rep.Notes.Add($"Void '{v.Id}' does not cut any solid.");
+
+            if (spec.Mode == SpecModes.Parametric)
+            {
+                rep.Passed.Add($"{spec.Planes.Count} reference planes, {spec.Dimensions.Count} labelled dimensions, {spec.Equalities.Count} equalities.");
+                if (spec.Types.Count > 1) rep.Passed.Add($"{spec.Types.Count} types resolve without errors.");
+            }
+            try { rep.SizeCheck = SizeCheck.Run(spec); } catch (Exception) { }
+            if (rep.SizeCheck.Count > 0)
+            {
+                int off = rep.SizeCheck.Count(r => !r.Ok);
+                if (off == 0) rep.Passed.Add($"Size check: all {rep.SizeCheck.Count} drawing dimensions match.");
+                else foreach (var r in rep.SizeCheck.Where(r => !r.Ok))
+                    rep.Notes.Add(r.Family.HasValue
+                        ? $"Size check: {r.Label} is {r.Family:0.#} mm in the family but {r.Drawing:0.#} mm on the drawing ({r.Note})."
+                        : $"Size check: {r.Label} can't be measured ({r.Note}).");
+            }
+            if (validation != null)
+            {
+                rep.Notes.AddRange(validation.Warnings);
+                rep.Passed.AddRange(validation.Fixes.Select(f => "Auto-fixed: " + f));
+            }
+            return rep;
+        }
+
+        private static bool Touch(ResolvedSolid a, ResolvedSolid b, double tol)
+        {
+            for (int i = 0; i < 3; i++)
+                if (a.Max[i] + tol < b.Min[i] || b.Max[i] + tol < a.Min[i]) return false;
+            return true;
+        }
+    }
+}

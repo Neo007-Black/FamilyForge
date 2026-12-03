@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FamilyForge</title>
+  <link rel="stylesheet" href="styles.css">
+  <!-- Three.js r160 from jsDelivr. For offline use run tools/fetch-three.ps1 and switch these to ./vendor/… -->
+  <script type="importmap">
+  { "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  } }
+  </script>
+  <script src="geom.js"></script>
+</head>
+<body>
+<div id="app">
+
+  <!-- ================= TOP BAR ================= -->
+  <header class="topbar">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 2.5 20.5 7.3v9.4L12 21.5 3.5 16.7V7.3z M3.5 7.3 12 12l8.5-4.7M12 12v9.5" fill="none" stroke="var(--gold)" stroke-width="1.3" stroke-linejoin="round"/></svg>
+      <span class="wordmark">FAMILYFORGE</span>
+      <span class="sep"></span>
+      <nav class="crumbs">
+        <button class="crumb" id="crumbDescribe">New family</button>
+        <span class="crumb-sep hidden" id="crumbSep">/</span>
+        <button class="crumb current hidden" id="crumbReview"></button>
+      </nav>
+    </div>
+    <div class="top-actions">
+      <span class="ver" id="versionLabel"></span>
+      <button class="pill" id="btnHelp" title="How to use FamilyForge">Help</button>
+      <button class="pill" id="btnRecent" title="Your last five approved families">Recent</button>
+      <button class="pill" id="btnProvider" title="AI connection"><span class="dot" id="providerDot"></span><span id="providerName">AI</span><span class="pill-dim" id="providerModel"></span></button>
+      <button class="pill square" id="btnNewWindow" title="Open another FamilyForge window">+</button>
+      <button class="pill square" id="btnFullScreen" title="Full screen (F11). Esc leaves it.">⛶</button>
+      <div class="theme-toggle" role="group" aria-label="Theme">
+        <button data-theme="light" title="Light"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+        <button data-theme="dark" title="Dark"><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ================= DESCRIBE ================= -->
+  <main id="viewDescribe" class="describe">
+    <div class="describe-wrap">
+      <div class="update-banner hidden" id="updateBanner">
+        <span id="updateText"></span><span class="grow"></span>
+        <button class="ghost-btn sm accent" id="btnUpdateGet">Download</button>
+        <button class="link-btn" id="btnUpdateLater">Later</button>
+      </div>
+      <div class="seg mode-tabs" id="modeTabs">
+        <button class="on" data-mode="new">New family</button>
+        <button data-mode="edit" title="Add to a family you already have: a 2D symbol, a connector, parameters, parts">Edit existing .rfa</button>
+      </div>
+      <div class="panel edit-bar hidden" id="editBar">
+        <span>Family to edit: <b id="editTarget">none open</b></span>
+        <span class="grow"></span>
+        <button class="ghost-btn sm" id="btnPickRfa">Open .rfa…</button>
+        <button class="link-btn" id="btnEditRefresh">Use the active family</button>
+      </div>
+      <h1 class="serif" id="describeTitle">What should we build?</h1>
+      <p class="lead">Describe the object, its sizes and materials, and what users should be able to change. Photos, drawings and sketches make the result far better.</p>
+
+      <div class="panel prompt" id="dropZone">
+        <textarea id="description" rows="5" placeholder="A 2030 × 850 × 1335 mm diesel generator with a yellow acoustic canopy, black base frame with forklift pockets, two access doors, a control panel window and an end louvre bank."></textarea>
+        <div class="thumbs" id="thumbs"></div>
+        <div class="prompt-bar">
+          <button class="ghost-btn" id="btnAddRef">Attach image</button>
+          <button class="ghost-btn" id="btnDraw">Sketch</button>
+          <button class="ghost-btn" id="btnBatch" title="Several families from a list, one per line; review them one by one">Batch from list</button>
+          <button class="ghost-btn" id="btnTypeTable" title="Paste a size table from Excel: one row per type">Types from Excel</button>
+          <span class="hint" id="refCount">or paste / drop images</span>
+          <span class="grow"></span>
+          <button class="link-btn" id="btnLoadSpec">Load spec…</button>
+          <input type="file" id="fileRef" accept="image/*" multiple hidden>
+          <input type="file" id="fileSpec" accept=".json,application/json" hidden>
+        </div>
+      </div>
+
+      <div class="opts">
+        <div class="panel opt">
+          <div class="label">Units</div>
+          <div class="seg">
+            <label><input type="radio" name="units" value="metric" checked><span>Metric</span></label>
+            <label><input type="radio" name="units" value="imperial"><span>Imperial</span></label>
+          </div>
+        </div>
+        <div class="panel opt">
+          <div class="label">Model</div>
+          <div class="seg">
+            <label><input type="radio" name="mode" value="parametric" checked><span>Parametric</span></label>
+            <label><input type="radio" name="mode" value="complex"><span>Complex 3D</span></label>
+          </div>
+          <div class="hint" id="modeHint">Reference planes and size parameters. Every type flexes.</div>
+        </div>
+        <div class="panel opt" id="symbolBox">
+          <div class="label">2D symbol</div>
+          <div class="seg">
+            <label><input type="radio" name="symbolSource" value="none" checked><span>None</span></label>
+            <label><input type="radio" name="symbolSource" value="from3d"><span>From the 3D</span></label>
+            <label><input type="radio" name="symbolSource" value="reference"><span>My reference</span></label>
+          </div>
+          <div class="symbol-opts hidden" id="symbolOpts">
+            <div class="symbol-refs hidden" id="symbolRefsBox">
+              <div class="inline gap">
+                <button class="ghost-btn sm" id="btnSymbolImage">Attach symbol</button>
+                <button class="ghost-btn sm" id="btnSymbolSketch">Sketch symbol</button>
+                <input type="file" id="fileSymbol" accept="image/*" multiple hidden>
+              </div>
+              <div class="thumbs" id="symbolThumbs"></div>
+              <div class="hint">A plan symbol drawing or your sketch, kept apart from the 3D pictures.</div>
+            </div>
+            <div class="label sub">In plan views show</div>
+            <div class="seg">
+              <label><input type="radio" name="symbolShow" value="only" checked><span>Symbol only</span></label>
+              <label><input type="radio" name="symbolShow" value="with3d"><span>Symbol + 3D</span></label>
+            </div>
+            <div class="label sub">Draw it as</div>
+            <div class="seg">
+              <label><input type="radio" name="symbolAs" value="lines" checked><span>Symbolic lines</span></label>
+              <label><input type="radio" name="symbolAs" value="detail"><span>Detail item</span></label>
+              <label><input type="radio" name="symbolAs" value="annotation"><span>Generic annotation</span></label>
+            </div>
+          </div>
+          <div class="hint" id="symbolHint">No 2D symbol: plan views show the 3D.</div>
+        </div>
+        <div class="panel opt">
+          <div class="label">Category</div>
+          <select id="category"><option>Auto</option></select>
+        </div>
+        <div class="panel opt hidden" id="partTypeBox">
+          <div class="label">Part Type</div>
+          <select id="partType">
+            <option value="">AI picks</option>
+            <option value="Elbow">Elbow</option><option value="Tee">Tee</option><option value="Cross">Cross</option>
+            <option value="Transition">Transition</option><option value="Cap">Cap</option><option value="Union">Union / flange</option>
+            <option value="Wye">Wye</option><option value="ValveNormal">Valve</option><option value="Damper">Damper</option>
+          </select>
+        </div>
+        <div class="panel opt">
+          <div class="label">Firm standards</div>
+          <div class="inline">
+            <input id="standardsFolder" placeholder="FamilyForge defaults" readonly>
+            <button class="ghost-btn sm" data-browse="standards">Browse</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="generate-row">
+        <label class="switch"><input type="checkbox" id="simplifiedPlan"><span class="track"></span><span>Simplified plan graphics</span></label>
+        <label class="switch" title="Off: voids are left for you to cut in Revit (Modify → Cut Geometry)"><input type="checkbox" id="cutVoids"><span class="track"></span><span>Cut voids for me</span></label>
+        <span class="grow"></span>
+        <button class="gold-btn lg" id="btnGenerate">Generate <kbd>Ctrl ↵</kbd></button>
+      </div>
+      <div class="panel qcard hidden" id="questionsCard">
+        <div class="qhead"><span>Before I build</span><span class="count" id="qCount"></span></div>
+        <div id="questionList"></div>
+        <div class="inline gap-top">
+          <span class="hint">Best guesses are preselected.</span>
+          <span class="grow"></span>
+          <button class="ghost-btn sm" id="btnSkipQuestions" title="Build with the AI's best guesses">Skip, use best guesses</button>
+          <button class="gold-btn" id="btnAnswer">Build</button>
+        </div>
+      </div>
+      <div class="progress" id="progressDescribe"></div>
+
+      <section class="recent" id="recentSection">
+        <div class="eyebrow row-between">Recent approved families <button class="link-btn" id="btnMyExamples" title="Families you approved with 'Looks right, learn from this'">My examples</button></div>
+        <div class="recent-grid" id="recentGrid"></div>
+      </section>
+    </div>
+  </main>
+
+  <!-- ================= REVIEW ================= -->
+  <main id="viewReview" class="review hidden">
+    <div id="preview3d"></div>
+
+    <div class="view-switch seg float-seg" id="viewModes">
+      <button data-view="3d" class="on">3D</button><button data-view="plan">Plan</button><button data-view="front">Front</button><button data-view="side">Side</button>
+      <span class="seg-gap hidden" id="detailGap"></span><button data-detail="coarse" class="hidden" title="Coarse detail level">Coarse</button><button data-detail="medium" class="hidden" title="Medium detail level">Medium</button><button data-detail="fine" class="on hidden" title="Fine detail level">Fine</button>
+    </div>
+
+    <svg class="viewcube" id="viewCube" viewBox="0 0 64 64" aria-label="View cube">
+      <polygon data-view="plan" points="32,6 56,19 32,32 8,19"/>
+      <polygon data-view="front" points="8,19 32,32 32,58 8,45"/>
+      <polygon data-view="side" points="32,32 56,19 56,45 32,58"/>
+      <text x="32" y="22" text-anchor="middle">TOP</text>
+      <text x="19" y="42" text-anchor="middle">FRONT</text>
+      <text x="45" y="42" text-anchor="middle">RIGHT</text>
+    </svg>
+    <button class="home-view" id="btnHome" title="Default 3D view">⌂</button>
+
+    <!-- left: parameters -->
+    <aside class="float params-panel">
+      <div class="panel-head"><span class="label">Parameters</span>
+        <span class="mini-toggles">
+          <label title="Dimensions"><input type="checkbox" id="showDims" checked>Dims</label>
+          <label title="Reference planes"><input type="checkbox" id="showPlanes" checked>Planes</label>
+          <label title="Voids"><input type="checkbox" id="showVoids">Voids</label>
+        </span>
+      </div>
+      <div class="type-chips" id="typeChips"></div>
+      <select id="typeSelect" class="hidden"></select>
+      <div class="panel-scroll" id="paramList"></div>
+    </aside>
+
+    <!-- right: inspector -->
+    <aside class="float inspector">
+      <div class="panel-scroll">
+        <input id="familyName" class="serif title-input" title="Family name">
+        <div class="meta" id="familyMeta"></div>
+
+        <div class="section">
+          <div class="label">Build into</div>
+          <div class="seg">
+            <label><input type="radio" name="buildInto" value="active" id="biActive"><span>Open family</span></label>
+            <label><input type="radio" name="buildInto" value="template" id="biTemplate" checked><span>Template</span></label>
+          </div>
+          <div class="hint" id="activeInfo"></div>
+          <div class="inline gap" id="templateRow">
+            <select id="templateSelect"><option value="">Default for the category</option></select>
+            <button class="ghost-btn sm" id="btnBrowseTemplate" title="Choose a .rft file">…</button>
+          </div>
+          <div class="inline gap">
+            <input id="saveFolder" placeholder="Save to Documents\FamilyForge" title="Folder for the .rfa file">
+            <button class="ghost-btn sm" data-browse="save" title="Choose folder">…</button>
+          </div>
+        </div>
+
+        <div class="section hidden" id="changesBox">
+          <div class="label">What changed</div>
+          <ul class="changes" id="changeList"></ul>
+          <div class="request-note hidden" id="requestNote"></div>
+        </div>
+
+        <details class="section fold" id="sizeFold">
+          <summary>Size check <span class="badge hidden" id="sizeBadge"></span><span class="count" id="sizeCount"></span></summary>
+          <table class="grid-table" id="sizeTable"></table>
+          <div class="hint" id="sizeHint"></div>
+        </details>
+
+        <div class="section" id="symbolCard">
+          <div class="label">2D symbol <span class="count" id="symbolSummary"></span></div>
+          <div class="symbol-set hidden" id="symbolSettings">
+            <div class="seg sm">
+              <label><input type="radio" name="cardShow" value="only"><span>Symbol only</span></label>
+              <label><input type="radio" name="cardShow" value="with3d"><span>Symbol + 3D</span></label>
+            </div>
+            <div class="seg sm">
+              <label><input type="radio" name="cardAs" value="lines"><span>Symbolic lines</span></label>
+              <label><input type="radio" name="cardAs" value="detail"><span>Detail item</span></label>
+              <label><input type="radio" name="cardAs" value="annotation"><span>Generic annotation</span></label>
+            </div>
+          </div>
+          <div class="inline gap wrap">
+            <button class="ghost-btn sm" id="btnSymbolRedraw" title="The AI draws the symbol from the 3D">Redraw</button>
+            <button class="ghost-btn sm" id="btnSymbolFromImage" title="Trace the symbol from an image">From image</button>
+            <button class="ghost-btn sm" id="btnSymbolFromSketch" title="Draw the symbol yourself">Sketch</button>
+            <button class="ghost-btn sm" id="btnSymbolRemove">Remove</button>
+            <button class="ghost-btn sm" id="btnSymbolSuggest" title="Your saved symbols for this family, then standard ones the AI draws">Ready-made symbols</button>
+            <button class="ghost-btn sm" id="btnSymbolSave" title="Keep this symbol (or the one you fixed in Revit's Plan Tag family) and reuse it for families with this name">Save as my symbol</button>
+            <input type="file" id="fileSymbolCard" accept="image/*" multiple hidden>
+          </div>
+          <div class="suggest hidden" id="symbolSuggest">
+            <div class="suggest-grid" id="symbolSuggestGrid"></div>
+            <div class="inline gap-top"><span class="hint">Click one to use it · ✎ opens it in the sketch to edit.</span><span class="grow"></span><button class="ghost-btn sm" id="btnSymbolMore">More</button></div>
+          </div>
+        </div>
+
+        <details class="section fold">
+          <summary>Materials <span class="count" id="matCount"></span></summary>
+          <div id="matList"></div>
+        </details>
+        <details class="section fold hidden" id="connBox">
+          <summary>Connectors <span class="count" id="connCount"></span></summary>
+          <div id="connList"></div>
+        </details>
+        <details class="section fold">
+          <summary>Checks <span class="badge hidden" id="checksBadge"></span></summary>
+          <div id="buildFacts" class="facts"></div>
+          <div id="checks" class="checks"></div>
+          <button class="link-btn" id="btnExportSpec">Export spec…</button>
+        </details>
+        <details class="section fold hidden" id="batchBox" open>
+          <summary>Batch <span class="badge" id="batchBadge"></span></summary>
+          <div class="panel small">
+            <ul class="batch-list" id="batchList"></ul>
+            <div class="prompt-bar"><button class="link-btn" id="batchStop">Stop after this one</button><span class="grow"></span><button class="link-btn" id="batchClose">Close</button></div>
+          </div>
+        </details>
+        <details class="section fold hidden" id="revitSizeBox" open>
+          <summary>Size check in Revit</summary>
+          <div class="panel small">
+            <ul class="refine-list size-list" id="revitSizeList"></ul>
+            <p class="hint" id="revitSizeHint"></p>
+          </div>
+        </details>
+        <details class="section fold hidden" id="refineBox" open>
+          <summary>Refine <span class="badge hidden" id="refineBadge"></span></summary>
+          <div class="panel small">
+            <p class="hint" id="refineHint">Checking the preview against your description…</p>
+            <ul class="refine-list" id="refineList"></ul>
+            <textarea id="refineNotes" rows="2" placeholder="Your notes (optional): make the socket deeper"></textarea>
+            <div class="prompt-bar">
+              <button class="link-btn" id="btnRefineClose">Close</button>
+              <span class="grow"></span>
+              <button class="ghost-btn sm accent" id="btnRefineFix">Fix</button>
+            </div>
+          </div>
+        </details>
+        <details class="section fold" id="aiFold" open>
+          <summary>Change with AI</summary>
+          <div class="panel prompt small">
+            <textarea id="changeText" rows="3" placeholder="Recess the doors 8 mm and round the end window"></textarea>
+            <div class="thumbs" id="changeThumbs"></div>
+            <div class="prompt-bar">
+              <button class="ghost-btn sm" id="btnChangeRef">Image</button>
+              <button class="ghost-btn sm" id="btnSnapDraw" title="Draw on top of the preview">Mark up</button>
+              <input type="file" id="fileChangeRef" accept="image/*" multiple hidden>
+              <span class="grow"></span>
+              <button class="ghost-btn sm accent" id="btnUpdate">Apply</button>
+            </div>
+          </div>
+        </details>
+      </div>
+    </aside>
+
+    <div class="float log progress" id="progressReview"></div>
+
+    <!-- bottom dock -->
+    <div class="float dock">
+      <button class="ghost-btn" id="btnBack" title="Back to the description">←</button>
+      <span class="label">Versions</span>
+      <div class="dots" id="versionDots"></div>
+      <span class="spinner hidden" id="spinner"></span>
+      <span class="status" id="statusLine">Ready</span>
+      <span class="grow"></span>
+      <span class="size" id="sizeHud"></span>
+      <button class="ghost-btn hidden" id="btnStop">Stop</button>
+      <button class="ghost-btn" id="btnPrevious" title="Previous version">↶</button>
+      <button class="ghost-btn" id="btnBrowser" title="Open the preview in your browser">⤢</button>
+      <button class="ghost-btn hidden" id="btnLearn" title="You checked it in Revit and it's right: similar requests will follow this family">Looks right, learn from this</button>
+      <button class="ghost-btn hidden" id="btnOpenFamily" title="Open the saved .rfa in the Family Editor">Open family</button>
+      <button class="ghost-btn" id="btnRefine" title="Check the preview against your description once, then fix the mismatches">Refine</button>
+      <button class="gold-btn" id="btnCreate">Create family</button>
+    </div>
+  </main>
+</div>
+
+<!-- ================= RECENT DRAWER ================= -->
+<div class="drawer-scrim hidden" id="recentDrawer">
+  <aside class="drawer">
+    <div class="panel-head"><span class="serif drawer-title">Recent families</span><button class="ghost-btn sm" data-close>✕</button></div>
+    <p class="hint">Your last five approved families, at the version you created. Click one to open it.</p>
+    <div id="recentList" class="recent-list"></div>
+  </aside>
+</div>
+
+<!-- ================= BATCH ================= -->
+<div class="modal hidden" id="batchModal">
+  <div class="modal-box wide">
+    <div class="panel-head"><span class="serif drawer-title">Batch from list</span><button class="ghost-btn sm" data-close>✕</button></div>
+    <p class="hint">One family per line. Each uses the units, model, category and 2D symbol options set on this page. No questions are asked; the AI uses its best guesses. Review and create each one afterwards.</p>
+    <textarea id="batchText" rows="8" placeholder="PVC tee 20-63 mm with solvent sockets&#10;PVC 90° elbow 20-63 mm&#10;PVC reducer 25x20 to 63x50 mm"></textarea>
+    <p class="hint" id="batchCount"></p>
+    <div class="modal-foot"><button class="ghost-btn" data-close>Cancel</button><button class="gold-btn" id="batchStart">Start batch</button></div>
+  </div>
+</div>
+
+<!-- ================= TYPES FROM EXCEL ================= -->
+<div class="modal hidden" id="typeTableModal">
+  <div class="modal-box wide">
+    <div class="panel-head"><span class="serif drawer-title">Types from Excel</span><button class="ghost-btn sm" data-close>✕</button></div>
+    <p class="hint">In Excel, select the table with its header row and copy it (Ctrl+C), then paste it here. First row: parameter names. First column: type names. Numbers are in mm.</p>
+    <textarea id="typeTableText" rows="6" placeholder="Type&#9;Nominal Diameter&#9;Outside Diameter&#9;Socket Depth&#10;DN20&#9;20&#9;25&#9;16&#10;DN25&#9;25&#9;32&#9;19"></textarea>
+    <div class="table-preview" id="typeTablePreview"></div>
+    <div class="modal-foot"><button class="ghost-btn" id="typeTableClear">Clear</button><button class="gold-btn" id="typeTableUse">Use this table</button></div>
+  </div>
+</div>
+
+<!-- ================= HELP DRAWER ================= -->
+<div class="drawer-scrim hidden" id="helpDrawer">
+  <aside class="drawer help">
+    <div class="panel-head"><span class="serif drawer-title">Help</span><button class="ghost-btn sm" data-close>✕</button></div>
+    <h3>First time</h3>
+    <ol>
+      <li>Click the AI button at the top right and choose your AI: Claude Code, Codex (ChatGPT), Antigravity, or your own Anthropic or OpenAI API key. Press Check.</li>
+      <li>Open a project in Revit, or a family template if you want to build into it.</li>
+    </ol>
+    <h3>Make a family</h3>
+    <ol>
+      <li>Describe it with sizes (mm), materials and what should change. Attach photos or drawings, or sketch, for a much better result.</li>
+      <li>Choose Parametric (flexes with parameters) or Complex 3D (detailed shape), the category, and a 2D symbol if you want one.</li>
+      <li>Press Generate. Answer the questions it asks, or skip them.</li>
+      <li>Check the preview: types, sizes, plan/front/side. Use Change with AI or Refine to fix anything.</li>
+      <li>Press Create family. It is built in Revit, saved and placed in your project. Check the size check card.</li>
+      <li>If it's right, press <b>Looks right, learn from this</b>: similar families will follow it.</li>
+    </ol>
+    <h3>Other ways to start</h3>
+    <ul>
+      <li><b>Edit existing .rfa</b>: open a family, then describe what to add (a symbol, a connector, parameters, parts).</li>
+      <li><b>Types from Excel</b>: paste a size table; each row becomes a type.</li>
+      <li><b>Batch from list</b>: one family per line; review and create each afterwards.</li>
+    </ul>
+    <h3>Tips</h3>
+    <ul>
+      <li>Give the main sizes and the parameter names you want ("Width", "Nominal Diameter").</li>
+      <li>Fix a 2D symbol in Revit once and use Save as my symbol; matching families reuse it.</li>
+      <li>F11 switches full screen.</li>
+    </ul>
+    <h3>Problems</h3>
+    <ul>
+      <li>"The AI did not answer": check the AI settings, and that you are signed in to that AI.</li>
+      <li>"Saved in a later version of Revit": choose a template from this Revit under Build into.</li>
+      <li>Nothing happens on Create family: close dialogs in Revit and try again.</li>
+    </ul>
+    <p class="hint">FamilyForge · Created by TYRO · <button class="link-btn" id="btnHelpReleases">Releases and updates</button></p>
+  </aside>
+</div>
+
+<!-- ================= MY EXAMPLES DRAWER ================= -->
+<div class="drawer-scrim hidden" id="examplesDrawer">
+  <aside class="drawer">
+    <div class="panel-head"><span class="serif drawer-title">My examples</span><button class="ghost-btn sm" data-close>✕</button></div>
+    <p class="hint">Families you approved with "Looks right, learn from this". The closest ones guide each new family. They stay on this PC.</p>
+    <div id="examplesList" class="examples-list"></div>
+  </aside>
+</div>
+
+<!-- ================= SETTINGS ================= -->
+<div class="modal hidden" id="settingsModal">
+  <div class="modal-box">
+    <div class="panel-head"><span class="serif drawer-title">AI connection</span><button class="ghost-btn sm" data-close>✕</button></div>
+    <div class="label">Provider</div>
+    <select id="setProvider">
+      <option value="ClaudeCode">Claude Code CLI · Claude subscription</option>
+      <option value="Codex">Codex CLI · ChatGPT subscription</option>
+      <option value="Antigravity">Antigravity CLI · Google account</option>
+      <option value="AnthropicApi">Anthropic API · API key</option>
+      <option value="OpenAiApi">OpenAI API · API key</option>
+    </select>
+    <div class="provider-fields" data-for="ClaudeCode"><div class="label">claude.exe path</div><input id="setClaudePath" placeholder="Auto-detect"></div>
+    <div class="provider-fields" data-for="Codex"><div class="label">codex path</div><input id="setCodexPath" placeholder="Auto-detect"></div>
+    <div class="provider-fields" data-for="Antigravity"><div class="label">agy path</div><input id="setAntigravityPath" placeholder="Auto-detect"></div>
+    <div class="provider-fields" data-for="AnthropicApi"><div class="label">Anthropic API key <span id="anthropicKeyState"></span></div><input id="setAnthropicKey" type="password" placeholder="Leave blank to keep the saved key"></div>
+    <div class="provider-fields" data-for="OpenAiApi"><div class="label">OpenAI API key <span id="openAiKeyState"></span></div><input id="setOpenAiKey" type="password" placeholder="Leave blank to keep the saved key"></div>
+
+    <div class="label">Model</div>
+    <div class="inline gap">
+      <select id="setModelSelect"><option value="">Provider default</option></select>
+      <button class="ghost-btn sm" id="btnRefreshModels" title="Ask the provider for its models">Refresh</button>
+    </div>
+    <input id="setModel" class="hidden gap-top" placeholder="Type a model name">
+    <div class="hint" id="modelsHint"></div>
+
+    <div class="label">Appearance</div>
+    <div class="seg">
+      <label><input type="radio" name="setTheme" value="dark"><span>Dark</span></label>
+      <label><input type="radio" name="setTheme" value="light"><span>Light</span></label>
+      <label><input type="radio" name="setTheme" value="system"><span>Match Windows</span></label>
+    </div>
+
+    <div class="label">Request timeout (minutes)</div>
+    <input id="setTimeout" type="number" min="1" max="60" value="10">
+    <div class="inline gap gap-top">
+      <button class="ghost-btn" id="btnCheck">Check sign-in</button>
+      <button class="link-btn" id="btnActivity">AI activity log</button>
+    </div>
+    <p class="hint" id="checkResult"></p>
+    <div class="modal-foot"><button class="ghost-btn" data-close>Cancel</button><button class="gold-btn" id="btnSaveSettings">Save</button></div>
+  </div>
+</div>
+
+<!-- ================= SYMBOL SIZE ================= -->
+<div class="modal hidden" id="symbolSizeModal">
+  <div class="modal-box">
+    <div class="panel-head"><span class="serif drawer-title">Symbol size</span></div>
+    <p class="hint" id="sizeDrawn"></p>
+    <div class="size-grid">
+      <label>Overall width (mm)<input type="number" id="sizeWidth" min="0.1" step="0.1"></label>
+      <label id="sizeRadiusRow">Radius (mm)<input type="number" id="sizeRadius" min="0.1" step="0.1"></label>
+    </div>
+    <p class="hint">The drawing is scaled to this size. It prints at 1:1 on the sheet.</p>
+    <div class="modal-foot"><button class="ghost-btn" id="sizeSkip">Keep drawn size</button><button class="gold-btn" id="sizeUse">Use this size</button></div>
+  </div>
+</div>
+
+<!-- ================= SKETCH ================= -->
+<div class="modal hidden" id="sketchModal">
+  <div class="modal-box wide">
+    <div class="panel-head"><span class="serif drawer-title">Sketch</span><button class="ghost-btn sm" data-close>✕</button></div>
+    <div class="sketch-tools">
+      <div class="seg" id="sketchTools">
+        <button data-tool="pen" class="on">Pen</button><button data-tool="line">Line</button><button data-tool="rect">Box</button><button data-tool="circle">Circle</button><button data-tool="half" class="hidden" title="Click both ends of the flat edge, then move to the side it bulges and click">Half circle</button><button data-tool="fill" title="Click inside a closed area to fill it">Fill</button><button data-tool="arrow">Arrow</button><button data-tool="text">Text</button><button data-tool="erase" id="sketchErase">Erase</button>
+      </div>
+      <input type="color" id="sketchColor" value="#c9a96e">
+      <select id="sketchWidth"><option value="2">Thin</option><option value="4" selected>Medium</option><option value="8">Thick</option></select>
+      <button class="ghost-btn sm" id="sketchUndo">Undo</button>
+      <button class="ghost-btn sm" id="sketchClear">Clear</button>
+    </div>
+    <canvas id="sketchCanvas" width="1100" height="640"></canvas>
+    <p class="hint" id="sketchHint">Sketch the shape, write dimensions (for example "W 1200") and point at details. The sketch is attached as a reference.</p>
+    <div class="modal-foot"><button class="ghost-btn" data-close>Cancel</button><button class="gold-btn" id="sketchUse">Attach sketch</button></div>
+  </div>
+</div>
+
+<div class="toast hidden" id="toast"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

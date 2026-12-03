@@ -1,0 +1,86 @@
+<#
+.SYNOPSIS
+  Builds FamilyForge for Revit 2022-2026 and wraps it into ONE installer exe to share:  release\FamilyForge-Setup.exe
+  Your friend double-clicks it; it installs for every Revit version found on their PC.
+.EXAMPLE
+  .\make-installer.ps1                  # build everything, then make the exe
+  .\make-installer.ps1 -SkipBuild       # reuse what is already in dist\
+  .\make-installer.ps1 -Versions 2024,2025
+#>
+param(
+    [int[]]$Versions = @(2022, 2023, 2024, 2025, 2026),
+    [switch]$SkipBuild
+)
+$ErrorActionPreference = 'Stop'
+Set-Location $PSScriptRoot
+
+if (-not $SkipBuild) {
+    & .\build.ps1 -SkipTests -Versions $Versions
+    if ($LASTEXITCODE -ne 0) { throw "Build failed." }
+}
+
+# ---- Code signing (optional). Put your certificate at signing\certificate.pfx (and its password in
+# signing\password.txt, or the FAMILYFORGE_PFX_PASSWORD environment variable). Without it nothing is signed.
+# Never share or commit the signing folder.
+$pfx = if ($env:FAMILYFORGE_PFX) { $env:FAMILYFORGE_PFX } else { Join-Path $PSScriptRoot 'signing\certificate.pfx' }
+$signtool = $null
+if (Test-Path $pfx) {
+    $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+    if (-not $signtool) { Write-Warning "A certificate was found but signtool.exe was not (install the Windows SDK). Building unsigned." }
+}
+$pfxPassword = if ($env:FAMILYFORGE_PFX_PASSWORD) { $env:FAMILYFORGE_PFX_PASSWORD } elseif (Test-Path (Join-Path $PSScriptRoot 'signing\password.txt')) { (Get-Content (Join-Path $PSScriptRoot 'signing\password.txt') -Raw).Trim() } else { '' }
+function Sign-File([string]$file) {
+    if (-not $signtool) { return }
+    $signArgs = @('sign', '/f', $pfx, '/fd', 'SHA256', '/tr', 'http://timestamp.digicert.com', '/td', 'SHA256', '/d', 'FamilyForge')
+    if ($pfxPassword) { $signArgs += @('/p', $pfxPassword) }
+    & $signtool @signArgs $file
+    if ($LASTEXITCODE -ne 0) { throw "Signing failed for $file" }
+    Write-Host "Signed $(Split-Path $file -Leaf)" -ForegroundColor Green
+}
+if ($signtool) { Write-Host "== Signing with $(Split-Path $pfx -Leaf)" -ForegroundColor Cyan } else { Write-Host "No certificate: the installer will be unsigned (Windows shows 'More info > Run anyway')." -ForegroundColor DarkGray }
+
+# Stage dist\<year>\ without debug files, then zip it as the payload.
+$stage = Join-Path $PSScriptRoot 'release\stage'
+if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $stage | Out-Null
+foreach ($v in $Versions) {
+    $src = Join-Path $PSScriptRoot "dist\$v"
+    if (-not (Test-Path (Join-Path $src 'FamilyForge.Revit.dll'))) { throw "dist\$v is missing. Run .\build.ps1 first (or drop -SkipBuild)." }
+    $dst = Join-Path $stage "$v"
+    Copy-Item $src $dst -Recurse -Force
+    Get-ChildItem $dst -Recurse -Include *.pdb,*.xml -File | Where-Object { $_.Name -ne 'FamilyForge.addin' } | Remove-Item -Force
+    Get-ChildItem $dst -Filter 'FamilyForge*.dll' -File | ForEach-Object { Sign-File $_.FullName }
+}
+$payload = Join-Path $PSScriptRoot 'release\payload.zip'
+if (Test-Path $payload) { Remove-Item $payload -Force }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $payload, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
+Write-Host "== Installer exe" -ForegroundColor Cyan
+$out = Join-Path $PSScriptRoot 'release\bin'
+dotnet build tools\Setup\FamilyForge.Setup.csproj -c Release --nologo -p:PayloadZip="$payload" -o "$out"
+if ($LASTEXITCODE -ne 0) { throw "Installer build failed." }
+
+$exe = Join-Path $PSScriptRoot 'release\FamilyForge-Setup.exe'
+Copy-Item (Join-Path $out 'FamilyForge-Setup.exe') $exe -Force
+Sign-File $exe
+Remove-Item $stage -Recurse -Force
+
+@"
+FamilyForge for Revit - how to install          Created by TYRO
+====================================================================
+1. Close Revit.
+2. Double-click FamilyForge-Setup.exe. (If Windows says "Windows protected your PC", click "More info",
+   then "Run anyway". The installer is not signed yet.)
+3. Step 1: tick the Revit versions to install for (the ones found on your PC are ticked).
+4. Step 2: choose ONE AI provider and press Check. Next unlocks when the check passes.
+   - Claude Code / Codex / Antigravity: install the CLI and sign in once first.
+   - API key: paste your own key. It is stored encrypted for your Windows user only.
+5. Step 3: press Install, then start Revit and open the FamilyForge tab.
+
+No keys or sign-ins are included in this installer.
+To remove it: run FamilyForge-Setup.exe again and click "Uninstall FamilyForge".
+"@ | Set-Content (Join-Path $PSScriptRoot 'release\README.txt') -Encoding UTF8
+
+Write-Host "Done: $exe" -ForegroundColor Green
+Write-Host "Share FamilyForge-Setup.exe and README.txt (zip them together if your chat app blocks .exe files)."

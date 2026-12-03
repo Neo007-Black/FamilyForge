@@ -1,0 +1,2801 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Autodesk.Revit.ApplicationServices;
+using Autodesk.Revit.DB;
+using FamilyForge.Core.Spec;
+using Newtonsoft.Json.Linq;
+
+namespace FamilyForge.Revit.RevitOps
+{
+    public class BuildOptions
+    {
+        public bool Imperial { get; set; }
+        public bool SimplifiedPlan { get; set; }
+        /// <summary>Join voids to the solids they overlap. Off: voids are left in place for the user to cut in Revit.</summary>
+        public bool CutVoids { get; set; }
+        /// <summary>Final destination; null = temporary build for review.</summary>
+        public string SaveFolder { get; set; }
+        public string FileName { get; set; }
+        public bool ExportImage { get; set; } = true;
+        /// <summary>Build from this .rft instead of the category default.</summary>
+        public string TemplatePath { get; set; }
+        /// <summary>Build into this open family document (the user's own template); it is never closed.</summary>
+        public Document TargetDocument { get; set; }
+        internal bool KeepTemplateCategory => TargetDocument != null || !string.IsNullOrEmpty(TemplatePath);
+    }
+
+    public class BuildReport
+    {
+        public bool Ok { get; set; }
+        public List<string> Errors { get; } = new List<string>();
+        public List<string> Warnings { get; } = new List<string>();
+        public List<string> Passed { get; } = new List<string>();
+        /// <summary>Voids left for the user to cut in Revit: "void → solids".</summary>
+        public List<string> ToCut { get; } = new List<string>();
+        public string RfaPath { get; set; }
+        public long FileBytes { get; set; }
+        public int FormCount { get; set; }
+        public int ParameterCount { get; set; }
+        public int TypeCount { get; set; }
+        public int LockedFaces { get; set; }
+        public byte[] ImagePng { get; set; }
+        public string Template { get; set; }
+        /// <summary>Overall size of the built solids for the first type, measured in Revit: width (X), depth (Y), height (Z) in mm. Null if nothing solid was measured.</summary>
+        public double[] MeasuredSize { get; set; }
+
+        public JObject ToJson() => new JObject
+        {
+            ["ok"] = Ok, ["errors"] = new JArray(Errors), ["warnings"] = new JArray(Warnings), ["passed"] = new JArray(Passed), ["toCut"] = new JArray(ToCut),
+            ["fileBytes"] = FileBytes, ["formCount"] = FormCount, ["parameterCount"] = ParameterCount, ["typeCount"] = TypeCount,
+            ["lockedFaces"] = LockedFaces, ["template"] = Template, ["rfaPath"] = RfaPath,
+        };
+    }
+
+    /// <summary>
+    /// Spec → .rfa. Parametric: reference planes, labelled dimensions, EQ, native extrusions aligned and locked to planes.
+    /// Complex: GeometryCreationUtilities solids (voids subtracted) as FreeFormElements.
+    /// Must run on Revit's API thread (inside the dispatcher) with no open transaction.
+    /// </summary>
+    public sealed class FamilyBuilder
+    {
+        private readonly Application _app;
+        private FamilySpec _spec; // replaced once by Flex.Prepare in Parametric mode
+        private readonly BuildOptions _opt;
+        private readonly BuildReport _rep = new BuildReport();
+
+        private Document _doc;
+        private FamilyManager _fm;
+        private View _plan, _front;
+        private readonly Dictionary<string, Reference> _planeRefs = new Dictionary<string, Reference>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, FamilyParameter> _params = new Dictionary<string, FamilyParameter>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, ElementId> _materials = new Dictionary<string, ElementId>(StringComparer.OrdinalIgnoreCase);
+        private readonly List<(SolidSpec spec, GenericForm form)> _forms = new List<(SolidSpec, GenericForm)>();
+        /// <summary>Native forms of each resolved copy ("id", "id#2", …), for labelled arrays.</summary>
+        private readonly Dictionary<string, List<GenericForm>> _copyForms = new Dictionary<string, List<GenericForm>>(StringComparer.OrdinalIgnoreCase);
+        private SpecResolver _res;
+        private double[] _extMin = { -500, -500, 0 }, _extMax = { 500, 500, 1000 };
+        private bool _ownsDoc = true;
+        private readonly Dictionary<string, ReferencePlane> _templatePlanes = new Dictionary<string, ReferencePlane>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>The ReferencePlane behind each spec plane name (for fresh references after regeneration).</summary>
+        private readonly Dictionary<string, ReferencePlane> _planeElems = new Dictionary<string, ReferencePlane>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>Repeated solids turned into nested line-based arrays, kept to rebuild as geometry if the nested route fails.</summary>
+        private readonly HashSet<string> _placedNested = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, SolidSpec> _lineArrayOriginals = new Dictionary<string, SolidSpec>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _labelledParams = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        public FamilyBuilder(Application app, FamilySpec spec, BuildOptions opt)
+        {
+            _app = app; _spec = spec.Clone(); _opt = opt ?? new BuildOptions();
+        }
+
+        public BuildReport Build()
+        {
+            var v = SpecValidator.Validate(_spec);
+            if (!v.Ok) { _rep.Errors.AddRange(v.Errors); return _rep; }
+            Lookups.MarkInstance(_spec);
+            Nested.PropagateInstance(_spec);   // Revit refuses type formulas that use instance parameters
+            if (_spec.Mode == SpecModes.Parametric)
+            {
+                // Curved parts flex through driven planes their flat faces lock to (see Flex).
+                // Outlines, curved parts and faces given as expressions flex through driven planes (see Flex).
+                // Box faces and part ends only get planes (no FlexLock), so a changed plane count also counts.
+                var prepared = Flex.Prepare(_spec, out var locks);
+                if (locks.Count > 0 || prepared.Planes.Count != _spec.Planes.Count)
+                {
+                    Nested.PropagateInstance(prepared);   // a driven plane's formula may use an instance size (e.g. Pipe Diameter)
+                    var v2 = SpecValidator.Validate(prepared);
+                    if (v2.Ok) { _spec = prepared; _flexLocks = locks; }
+                    else _rep.Warnings.Add("Parts sized by formulas will not flex: " + v2.Errors.First());
+                }
+                // Repeats whose count follows a parameter: nested line-based families arrayed in the host (see LineArrays).
+                var arrayed = LineArrays.Prepare(_spec, out var made);
+                if (made.Count > 0)
+                {
+                    var v3 = SpecValidator.Validate(arrayed);
+                    if (v3.Ok)
+                    {
+                        foreach (var id in made) _lineArrayOriginals[id] = _spec.Solids.First(x => x.Id == id);
+                        _spec = arrayed;
+                    }
+                    else _rep.Warnings.Add("Repeated parts stay as geometry arrays: " + v3.Errors.First());
+                }
+            }
+            _res = new SpecResolver(_spec, _spec.Types[0]);
+            ComputeExtents();
+
+            if (_opt.TargetDocument != null)
+            {
+                if (!_opt.TargetDocument.IsFamilyDocument) { _rep.Errors.Add("The active document is not a family. Open a family template first."); return _rep; }
+                _doc = _opt.TargetDocument;
+                _ownsDoc = false;
+                _rep.Template = "Open family: " + _doc.Title;
+            }
+            else
+            {
+                string template;
+                if (!string.IsNullOrEmpty(_opt.TemplatePath))
+                {
+                    if (!File.Exists(_opt.TemplatePath)) { _rep.Errors.Add($"Template not found: {_opt.TemplatePath}"); return _rep; }
+                    template = _opt.TemplatePath;
+                }
+                else
+                {
+                    try { template = Categories.FindTemplate(_app, _spec.Category, _opt.Imperial, _rep.Warnings); }
+                    catch (Exception e) { _rep.Errors.Add(e.Message); return _rep; }
+                    if (_spec.Category == LineArrays.Category && Path.GetFileName(template).IndexOf("line based", StringComparison.OrdinalIgnoreCase) < 0)
+                    { _rep.Errors.Add("The Generic Model line based template was not found."); return _rep; }
+                    if (TwoD.Is2D(_spec) && Path.GetFileName(template).IndexOf(_spec.FamilyKind == TwoD.Detail ? "Detail" : "Annotation", StringComparison.OrdinalIgnoreCase) < 0)
+                    { _rep.Errors.Add($"The {(_spec.FamilyKind == TwoD.Detail ? "Detail Item" : "Generic Annotation")} template was not found. Pick it with Build into → Template."); return _rep; }
+                }
+                // A template saved by a newer Revit (or a remembered one from another version) cannot be opened:
+                // skip it and try this Revit's own templates instead of failing.
+                var rejected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int attempt = 0; ; attempt++)
+                {
+                    try { _doc = _app.NewFamilyDocument(template); break; }
+                    catch (Exception e) when (attempt < 4)
+                    {
+                        rejected.Add(template);
+                        _rep.Warnings.Add($"Template '{Path.GetFileName(template)}' could not be opened in Revit {_app.VersionNumber} ({e.Message.Trim()}); using one from this Revit instead.");
+                        try { template = Categories.FindTemplate(_app, _spec.Category, _opt.Imperial, _rep.Warnings, rejected); }
+                        catch (Exception) { _rep.Errors.Add($"No usable family template for Revit {_app.VersionNumber}. The chosen template was saved in a later version of Revit. Choose another under Build into → Template."); return _rep; }
+                    }
+                }
+                _rep.Template = Path.GetFileName(template);
+            }
+            try
+            {
+                _fm = _doc.FamilyManager;
+                FindViews();
+
+                using (var t = new Transaction(_doc, "FamilyForge build"))
+                {
+                    var q = QuietFailures.Attach(t);
+                    t.Start();
+                    try
+                    {
+                        if (_opt.KeepTemplateCategory || TwoD.Is2D(_spec)) _rep.Passed.Add($"Kept the template's category ({_doc.OwnerFamily.FamilyCategory?.Name}).");
+                        else SetCategory();
+                        SetPartType();
+                        CreateMaterials();
+                        CreateParameters();
+                        ImportLookups();
+                        SetTypeValues(_spec.Types[0], first: true);
+                        if (_spec.Mode == SpecModes.Parametric)
+                        {
+                            _doc.Regenerate();
+                            CreatePlanes();
+                            _doc.Regenerate();
+                            foreach (var kv in _planeElems) _planeRefs[kv.Key] = kv.Value.GetReference();
+                            CreateDimensions();
+                            _doc.Regenerate();
+                        }
+                        if (TwoD.Is2D(_spec)) Draw2D();
+                        else
+                        {
+                            CreateSolids();
+                            _doc.Regenerate();
+                            if (_spec.Mode == SpecModes.Parametric) { LockFaces(); LockCurvedFaces(); }
+                            CutVoids();
+                            ApplyVisibility();
+                            SetSubcategories();
+                            // Last among the edits to forms: Revit groups array members, and grouped members can't be changed afterwards.
+                            if (_spec.Mode == SpecModes.Parametric) ArrayRepeats();
+                            if (_opt.SimplifiedPlan) SimplifyPlan();
+                            if (!PlanSymbols.AsComponent(_spec)) DrawSymbols();
+                            CreateConnectors();
+                        }
+                    }
+                    catch (Exception e)
+                    {
+                        _rep.Errors.Add($"Build stopped: {e.Message}");
+                        t.RollBack();
+                        return _rep;
+                    }
+                    if (t.Commit() != TransactionStatus.Committed)
+                    {
+                        _rep.Errors.AddRange(q.Errors.Count > 0 ? q.Errors : new List<string> { "Revit rolled the build back." });
+                        return _rep;
+                    }
+                    _rep.Warnings.AddRange(q.Warnings.Distinct());
+                }
+
+                // Components are built only now: building another family document while this one is being set up
+                // left its plane references unusable for dimensions.
+                PlaceComponents(BuildComponents());
+                if (PlanSymbols.AsComponent(_spec)) PlaceSymbolComponent();
+                FallbackSolids(_lineArrayOriginals.Keys.Where(id => !_placedNested.Contains(id)).ToList());
+                FlexTypes();
+                Measure();
+                MeasureSize();
+                if (_opt.ExportImage) _rep.ImagePng = TryExportImage();
+                Save();
+                _rep.Ok = _rep.Errors.Count == 0;
+                return _rep;
+            }
+            finally
+            {
+                // Never leave a windowless family document open: Revit's Edit Family would then do nothing.
+                try { if (_ownsDoc && _doc != null && _doc.IsValidObject && !_doc.Close(false)) _rep.Warnings.Add("The build document could not be closed."); }
+                catch (Exception e) { _rep.Warnings.Add("The build document could not be closed: " + e.Message); }
+            }
+        }
+
+        // ------------------------------------------------------------------ nested families
+
+        private sealed class Component
+        {
+            public NestedSpec Nested;
+            public string RfaPath;
+            public FamilySpec Spec;
+            /// <summary>Placed only when the component with the same id could not be.</summary>
+            public bool IsFallback;
+            public bool HasFallback;
+        }
+
+        /// <summary>
+        /// Build each nested component as its own family (before the host transaction, in a separate document).
+        /// Parameters the host drives become instance parameters, so each placement can follow the host.
+        /// </summary>
+        private List<Component> BuildComponents()
+        {
+            var list = new List<Component>();
+            var fallbacks = new List<Component>();
+            foreach (var n0 in _spec.Nested ?? new List<NestedSpec>())
+            {
+                var c = BuildComponent(n0, false);
+                if (c != null) { c.HasFallback = n0.Fallback != null; list.Add(c); }
+                if (n0.Fallback != null)
+                {
+                    var f = BuildComponent(n0.Fallback, true);
+                    if (f != null) fallbacks.Add(f);
+                }
+            }
+            list.AddRange(fallbacks);   // after every first choice, so each is tried only when its first choice wasn't placed
+            return list;
+        }
+
+        private Component BuildComponent(NestedSpec n, bool isFallback)
+        {
+            {
+                var sub = n.Spec.Clone();
+                if (!LineArrays.IsArrayFamily(sub)) sub.Nested = null;   // an array family keeps the item it arrays
+                sub.Types = new List<TypeSpec> { Nested.SubType(n, _res) };
+                foreach (var key in (n.Values ?? new Dictionary<string, JToken>()).Keys)
+                {
+                    var p = sub.Parameters.FirstOrDefault(x => string.Equals(x.Name, key, StringComparison.OrdinalIgnoreCase));
+                    if (p != null) p.Instance = true;
+                }
+                Nested.PropagateInstance(sub);   // a formula that uses an instance parameter must be one too (array Count = round(Length / Spacing))
+                var opt = new BuildOptions
+                {
+                    Imperial = _opt.Imperial, ExportImage = false, SimplifiedPlan = false, CutVoids = _opt.CutVoids,
+                    SaveFolder = Path.Combine(Path.GetTempPath(), "FamilyForge", "nested", Guid.NewGuid().ToString("N")),
+                    FileName = string.IsNullOrWhiteSpace(sub.Name) ? n.Id : sub.Name,
+                };
+                var rep = new FamilyBuilder(_app, sub, opt).Build();
+                foreach (var w in rep.Warnings) _rep.Warnings.Add($"Nested '{n.Id}': {w}");
+                if (!rep.Ok || rep.RfaPath == null)
+                {
+                    _rep.Warnings.Add($"Nested '{n.Id}'{(isFallback ? " (fallback)" : "")} was not built: {string.Join("; ", rep.Errors)}");
+                    return null;
+                }
+                return new Component { Nested = n, RfaPath = rep.RfaPath, Spec = sub, IsFallback = isFallback };
+            }
+        }
+
+        /// <summary>
+        /// A line-based component on a face of a host solid (placement "onFace"/"faceSide"): Revit's API refuses to host
+        /// one on a reference plane or level. The line runs along the placement's axis for its length. When the component
+        /// faces the wrong way (placement "facing"), the line is drawn the other way round. Its ends are then locked to the
+        /// host planes "from" and "to", so its length (and an array inside it) follows the host.
+        /// </summary>
+        private FamilyInstance PlaceLineBased(string id, PlacementSpec pl, double[] atMm, FamilySymbol symbol)
+        {
+            int k = SpecResolver.AxisIndex(pl.Along);
+            double len = _res.Eval(pl.Length, false);
+            var start = U.P(atMm[0], atMm[1], atMm[2]);
+            var end = start + U.Axis(k) * U.Mm(len);
+            var face = HostFace(pl, start, end)
+                ?? throw new InvalidOperationException(string.IsNullOrEmpty(pl.OnFace)
+                    ? "Revit can only host a line based family on a face here, and none was given"
+                    : $"the {pl.FaceSide} face of '{pl.OnFace}' doesn't hold the whole line");
+            var inst = _doc.FamilyCreate.NewFamilyInstance(face, Line.CreateBound(start, end), symbol);
+            bool reversed = false;
+            if (!string.IsNullOrEmpty(pl.Facing))
+            {
+                _doc.Regenerate();
+                var want = FacingVector(pl.Facing);
+                if (inst.FacingOrientation.DotProduct(want) < -0.5)
+                {
+                    _doc.Delete(inst.Id);
+                    inst = _doc.FamilyCreate.NewFamilyInstance(face, Line.CreateBound(end, start), symbol);
+                    reversed = true;
+                    _doc.Regenerate();
+                }
+                if (inst.FacingOrientation.DotProduct(want) < 0.5)
+                    throw new InvalidOperationException($"it faces ({inst.FacingOrientation.X:0.#}, {inst.FacingOrientation.Y:0.#}, {inst.FacingOrientation.Z:0.#}), not {pl.Facing}");
+            }
+            LockLineEnds(id, pl, inst, reversed, k == 2 ? _front : _plan);
+            return inst;
+        }
+
+        /// <summary>The planar face of solid "onFace" on side "faceSide" that holds both line ends.</summary>
+        private Face HostFace(PlacementSpec pl, XYZ start, XYZ end)
+        {
+            if (string.IsNullOrEmpty(pl.OnFace) || string.IsNullOrEmpty(pl.FaceSide)) return null;
+            var normal = FacingVector(pl.FaceSide);
+            var opt = new Options { ComputeReferences = true };
+            foreach (var (spec, form) in _forms.Where(f => f.spec.Id == pl.OnFace))
+                foreach (var solid in (form.get_Geometry(opt) ?? Enumerable.Empty<GeometryObject>()).OfType<Solid>())
+                    foreach (Face f in solid.Faces)
+                    {
+                        if (!(f is PlanarFace pf) || pf.FaceNormal.DotProduct(normal) < 0.999) continue;
+                        var a = pf.Project(start); var b = pf.Project(end);
+                        if (a != null && b != null && a.Distance < 1e-6 && b.Distance < 1e-6) return pf;
+                    }
+            return null;
+        }
+
+        /// <summary>A point-placed array family: lock its start plane (Left/Front/Bottom) to the host plane "from".</summary>
+        private void LockStart(string id, string from, FamilyInstance inst)
+        {
+            var axis = SpecValidator.PlaneAxisOf(_spec, from);
+            var type = axis == "x" ? FamilyInstanceReferenceType.Left : axis == "y" ? FamilyInstanceReferenceType.Front : FamilyInstanceReferenceType.Bottom;
+            try
+            {
+                _doc.Regenerate();
+                var r = inst.GetReferences(type).FirstOrDefault() ?? throw new InvalidOperationException($"it has no {type} reference");
+                var a = _doc.FamilyCreate.NewAlignment(axis == "z" ? _front : _plan, PlaneRef(from), r);
+                a.IsLocked = true;
+                _rep.Passed.Add($"Nested '{id}': start locked to '{from}', so it follows the host.");
+            }
+            catch (Exception e) { _rep.Warnings.Add($"Nested '{id}': its start could not be locked to '{from}' ({e.Message}), so it stays where it was placed."); }
+        }
+
+        private void RemoveFamily(Family fam)
+        {
+            if (fam == null) return;
+            using (var t = new Transaction(_doc, "FamilyForge: unused component"))
+            {
+                try { t.Start(); _doc.Delete(fam.Id); t.Commit(); }
+                catch { if (t.HasStarted() && !t.HasEnded()) t.RollBack(); }
+            }
+        }
+
+        private static XYZ FacingVector(string facing)
+        {
+            string f = facing.Trim().ToLowerInvariant();
+            double sign = f.StartsWith("-") ? -1 : 1;
+            return U.Axis(SpecResolver.AxisIndex(f.TrimStart('+', '-'))) * sign;
+        }
+
+        /// <summary>Lock the line-based component's Left (line start) and Right (line end) planes to the host planes.</summary>
+        private void LockLineEnds(string id, PlacementSpec pl, FamilyInstance inst, bool reversed, View view)
+        {
+            if (string.IsNullOrEmpty(pl.From) || string.IsNullOrEmpty(pl.To)) return;
+            var left = inst.GetReferences(FamilyInstanceReferenceType.Left).FirstOrDefault();
+            var right = inst.GetReferences(FamilyInstanceReferenceType.Right).FirstOrDefault();
+            if (left == null || right == null)
+            {
+                _rep.Warnings.Add($"Nested '{id}': the line based family has no Left/Right references, so its length stays fixed.");
+                return;
+            }
+            var ends = reversed ? new[] { (plane: pl.From, end: right), (plane: pl.To, end: left) }
+                                : new[] { (plane: pl.From, end: left), (plane: pl.To, end: right) };
+            int locked = 0;
+            foreach (var (plane, end) in ends)
+            {
+                try
+                {
+                    var a = _doc.FamilyCreate.NewAlignment(view, PlaneRef(plane), end);
+                    a.IsLocked = true;
+                    locked++;
+                }
+                catch (Exception e) { _rep.Warnings.Add($"Nested '{id}': its line end could not be locked to '{plane}' ({e.Message}), so its length stays fixed."); }
+            }
+            if (locked == 2) _rep.Passed.Add($"Nested '{id}': line ends locked to '{pl.From}' and '{pl.To}', so it follows the host.");
+        }
+
+        /// <summary>When a nested line-based array could not be made, build the original repeated solids as geometry instead.</summary>
+        private void FallbackSolids(IEnumerable<string> ids)
+        {
+            var list = ids.Where(_lineArrayOriginals.ContainsKey).Select(id => _lineArrayOriginals[id]).ToList();
+            if (list.Count == 0) return;
+            var keep = _spec.Solids;
+            using (var t = new Transaction(_doc, "FamilyForge: repeated parts"))
+            {
+                t.Start();
+                try
+                {
+                    _spec.Solids = list;
+                    CreateSolids();
+                    _doc.Regenerate();
+                    ArrayRepeats();
+                    t.Commit();
+                    _rep.Warnings.Add($"Built {string.Join(", ", list.Select(x => x.Id))} as a geometry array instead of nested families.");
+                }
+                catch (Exception e)
+                {
+                    if (t.HasStarted() && !t.HasEnded()) t.RollBack();
+                    _rep.Warnings.Add($"Repeated parts {string.Join(", ", list.Select(x => x.Id))} could not be built: {e.Message}");
+                }
+                finally { _spec.Solids = keep; }
+            }
+        }
+
+        /// <summary>Load each component (outside any transaction), place it, and link its parameters to the host's.</summary>
+        private void PlaceComponents(List<Component> components)
+        {
+            foreach (var c in components)
+            {
+                var n = c.Nested;
+                if (c.IsFallback && _placedNested.Contains(n.Id)) continue;   // its first choice was placed
+                Family fam = null;
+                string loadError = null;
+                // Preferred: open the component and load it into this family (the way nested families are loaded by hand).
+                Document sub = null;
+                try
+                {
+                    sub = _app.OpenDocumentFile(c.RfaPath);
+                    fam = sub.LoadFamily(_doc, new OverwriteLoadOptions());
+                }
+                catch (Exception e) { loadError = e.Message; }
+                finally { try { sub?.Close(false); } catch { } }
+                // Fallback: load the file by path.
+                if (fam == null)
+                {
+                    try
+                    {
+                        if (!_doc.LoadFamily(c.RfaPath, new OverwriteLoadOptions(), out fam) || fam == null)
+                            fam = new FilteredElementCollector(_doc).OfClass(typeof(Family)).Cast<Family>()
+                                .FirstOrDefault(f => string.Equals(f.Name, Path.GetFileNameWithoutExtension(c.RfaPath), StringComparison.OrdinalIgnoreCase));
+                    }
+                    catch (Exception e) { loadError = (loadError == null ? "" : loadError + "; ") + e.Message; }
+                }
+                if (fam == null)
+                {
+                    _rep.Warnings.Add($"Nested '{n.Id}' could not be loaded from {Path.GetFileName(c.RfaPath)}" + (loadError == null ? "." : $": {loadError}"));
+                    continue;
+                }
+
+
+                using (var t = new Transaction(_doc, "Nested " + n.Id))
+                {
+                    var q = QuietFailures.Attach(t);
+                    t.Start();
+                    int placed = 0, linked = 0;
+                    try
+                    {
+                        var symbol = fam.GetFamilySymbolIds().Select(id => _doc.GetElement(id)).OfType<FamilySymbol>().First();
+                        if (!symbol.IsActive) { symbol.Activate(); _doc.Regenerate(); }
+                        var hostParams = new Dictionary<string, FamilyParameter>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var pl in n.Placements)
+                        {
+                            var spots = Nested.Spots(new NestedSpec { Id = n.Id, Placements = new List<PlacementSpec> { pl } }, _res);
+                            // A count from a parameter: place one, then a labelled Revit array follows the type.
+                            bool asArray = pl.Repeat != null && _spec.Mode == SpecModes.Parametric && !IsPlainNumber(pl.Repeat.Count) && spots.Count >= 2;
+                            FamilyInstance firstInst = null;
+                            foreach (var (atMm, rotDeg) in asArray ? spots.Take(1) : spots)
+                            {
+                            XYZ at = U.P(atMm[0], atMm[1], atMm[2]);
+                            FamilyInstance inst;
+                            if (pl.Along != null) inst = PlaceLineBased(n.Id, pl, atMm, symbol);
+                            else try { inst = _doc.FamilyCreate.NewFamilyInstance(at, symbol, Autodesk.Revit.DB.Structure.StructuralType.NonStructural); }
+                            catch (Exception)
+                            {
+                                var level = new FilteredElementCollector(_doc).OfClass(typeof(Level)).Cast<Level>().OrderBy(l => Math.Abs(l.Elevation)).FirstOrDefault();
+                                if (level == null) throw;
+                                inst = _doc.FamilyCreate.NewFamilyInstance(at, symbol, level, Autodesk.Revit.DB.Structure.StructuralType.NonStructural);
+                            }
+                            if (Math.Abs(rotDeg) > 1e-9)
+                                ElementTransformUtils.RotateElement(_doc, inst.Id, Line.CreateBound(at, at + XYZ.BasisZ), rotDeg * Math.PI / 180);
+                            if (pl.Along == null && !string.IsNullOrEmpty(pl.From)) LockStart(n.Id, pl.From, inst);
+                            placed++;
+                            _placedNested.Add(n.Id);
+                            linked += LinkParameters(n, c.Spec, inst, hostParams);
+                            firstInst = firstInst ?? inst;
+                            }
+                            if (asArray && firstInst != null)
+                            {
+                                _doc.Regenerate();
+                                var d = new[] { spots[1].at[0] - spots[0].at[0], spots[1].at[1] - spots[0].at[1], spots[1].at[2] - spots[0].at[2] };
+                                var view = new FilteredElementCollector(_doc).OfClass(typeof(View3D)).Cast<View3D>().FirstOrDefault(v => !v.IsTemplate) as View ?? _front;
+                                var array = LinearArray.Create(_doc, view, new List<ElementId> { firstInst.Id }, spots.Count, U.P(d[0], d[1], d[2]), ArrayAnchorMember.Second);
+                                var fp = CountParameterFor(pl.Repeat.Count, n.Id);
+                                if (fp != null) { array.Label = fp; _rep.Passed.Add($"Nested '{n.Id}': Revit array of {spots.Count}, count from '{fp.Definition.Name}'."); }
+                                placed += spots.Count - 1;
+                            }
+                        }
+                        _doc.Regenerate();
+                    }
+                    catch (Exception e) { q.Errors.Add(e.Message); }
+                    if (q.Errors.Count > 0)
+                    {
+                        t.RollBack();
+                        _rep.Warnings.Add($"Nested '{n.Id}' could not be placed: {string.Join("; ", q.Errors.Distinct())}" +
+                                          (c.HasFallback ? " Using the array with a Length parameter instead." : ""));
+                        if (c.HasFallback) RemoveFamily(fam);
+                        continue;
+                    }
+                    if (t.Commit() != TransactionStatus.Committed) { _rep.Warnings.Add($"Nested '{n.Id}' was rolled back by Revit."); continue; }
+                    _rep.Passed.Add($"Nested '{n.Id}': {placed} placed" + (linked > 0 ? $", {linked} parameter link(s) to this family." : "."));
+                    _rep.Warnings.AddRange(q.Warnings.Distinct().Select(w => $"Nested '{n.Id}': {w}"));
+                }
+            }
+        }
+
+        /// <summary>
+        /// The plan symbol as a nested 2D family: "as": "detail" makes a detail item drawn with the symbols (real size, at the
+        /// first type's size); "as": "annotation" makes a generic annotation (printed size). Either is loaded and placed on
+        /// the Ref. Level, where Revit shows it in plan views (both are work-plane based inside a model family).
+        /// </summary>
+        private void PlaceSymbolComponent()
+        {
+            if (_spec.Symbols == null || _spec.Symbols.Count == 0) return;
+            bool annotation = PlanSymbols.AsAnnotation(_spec);
+            string what = annotation ? "generic annotation" : "detail item";
+            try
+            {
+                // The symbols may use the host's parameters: the component gets them as plain values for the first type.
+                var sub = new FamilySpec
+                {
+                    Name = $"{(string.IsNullOrWhiteSpace(_spec.Name) ? "Family" : _spec.Name)} - {(annotation ? "Plan Tag" : "Plan Symbol")}",
+                    Category = annotation ? "Generic Annotations" : "Detail Items", FamilyKind = annotation ? TwoD.Annotation : TwoD.Detail, Mode = SpecModes.Complex,
+                    Parameters = _spec.Parameters.Where(p => SpecResolver.IsNumericKind(p.Kind) && _res.Lookup(p.Name) != null)
+                        .Select(p => new ParamSpec { Name = p.Name, Kind = p.Kind, Value = new JValue(_res.Lookup(p.Name).Value) }).ToList(),
+                    Symbols = JArray.FromObject(_spec.Symbols).ToObject<List<SymbolSpec>>(),
+                    Types = new List<TypeSpec> { new TypeSpec { Name = "Plan Symbol", Values = new Dictionary<string, JToken>() } },
+                };
+                foreach (var y in sub.Symbols) y.Visible = null;
+                var rep = new FamilyBuilder(_app, sub, new BuildOptions
+                {
+                    Imperial = _opt.Imperial, ExportImage = false,
+                    SaveFolder = Path.Combine(Path.GetTempPath(), "FamilyForge", "nested", Guid.NewGuid().ToString("N")), FileName = sub.Name,
+                }).Build();
+                foreach (var w in rep.Warnings) _rep.Warnings.Add($"Plan symbol: {w}");
+                if (!rep.Ok || rep.RfaPath == null) throw new InvalidOperationException(string.Join("; ", rep.Errors));
+
+                Family fam = null;
+                Document doc = null;
+                try { doc = _app.OpenDocumentFile(rep.RfaPath); fam = doc.LoadFamily(_doc, new OverwriteLoadOptions()); }
+                finally { try { doc?.Close(false); } catch { } }
+                if (fam == null) throw new InvalidOperationException($"the {what} could not be loaded");
+
+                using (var t = new Transaction(_doc, "Plan symbol"))
+                {
+                    var q = QuietFailures.Attach(t);
+                    t.Start();
+                    var symbol = (FamilySymbol)_doc.GetElement(fam.GetFamilySymbolIds().First());
+                    if (!symbol.IsActive) { symbol.Activate(); _doc.Regenerate(); }
+                    // Inside a model family a detail item or annotation is placed on the Ref. Level; Revit shows it in plan views.
+                    var level = new FilteredElementCollector(_doc).OfClass(typeof(Level)).Cast<Level>().OrderBy(l => Math.Abs(l.Elevation)).FirstOrDefault()
+                        ?? throw new InvalidOperationException("the template has no level to place it on");
+                    _doc.FamilyCreate.NewFamilyInstance(XYZ.Zero, symbol, level, Autodesk.Revit.DB.Structure.StructuralType.NonStructural);
+                    if (t.Commit() != TransactionStatus.Committed) throw new InvalidOperationException(q.Errors.FirstOrDefault() ?? "Revit rolled it back");
+                }
+                _rep.Passed.Add($"Plan symbol: nested {what} '{sub.Name}' with {sub.Symbols.Count} item(s)" +
+                                (PlanSymbols.SymbolOnly(_spec) ? "; the 3D is hidden in plan." : "."));
+                if (!annotation && _spec.Types.Count > 1 && _spec.Mode == SpecModes.Parametric)
+                    _rep.Warnings.Add($"Plan symbol: the detail item keeps the size of type '{_spec.Types[0].Name}'; choose Symbolic lines for a symbol that follows every type.");
+            }
+            catch (Exception e)
+            {
+                if (annotation)
+                {
+                    // Printed-size drawing: as real-size lines it would be a few millimetres across, so nothing is drawn.
+                    _rep.Warnings.Add($"Plan symbol: the {what} was not made ({e.Message.TrimEnd('.')}); choose Symbolic lines or Detail item instead.");
+                    return;
+                }
+                _rep.Warnings.Add($"Plan symbol: the {what} was not made ({e.Message.TrimEnd('.')}), so it is drawn as symbolic lines.");
+                using (var t = new Transaction(_doc, "Plan symbol lines"))
+                {
+                    t.Start();
+                    try { DrawSymbols(); t.Commit(); } catch { t.RollBack(); }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Material values name a host material parameter: always linked, so the host can swap the component's material.
+        /// In Parametric mode, values that use host parameters are linked too (through a host formula parameter when needed),
+        /// so the component follows the host's types. Plain numbers stay as built.
+        /// </summary>
+        private int LinkParameters(NestedSpec n, FamilySpec sub, FamilyInstance inst, Dictionary<string, FamilyParameter> hostParams)
+        {
+            int linked = 0;
+            foreach (var kv in n.Values ?? new Dictionary<string, JToken>())
+            {
+                var sp = sub.Parameters.FirstOrDefault(x => string.Equals(x.Name, kv.Key, StringComparison.OrdinalIgnoreCase));
+                var ip = sp == null ? null : inst.LookupParameter(sp.Name);
+                if (ip == null) continue;
+                string text = kv.Value?.Type == JTokenType.String ? kv.Value.Value<string>().Trim() : null;
+                FamilyParameter host = null;
+                if (sp.Kind == ParamKinds.Material) host = text == null ? null : _fm.get_Parameter(text);
+                else if (_spec.Mode == SpecModes.Parametric && text != null && !double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
+                {
+                    host = _fm.get_Parameter(text);
+                    if (host == null && !hostParams.TryGetValue(kv.Key, out host))
+                    {
+                        // An expression: a host parameter with that formula drives the component.
+                        string name = LineArrays.IsArrayFamily(sub) && _fm.get_Parameter(sp.Name) == null
+                            ? sp.Name : UniqueParamName($"{n.Id} {sp.Name}");
+                        var spec = sp.Kind == ParamKinds.Angle ? SpecTypeId.Angle : sp.Kind == ParamKinds.Number ? SpecTypeId.Number
+                            : sp.Kind == ParamKinds.Integer ? SpecTypeId.Int.Integer : SpecTypeId.Length;
+                        host = _fm.AddParameter(name, GroupTypeId.Geometry, spec, false);
+                        try { _fm.SetFormula(host, text); }
+                        catch (Exception e) { _rep.Warnings.Add($"Nested '{n.Id}': formula '{text}' for {sp.Name} was not accepted: {e.Message}"); }
+                        hostParams[kv.Key] = host;
+                    }
+                }
+                if (host == null) continue;
+                try { _fm.AssociateElementParameterToFamilyParameter(ip, host); linked++; }
+                catch (Exception e) { _rep.Warnings.Add($"Nested '{n.Id}': '{sp.Name}' could not be linked to '{host.Definition.Name}': {e.Message}"); }
+            }
+            return linked;
+        }
+
+        /// <summary>The formula with Revit units on its numbers (count and integer formulas must come out unitless).</summary>
+        private string RevitFormula(ParamSpec p)
+        {
+            if (p.Kind != ParamKinds.Length && p.Kind != ParamKinds.Integer && p.Kind != ParamKinds.Number) return p.Formula;
+            try
+            {
+                return FormulaUnits.ToRevit(p.Formula, n =>
+                    _spec.Parameters.FirstOrDefault(x => string.Equals(x.Name, n, StringComparison.OrdinalIgnoreCase))?.Kind == ParamKinds.Length ? 1 : 0,
+                    p.Kind == ParamKinds.Length ? 1 : 0);
+            }
+            catch { return p.Formula; }
+        }
+
+        private string UniqueParamName(string name)
+        {
+            string n = name; int i = 2;
+            while (_fm.get_Parameter(n) != null) n = $"{name} {i++}";
+            return n;
+        }
+
+        // ------------------------------------------------------------------ setup
+
+        private void ComputeExtents()
+        {
+            var solids = _spec.Solids.Where(s => !s.IsVoid).SelectMany(s => { try { return _res.ResolveAll(s); } catch { return new List<ResolvedSolid>(); } }).ToList();
+            try { solids.AddRange(Nested.ResolveAll(_spec, _res).Where(r => !r.IsVoid)); } catch { }
+            if (solids.Count == 0) return;
+            for (int i = 0; i < 3; i++) { _extMin[i] = solids.Min(s => s.Min[i]); _extMax[i] = solids.Max(s => s.Max[i]); }
+        }
+
+        private void FindViews()
+        {
+            var views = new FilteredElementCollector(_doc).OfClass(typeof(View)).Cast<View>().Where(x => !x.IsTemplate).ToList();
+            _plan = views.OfType<ViewPlan>().FirstOrDefault(x => x.ViewType == ViewType.FloorPlan) ?? views.OfType<ViewPlan>().FirstOrDefault();
+            var elevations = views.Where(x => x.ViewType == ViewType.Elevation).ToList();
+            // Front elevation looks toward +Y, so its view direction (toward the viewer) is -Y.
+            _front = elevations.FirstOrDefault(x => x.ViewDirection.IsAlmostEqualTo(-XYZ.BasisY))
+                     ?? elevations.FirstOrDefault(x => x.Name.IndexOf("Front", StringComparison.OrdinalIgnoreCase) >= 0)
+                     ?? elevations.FirstOrDefault();
+            if (TwoD.Is2D(_spec))
+            {
+                // 2D templates have a single drawing view.
+                _plan = _plan ?? views.FirstOrDefault(x => x.ViewType == ViewType.DraftingView || x.ViewType == ViewType.Legend || x.ViewType == ViewType.Detail || x.CanBePrinted);
+                _front = _front ?? _plan;
+                if (_plan == null) throw new InvalidOperationException("The 2D template has no drawing view.");
+            }
+            else if (_plan == null || _front == null) throw new InvalidOperationException("The template has no floor plan or front elevation view.");
+
+            foreach (var rp in new FilteredElementCollector(_doc).OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>())
+                if (!string.IsNullOrEmpty(rp.Name) && !_planeRefs.ContainsKey(rp.Name))
+                {
+                    _planeRefs[rp.Name] = rp.GetReference();
+                    _templatePlanes[rp.Name] = rp;
+                    _planeElems[rp.Name] = rp;
+                }
+            // Parameters the template already drives with a labelled dimension: never dimension them twice.
+            foreach (var d in new FilteredElementCollector(_doc).OfClass(typeof(Dimension)).Cast<Dimension>())
+            {
+                try { if (d.FamilyLabel != null) _labelledParams.Add(d.FamilyLabel.Definition.Name); } catch { }
+            }
+            var level = new FilteredElementCollector(_doc).OfClass(typeof(Level)).Cast<Level>().OrderBy(l => Math.Abs(l.Elevation)).FirstOrDefault();
+            if (level != null) _planeRefs[BuiltInPlanes.RefLevel] = level.GetPlaneReference();
+        }
+
+        private void SetCategory()
+        {
+            var bic = Categories.Get(_spec.Category);
+            var cat = Category.GetCategory(_doc, bic);
+            if (cat == null) { _rep.Warnings.Add($"Category '{_spec.Category}' is not available; kept the template category."); return; }
+            if (_doc.OwnerFamily.FamilyCategory?.Id != cat.Id)
+            {
+                try { _doc.OwnerFamily.FamilyCategory = cat; }
+                catch (Exception e) { _rep.Warnings.Add($"Could not set category '{_spec.Category}': {e.Message}"); }
+            }
+        }
+
+        /// <summary>Part Type for fittings and accessories (Elbow, Tee, ValveNormal…), so Revit treats the family as one.</summary>
+        private void SetPartType()
+        {
+            if (string.IsNullOrWhiteSpace(_spec.PartType)) return;
+            try
+            {
+                if (!Enum.TryParse(_spec.PartType, true, out PartType pt)) { _rep.Warnings.Add($"Part Type '{_spec.PartType}' is not known to Revit."); return; }
+                var p = _doc.OwnerFamily.get_Parameter(BuiltInParameter.FAMILY_CONTENT_PART_TYPE);
+                if (p == null || p.IsReadOnly) { _rep.Warnings.Add($"Part Type can't be set for the {_spec.Category} category."); return; }
+                p.Set((int)pt);
+                _rep.Passed.Add($"Part Type: {pt}.");
+            }
+            catch (Exception e) { _rep.Warnings.Add($"Part Type '{_spec.PartType}' was not set: {e.Message}"); }
+        }
+
+        private void CreateMaterials()
+        {
+            var existing = new FilteredElementCollector(_doc).OfClass(typeof(Material)).Cast<Material>().ToDictionary(m => m.Name, m => m, StringComparer.OrdinalIgnoreCase);
+            foreach (var ms in _spec.Materials)
+            {
+                if (!existing.TryGetValue(ms.Name, out var mat))
+                {
+                    mat = _doc.GetElement(Material.Create(_doc, ms.Name)) as Material;
+                    existing[ms.Name] = mat;
+                }
+                mat.Color = U.ParseColor(ms.Color);
+                mat.Transparency = Math.Max(0, Math.Min(100, ms.Transparency));
+                _materials[ms.Name] = mat.Id;
+            }
+        }
+
+        private void CreateParameters()
+        {
+            foreach (var p in _spec.Parameters)
+            {
+                var fp = _fm.get_Parameter(p.Name);
+                if (fp == null)
+                {
+                    ForgeTypeId spec, group;
+                    switch (p.Kind)
+                    {
+                        case ParamKinds.Angle: spec = SpecTypeId.Angle; group = GroupTypeId.Geometry; break;
+                        case ParamKinds.Number: spec = SpecTypeId.Number; group = GroupTypeId.Data; break;
+                        case ParamKinds.Integer: spec = SpecTypeId.Int.Integer; group = GroupTypeId.Data; break;
+                        case ParamKinds.YesNo: spec = SpecTypeId.Boolean.YesNo; group = GroupTypeId.Visibility; break;
+                        case ParamKinds.Text: spec = SpecTypeId.String.Text; group = GroupTypeId.Text; break;
+                        case ParamKinds.Material: spec = SpecTypeId.Reference.Material; group = GroupTypeId.Materials; break;
+                        default: spec = SpecTypeId.Length; group = GroupTypeId.Geometry; break;
+                    }
+                    fp = _fm.AddParameter(p.Name, group, spec, p.Instance);
+                }
+                _params[p.Name] = fp;
+            }
+            // Revit sets formulas on the current type, so the family needs one first.
+            if (_fm.CurrentType == null && _spec.Types.Count > 0)
+            {
+                var same = _fm.Types.Cast<FamilyType>().FirstOrDefault(x => x.Name == _spec.Types[0].Name);
+                if (same != null) _fm.CurrentType = same; else _fm.NewType(_spec.Types[0].Name);
+            }
+            foreach (var p in _spec.Parameters.Where(x => !string.IsNullOrWhiteSpace(x.Formula)))
+            {
+                try { _fm.SetFormula(_params[p.Name], RevitFormula(p)); }
+                catch (Exception e) { _rep.Warnings.Add($"Formula for '{p.Name}' was not accepted by Revit: {e.Message}"); }
+            }
+        }
+
+        private void SetTypeValues(TypeSpec type, bool first)
+        {
+            if (first)
+            {
+                // A template (or the user's open family) may already contain types; reuse one with the same name.
+                var same = _fm.Types.Cast<FamilyType>().FirstOrDefault(x => x.Name == type.Name);
+                if (same != null) _fm.CurrentType = same;
+                else if (_fm.CurrentType == null) _fm.NewType(type.Name);
+                else _fm.RenameCurrentType(type.Name);
+            }
+            foreach (var p in _spec.Parameters.Where(x => string.IsNullOrWhiteSpace(x.Formula)))
+            {
+                JToken val = type.Values != null && type.Values.TryGetValue(p.Name, out var tv) ? tv : p.Value;
+                if (val == null || val.Type == JTokenType.Null) continue;
+                var fp = _params[p.Name];
+                if (!string.IsNullOrWhiteSpace(fp.Formula)) continue;   // the family already drives it with its own formula (Edit existing)
+                try
+                {
+                    switch (p.Kind)
+                    {
+                        case ParamKinds.Length: _fm.Set(fp, U.Mm(val.Value<double>())); break;
+                        case ParamKinds.Angle: _fm.Set(fp, U.Deg(val.Value<double>())); break;
+                        case ParamKinds.Number: _fm.Set(fp, val.Value<double>()); break;
+                        case ParamKinds.Integer: _fm.Set(fp, (int)Math.Round(val.Value<double>())); break;
+                        case ParamKinds.YesNo: _fm.Set(fp, SpecResolver.TryNumber(val, out double b) && b != 0 ? 1 : 0); break;
+                        case ParamKinds.Text: _fm.Set(fp, val.ToString()); break;
+                        case ParamKinds.Material:
+                            if (_materials.TryGetValue(val.ToString(), out var mid)) _fm.Set(fp, mid);
+                            break;
+                    }
+                }
+                catch (Exception e)
+                {
+                    // A line based family's Length follows its line; nothing to report.
+                    if (!(_spec.Category == LineArrays.Category && p.Name == LineArrays.Length))
+                        _rep.Warnings.Add($"Type '{type.Name}': could not set '{p.Name}': {e.Message}");
+                }
+            }
+        }
+
+        // ------------------------------------------------------------------ planes and dimensions
+
+        private void CreatePlanes()
+        {
+            double len = Math.Max(_extMax[0] - _extMin[0], Math.Max(_extMax[1] - _extMin[1], _extMax[2] - _extMin[2])) / 2 + 600;
+            EnsureCenterPlane(BuiltInPlanes.CenterLR, 0, len);
+            EnsureCenterPlane(BuiltInPlanes.CenterFB, 1, len);
+            foreach (var p in _spec.Planes)
+            {
+                double o = _res.PlaneOffset(p.Name);
+                int axis = SpecResolver.AxisIndex(p.Axis);
+                // The template already has a plane with this name: reuse it when it matches, otherwise make our own beside it.
+                string revitName = p.Name;
+                if (_templatePlanes.TryGetValue(p.Name, out var existing))
+                {
+                    bool sameAxis = Math.Abs(Math.Abs(existing.Normal[axis]) - 1) < 1e-6;
+                    if (sameAxis && Math.Abs(U.ToMm(existing.BubbleEnd[axis]) - o) < 0.5)
+                    {
+                        _planeElems[p.Name] = existing;
+                        _rep.Passed.Add($"Reused the template's reference plane '{p.Name}'.");
+                        continue; // _planeRefs already points at it
+                    }
+                    revitName = UniquePlaneName(p.Name + " FF");
+                    _rep.Warnings.Add($"The template's plane '{p.Name}' is elsewhere; created '{revitName}' for FamilyForge.");
+                }
+                ReferencePlane rp;
+                switch (p.Axis)
+                {
+                    case "x": rp = _doc.FamilyCreate.NewReferencePlane(U.P(o, len, 0), U.P(o, -len, 0), XYZ.BasisZ, _plan); break;
+                    case "y": rp = _doc.FamilyCreate.NewReferencePlane(U.P(-len, o, 0), U.P(len, o, 0), XYZ.BasisZ, _plan); break;
+                    default: rp = _doc.FamilyCreate.NewReferencePlane(U.P(-len, 0, o), U.P(len, 0, o), XYZ.BasisY, _front); break;
+                }
+                rp.Name = revitName;
+                _planeRefs[p.Name] = rp.GetReference();
+                _templatePlanes[revitName] = rp;
+                _planeElems[p.Name] = rp;
+                SetIsReference(rp, p.Name);
+            }
+        }
+
+        /// <summary>
+        /// Some templates (Casework, Door, Window…) have no "Center (Left/Right)" or "Center (Front/Back)" plane.
+        /// Use the template's plane that lies there under another name (e.g. "Back" at y = 0), otherwise create the centre plane.
+        /// </summary>
+        private void EnsureCenterPlane(string name, int axis, double len)
+        {
+            if (_planeRefs.ContainsKey(name)) return;
+            var match = _templatePlanes.Values.FirstOrDefault(rp =>
+                Math.Abs(Math.Abs(rp.Normal[axis]) - 1) < 1e-6 && Math.Abs(U.ToMm(rp.BubbleEnd[axis])) < 0.5);
+            if (match != null)
+            {
+                _planeRefs[name] = match.GetReference();
+                _planeElems[name] = match;
+                _rep.Passed.Add($"Used the template's plane '{match.Name}' as '{name}'.");
+                return;
+            }
+            var created = axis == 0
+                ? _doc.FamilyCreate.NewReferencePlane(U.P(0, len, 0), U.P(0, -len, 0), XYZ.BasisZ, _plan)
+                : _doc.FamilyCreate.NewReferencePlane(U.P(-len, 0, 0), U.P(len, 0, 0), XYZ.BasisZ, _plan);
+            created.Name = name;
+            _planeRefs[name] = created.GetReference();
+            _templatePlanes[name] = created;
+            _planeElems[name] = created;
+            SetIsReference(created, name);
+            _rep.Passed.Add($"The template has no '{name}' plane, so one was added.");
+        }
+
+        private string UniquePlaneName(string baseName)
+        {
+            string name = baseName;
+            for (int i = 2; _templatePlanes.ContainsKey(name); i++) name = $"{baseName} {i}";
+            return name;
+        }
+
+        private void CreateDimensions()
+        {
+            int k = 0;
+            foreach (var d in _spec.Dimensions)
+            {
+                if (_labelledParams.Contains(d.Param))
+                {
+                    _rep.Passed.Add($"'{d.Param}' is already dimensioned in the template; kept the template's dimension.");
+                    continue;
+                }
+                string axis = SpecValidator.PlaneAxisOf(_spec, d.From);
+                var line = DimLine(axis, _res.PlaneOffset(d.From), _res.PlaneOffset(d.To), 350 + 250 * (k++ % 4));
+                try
+                {
+                    var dim = NewPlaneDimension(axis, line, new[] { d.From, d.To });
+                    dim.FamilyLabel = _params[d.Param];
+                }
+                catch (Exception e) { _rep.Warnings.Add($"Dimension '{d.Param}' ({d.From} → {d.To}) failed: {e.Message}"); }
+            }
+            foreach (var eq in _spec.Equalities)
+            {
+                string axis = SpecValidator.PlaneAxisOf(_spec, eq[0]);
+                double a = _res.PlaneOffset(eq[0]), b = _res.PlaneOffset(eq[2]);
+                try
+                {
+                    var dim = NewPlaneDimension(axis, DimLine(axis, a, b, 150), eq.ToArray());
+                    dim.AreSegmentsEqual = true;
+                }
+                catch (Exception e) { _rep.Warnings.Add($"Equality [{string.Join(", ", eq)}] failed: {e.Message}"); }
+            }
+        }
+
+        /// <summary>
+        /// A dimension between named planes. Tries the plane references as stored, then fresh element references
+        /// (new Reference(plane)); if Revit still refuses, the error says which plane and how it is set up.
+        /// </summary>
+        private Dimension NewPlaneDimension(string axis, Line line, IList<string> names)
+        {
+            var view = ViewFor(axis);
+            Exception first = null;
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                var refs = new ReferenceArray();
+                foreach (var n in names)
+                {
+                    if (attempt == 1 && _planeElems.TryGetValue(n, out var rpe)) refs.Append(new Reference(rpe));
+                    else refs.Append(PlaneRef(n));
+                }
+                try { return _doc.FamilyCreate.NewDimension(view, line, refs); }
+                catch (Exception e) { first = first ?? e; }
+            }
+            var info = names.Select(n =>
+            {
+                if (!_planeElems.TryGetValue(n, out var rp)) return $"{n}: {( _planeRefs.ContainsKey(n) ? "level/template reference" : "missing")}";
+                string isRef = rp.get_Parameter(BuiltInParameter.ELEM_REFERENCE_NAME)?.AsValueString() ?? "?";
+                return $"{n}: normal {rp.Normal.X:0.##},{rp.Normal.Y:0.##},{rp.Normal.Z:0.##}, Is Reference = {isRef}";
+            });
+            throw new InvalidOperationException($"{first?.Message} [view '{view?.Name}' ({view?.ViewType}); {string.Join("; ", info)}]");
+        }
+
+        /// <summary>Planes named like the standard ones become those references (Left, Right, Front…), so users can dimension and snap to them in projects.</summary>
+        private void SetIsReference(ReferencePlane rp, string name)
+        {
+            try
+            {
+                var p = rp.get_Parameter(BuiltInParameter.ELEM_REFERENCE_NAME);
+                if (p == null || p.IsReadOnly) return;
+                int v;
+                switch (name)
+                {
+                    case "Left": v = (int)FamilyInstanceReferenceType.Left; break;
+                    case "Right": v = (int)FamilyInstanceReferenceType.Right; break;
+                    case "Front": v = (int)FamilyInstanceReferenceType.Front; break;
+                    case "Back": v = (int)FamilyInstanceReferenceType.Back; break;
+                    case "Top": v = (int)FamilyInstanceReferenceType.Top; break;
+                    case "Bottom": v = (int)FamilyInstanceReferenceType.Bottom; break;
+                    case BuiltInPlanes.CenterLR: v = (int)FamilyInstanceReferenceType.CenterLeftRight; break;
+                    case BuiltInPlanes.CenterFB: v = (int)FamilyInstanceReferenceType.CenterFrontBack; break;
+                    // Strong/Weak/Not a Reference don't map 1:1 to this enum, so other planes keep Revit's default.
+                    default: return;
+                }
+                p.Set(v);
+            }
+            catch { /* the template decides */ }
+        }
+
+        private Reference PlaneRef(string name)
+        {
+            if (_planeRefs.TryGetValue(name, out var r)) return r;
+            throw new InvalidOperationException($"Reference plane '{name}' was not found in the family.");
+        }
+
+        private View ViewFor(string axis) => axis == "z" ? _front : _plan;
+
+        /// <summary>A dimension line outside the object so dimensions stay readable.</summary>
+        private Line DimLine(string axis, double a, double b, double gap)
+        {
+            if (Math.Abs(a - b) < 0.01) b = a + 1;
+            switch (axis)
+            {
+                case "x": { double y = _extMin[1] - gap; return Line.CreateBound(U.P(a, y, 0), U.P(b, y, 0)); }
+                case "y": { double x = _extMin[0] - gap; return Line.CreateBound(U.P(x, a, 0), U.P(x, b, 0)); }
+                default: { double x = _extMin[0] - gap; return Line.CreateBound(U.P(x, 0, a), U.P(x, 0, b)); }
+            }
+        }
+
+        // ------------------------------------------------------------------ solids
+
+        /// <summary>
+        /// Every part is built with Revit's own form for its shape (Extrusion, Revolve, Blend, Sweep, Swept Blend), so it can be
+        /// edited in the Family Editor. Only when Revit refuses the native form is the part built as free form, with a note saying why.
+        /// </summary>
+        private void CreateSolids()
+        {
+            var voids = new List<(string id, Solid solid)>();
+            var freeSolids = new List<(SolidSpec spec, string id, Solid solid)>();
+            int native = 0;
+            foreach (var s in _spec.Solids)
+            {
+                List<ResolvedSolid> copies;
+                try { copies = _res.ResolveAll(s); }
+                catch (Exception e) { _rep.Warnings.Add($"Solid '{s.Id}' was skipped: {e.Message}"); continue; }
+                foreach (var r in copies)
+                {
+                    string why;
+                    bool turned = r.RotAxis >= 0 && Math.Abs(r.RotDeg) > 1e-9;
+                    bool angleFlexes = s.Rotate != null && _spec.Mode == SpecModes.Parametric && !IsPlainNumber(s.Rotate.Angle);
+                    if (angleFlexes && s.Kind == SolidKinds.Box && s.Repeat == null)
+                    {
+                        try
+                        {
+                            var f = TurnedBox(s, r);
+                            Register(s, f);
+                            _copyForms[r.Id] = new List<GenericForm> { f };
+                            native++;
+                            continue;
+                        }
+                        catch (Exception e) { _rep.Warnings.Add($"Solid '{r.Id}': the angle could not be made parametric, so it is fixed at {r.RotDeg:0.#}° ({e.Message.TrimEnd('.')})."); }
+                    }
+                    else if (angleFlexes)
+                        _rep.Warnings.Add($"Solid '{r.Id}': the angle is fixed at {r.RotDeg:0.#}° (only a single box flexes its angle; for repeated blades use a nested blade family with its own angle).");
+                    try
+                    {
+                        var forms = TryNative(r, !s.IsVoid);
+                        if (s.Kind == SolidKinds.Revolve && s.Repeat == null) { LinkRevolveAngles(s, forms); FlexTube(s, r, forms); }
+                        if (s.Kind == SolidKinds.Cylinder && s.Repeat == null && !turned) FlexCylinder(s, r, forms);
+                        if (turned)
+                            ElementTransformUtils.RotateElements(_doc, forms.Select(f => f.Id).ToList(), TurnAxis(r), r.RotDeg * Math.PI / 180);
+                        foreach (var f in forms) Register(s, f);
+                        _copyForms[r.Id] = forms.ToList();
+                        native++;
+                        continue;
+                    }
+                    catch (Exception e) { why = e.Message.TrimEnd('.'); }
+                    try
+                    {
+                        var solid = GeometrySolid(r);
+                        if (turned)
+                        {
+                            var ax = TurnAxis(r);
+                            solid = SolidUtils.CreateTransformed(solid, Transform.CreateRotationAtPoint(ax.Direction, r.RotDeg * Math.PI / 180, ax.GetEndPoint(0)));
+                        }
+                        if (s.IsVoid) voids.Add((r.Id, solid)); else freeSolids.Add((s, r.Id, solid));
+                        _rep.Warnings.Add($"{Cap(KindLabel(r.Kind))} '{r.Id}' was built as free form (not editable in the Family Editor): {why}");
+                    }
+                    catch (Exception e) { _rep.Warnings.Add($"Solid '{r.Id}' was skipped: {why}; free form also failed: {e.Message}"); }
+                }
+            }
+            foreach (var (s, id, solid0) in freeSolids)
+            {
+                Solid solid = solid0;
+                foreach (var (_, v) in voids)
+                {
+                    try
+                    {
+                        var cut = BooleanOperationsUtils.ExecuteBooleanOperation(solid, v, BooleanOperationsType.Difference);
+                        if (cut != null && cut.Volume > 1e-9) solid = cut;
+                    }
+                    catch { /* non-overlapping or degenerate: keep the solid */ }
+                }
+                try { Register(s, FreeFormElement.Create(_doc, solid)); }
+                catch (Exception e) { _rep.Warnings.Add($"Solid '{id}' could not be created: {e.Message}"); }
+            }
+            foreach (var (id, _) in voids)
+                _rep.Warnings.Add($"Void '{id}' is free form, so it only cuts other free-form parts.");
+            if (native > 0) _rep.Passed.Add($"{native} part(s) built as native Revit forms.");
+        }
+
+        /// <summary>
+        /// Native forms in their own sub-transaction: Revit can accept a form and still fail to make its shape, so each solid
+        /// is regenerated and checked for volume; anything empty is rolled back and the part falls back to free form.
+        /// </summary>
+        private List<GenericForm> TryNative(ResolvedSolid r, bool solid)
+        {
+            using (var st = new SubTransaction(_doc))
+            {
+                st.Start();
+                try
+                {
+                    var forms = NativeForms(r, solid);
+                    _doc.Regenerate();
+                    if (solid && forms.Any(f => !f.IsValidObject || Volume(f) <= 1e-9))
+                        throw new InvalidOperationException("Revit could not make the shape from this profile");
+                    st.Commit();
+                    return forms;
+                }
+                catch
+                {
+                    if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                    throw;
+                }
+            }
+        }
+
+        private static string KindLabel(string kind)
+        {
+            switch (kind)
+            {
+                case SolidKinds.Revolve: return "revolve";
+                case SolidKinds.Loft: return "blend";
+                case SolidKinds.Sweep: return "sweep";
+                case SolidKinds.SweptBlend: return "swept blend";
+                default: return "extrusion";
+            }
+        }
+
+        private static string Cap(string t) => string.IsNullOrEmpty(t) ? t : char.ToUpperInvariant(t[0]) + t.Substring(1);
+
+        private void Register(SolidSpec s, GenericForm form)
+        {
+            _forms.Add((s, form));
+            if (s.IsVoid || string.IsNullOrWhiteSpace(s.Material)) return;
+            var ms = _spec.Materials.First(m => string.Equals(m.Name, s.Material, StringComparison.OrdinalIgnoreCase));
+            var elemParam = form.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM);
+            if (elemParam == null) return;
+            if (!string.IsNullOrWhiteSpace(ms.Param) && _params.TryGetValue(ms.Param, out var fp))
+            {
+                try { _fm.AssociateElementParameterToFamilyParameter(elemParam, fp); return; }
+                catch (Exception e) { _rep.Warnings.Add($"Could not link '{s.Id}' to '{ms.Param}': {e.Message}"); }
+            }
+            if (_materials.TryGetValue(ms.Name, out var id) && !elemParam.IsReadOnly) elemParam.Set(id);
+        }
+
+        // ---------------------------------------------------------------- native forms
+
+        /// <summary>The native Revit form(s) for a part. Throws with a plain reason when Revit can't make it natively.</summary>
+        private List<GenericForm> NativeForms(ResolvedSolid r, bool solid)
+        {
+            switch (r.Kind)
+            {
+                case SolidKinds.Box:
+                case SolidKinds.Cylinder:
+                case SolidKinds.Polygon:
+                case SolidKinds.Extrude:
+                    return One(NativeExtrusion(r, solid) ?? throw new InvalidOperationException("the profile could not be drawn"));
+                case SolidKinds.Revolve: return One(NativeRevolve(r, solid));
+                case SolidKinds.Loft: return NativeBlends(r, solid);
+                case SolidKinds.Sweep: return NativeSweeps(r, solid);
+                case SolidKinds.SweptBlend: return One(NativeSweptBlend(r, solid));
+                default: throw new InvalidOperationException($"unknown kind '{r.Kind}'");
+            }
+        }
+
+        private static List<GenericForm> One(GenericForm f) => new List<GenericForm> { f };
+
+        private static CurveArray Arr(IEnumerable<Curve> curves)
+        {
+            var a = new CurveArray();
+            foreach (var c in curves) a.Append(c);
+            return a;
+        }
+
+        private static CurveArrArray ArrArr(IEnumerable<IEnumerable<Curve>> loops)
+        {
+            var aa = new CurveArrArray();
+            foreach (var l in loops) aa.Append(Arr(l));
+            return aa;
+        }
+
+        /// <summary>Revolve: the [r, h] profile in the plane through the axis, turned from AngleStart to AngleEnd.</summary>
+        private GenericForm NativeRevolve(ResolvedSolid r, bool solid)
+        {
+            int ax = SpecResolver.AxisIndex(r.Axis ?? "z");
+            int[] o = SpecResolver.OtherAxes(ax);
+            var c = new double[3]; c[o[0]] = r.Center[0]; c[o[1]] = r.Center[1];
+            XYZ origin = U.P(c[0], c[1], c[2]), a = U.Axis(ax), e = U.Axis(o[0]);
+            var plane = Plane.CreateByOriginAndBasis(origin, e, a);
+            var sp = SketchPlane.Create(_doc, plane);
+            var axis = Line.CreateBound(origin, origin + a);
+            double a0 = r.AngleStart * Math.PI / 180, a1 = r.AngleEnd * Math.PI / 180;
+            if (r.TubeRadius > 0)
+            {
+                // Round section: true circles (outer, and inner for a pipe) so the bend is smooth and the angle can flex.
+                XYZ centre = origin + e.Multiply(U.Mm(r.TubeBend)) + a.Multiply(U.Mm(r.TubeH));
+                List<Curve> Circle(double rad)
+                {
+                    double d = U.Mm(rad);
+                    return new List<Curve>
+                    {
+                        Arc.Create(centre + e.Multiply(d), centre - e.Multiply(d), centre + a.Multiply(d)),
+                        Arc.Create(centre - e.Multiply(d), centre + e.Multiply(d), centre - a.Multiply(d)),
+                    };
+                }
+                var loops = new List<List<Curve>> { Circle(r.TubeRadius) };
+                if (r.TubeInner > 0) loops.Add(Circle(r.TubeInner));
+                return _doc.FamilyCreate.NewRevolution(solid, ArrArr(loops), sp, axis, a0, a1);
+            }
+            var pts = r.Points.Select(p => origin + a.Multiply(U.Mm(p[1])) + e.Multiply(U.Mm(p[0]))).ToList();
+            var curves = new List<Curve>();
+            for (int i = 0; i < pts.Count; i++)
+            {
+                XYZ p0 = pts[i], p1 = pts[(i + 1) % pts.Count];
+                if (p0.DistanceTo(p1) > 1e-6) curves.Add(Line.CreateBound(p0, p1));
+            }
+            return _doc.FamilyCreate.NewRevolution(solid, ArrArr(new[] { curves }), sp, axis, a0, a1);
+        }
+
+        /// <summary>
+        /// A revolve whose start or end angle is an angle parameter follows it: Revit's Start/End Angle properties are
+        /// associated with the family parameter (elbows that bend with Angle).
+        /// </summary>
+        private void LinkRevolveAngles(SolidSpec s, IEnumerable<GenericForm> forms)
+        {
+            if (_spec.Mode != SpecModes.Parametric || s.Angle == null) return;
+            var rev = forms.OfType<Revolution>().FirstOrDefault();
+            if (rev == null) return;
+            for (int i = 0; i < Math.Min(2, s.Angle.Count); i++)
+            {
+                var t = s.Angle[i];
+                if (t == null || t.Type != JTokenType.String || IsPlainNumber(t)) continue;
+                string name = ((string)t).Trim();
+                var ps = _spec.Parameters.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase) && x.Kind == ParamKinds.Angle);
+                if (ps == null || !_params.TryGetValue(ps.Name, out var fp))
+                {
+                    _rep.Warnings.Add($"Solid '{s.Id}': the revolve angle '{name}' is not an angle parameter, so it is fixed as built.");
+                    continue;
+                }
+                try
+                {
+                    var ep = rev.get_Parameter(i == 0 ? BuiltInParameter.REVOLUTION_START_ANGLE : BuiltInParameter.REVOLUTION_END_ANGLE);
+                    _fm.AssociateElementParameterToFamilyParameter(ep, fp);
+                    _rep.Passed.Add($"Solid '{s.Id}': the {(i == 0 ? "start" : "end")} angle follows '{ps.Name}'.");
+                }
+                catch (Exception e) { _rep.Warnings.Add($"Solid '{s.Id}': the revolve angle could not follow '{ps.Name}' ({e.Message.TrimEnd('.')})."); }
+            }
+        }
+
+        /// <summary>
+        /// A tube revolve (an elbow body) whose radius or bend is a parameter expression flexes in Revit: its profile circle
+        /// gets a labelled diameter dimension and a labelled dimension from the revolve axis to the circle (the axis to the
+        /// far side of the circle = bend + radius), so pipe size and bend radius from a lookup table reshape it.
+        /// </summary>
+        private void FlexTube(SolidSpec s, ResolvedSolid r, IEnumerable<GenericForm> forms)
+        {
+            if (_spec.Mode != SpecModes.Parametric || r.TubeRadius <= 0) return;
+            bool fixedSize = IsPlainNumber(s.Radius) && IsPlainNumber(s.Bend) && (s.InnerRadius == null || IsPlainNumber(s.InnerRadius));
+            if (fixedSize) return;
+            var rev = forms.OfType<Revolution>().FirstOrDefault();
+            if (rev == null) return;
+            try
+            {
+                int ax = SpecResolver.AxisIndex(r.Axis ?? "z");
+                int[] o = SpecResolver.OtherAxes(ax);
+                var view = ViewAlong(3 - ax - o[0]);
+                var axisRef = rev.Axis?.GeometryCurve?.Reference ?? throw new InvalidOperationException("the revolve axis has no reference");
+                var arcs = rev.Sketch.Profile.Cast<CurveArray>().SelectMany(ca => ca.Cast<Curve>()).OfType<Arc>().ToList();
+                XYZ e = U.Axis(o[0]), a = U.Axis(ax);
+                string bend = s.Bend.ToString().Trim();
+                int made = 0;
+                foreach (var (rad, expr, tag) in new[] { (r.TubeRadius, s.Radius, "Outer"), (r.TubeInner, s.InnerRadius, "Inner") })
+                {
+                    if (rad <= 0 || expr == null) continue;
+                    var arc = arcs.FirstOrDefault(x => Math.Abs(x.Radius - U.Mm(rad)) < 1e-6);
+                    if (arc == null) continue;
+                    string radius = expr.ToString().Trim();
+                    var dd = _doc.FamilyCreate.NewDiameterDimension(view, arc.Reference, arc.Center + (e + a).Normalize() * U.Mm(rad * 1.6));
+                    dd.FamilyLabel = LengthHelper($"FF {s.Id} {tag} Diameter", $"2 * ({radius})");
+                    // From the axis to the circle: Revit measures to the far side of the circle.
+                    var refs = new ReferenceArray(); refs.Append(axisRef); refs.Append(arc.Reference);
+                    var axisPt = arc.Center - e * arc.Center.Subtract(rev.Axis.GeometryCurve.GetEndPoint(0)).DotProduct(e) + a * U.Mm(rad * 1.4 + 10);
+                    var ld = _doc.FamilyCreate.NewDimension(view, Line.CreateBound(axisPt, axisPt + e * U.Mm(r.TubeBend + rad)), refs);
+                    double got = ld.Value ?? 0, far = U.Mm(r.TubeBend + rad), mid = U.Mm(r.TubeBend), near = U.Mm(r.TubeBend - rad);
+                    string reach = Math.Abs(got - far) < 1e-6 ? $"({bend}) + ({radius})" : Math.Abs(got - mid) < 1e-6 ? bend
+                        : Math.Abs(got - near) < 1e-6 ? $"({bend}) - ({radius})" : null;
+                    if (reach == null) { _doc.Delete(ld.Id); throw new InvalidOperationException($"the axis dimension measured {got * 304.8:0.#} mm"); }
+                    ld.FamilyLabel = LengthHelper($"FF {s.Id} {tag} Reach", reach);
+                    made++;
+                }
+                if (made > 0) _rep.Passed.Add($"Solid '{s.Id}': the bend's diameter and radius follow the parameters.");
+            }
+            catch (Exception ex) { _rep.Warnings.Add($"Solid '{s.Id}': the bend keeps its built size ({ex.Message.TrimEnd('.')})."); }
+        }
+
+        /// <summary>
+        /// A cylinder, ring or pipe whose radius is a parameter expression (a clamp sized from the pipe, a rod from a table)
+        /// flexes in Revit: each circle of its sketch gets a labelled diameter dimension. Its ends follow planes through
+        /// LockFaces. A centre given as an expression stays where it was built, which is reported.
+        /// </summary>
+        private void FlexCylinder(SolidSpec s, ResolvedSolid r, IEnumerable<GenericForm> forms)
+        {
+            if (_spec.Mode != SpecModes.Parametric) return;
+            bool radiusFlexes = !IsPlainNumber(s.Radius) || (s.InnerRadius != null && !IsPlainNumber(s.InnerRadius));
+            bool centreFlexes = s.Center != null && s.Center.Any(c => c != null && !IsPlainNumber(c));
+            if (!radiusFlexes && !centreFlexes) return;
+            var ext = forms.OfType<Extrusion>().FirstOrDefault();
+            if (ext == null) return;
+            try
+            {
+                int ax = SpecResolver.AxisIndex(string.IsNullOrEmpty(s.Axis) ? "z" : s.Axis);
+                var view = ViewAlong(ax);
+                var arcs = ext.Sketch.Profile.Cast<CurveArray>().SelectMany(ca => ca.Cast<Curve>()).OfType<Arc>().ToList();
+                int[] o = SpecResolver.OtherAxes(ax);
+                XYZ e = U.Axis(o[0]), f = U.Axis(o[1]);
+                int made = 0;
+                foreach (var (rad, expr, tag) in new[] { (Eval(s.Radius), s.Radius, "Outer"), (s.InnerRadius == null ? 0 : Eval(s.InnerRadius), s.InnerRadius, "Inner") })
+                {
+                    if (rad <= 0 || expr == null || IsPlainNumber(expr)) continue;
+                    var arc = arcs.FirstOrDefault(x => Math.Abs(x.Radius - U.Mm(rad)) < 1e-6);
+                    if (arc == null) continue;
+                    var dd = _doc.FamilyCreate.NewDiameterDimension(view, arc.Reference, arc.Center + (e + f).Normalize() * U.Mm(rad * 1.6));
+                    dd.FamilyLabel = LengthHelper($"FF {s.Id} {tag} Diameter", $"2 * ({expr.ToString().Trim()})");
+                    made++;
+                }
+                if (made > 0) _rep.Passed.Add($"Solid '{s.Id}': its diameter follows the parameters.");
+
+                // A centre given as a plane name or an expression: a labelled dimension from the built-in centre plane
+                // (or the level) to the outer circle keeps the circle there. Revit measures a circle to its near or far side.
+                var outer = arcs.OrderByDescending(x => x.Radius).FirstOrDefault();
+                double R = outer == null ? 0 : outer.Radius * 304.8;
+                for (int k = 0; k < 2 && outer != null && s.Center != null && k < s.Center.Count; k++)
+                {
+                    var tok = s.Center[k];
+                    if (tok == null || IsPlainNumber(tok)) continue;
+                    string text = ((string)tok).Trim();
+                    if (_res.IsPlane(text)) { var pl = _spec.Planes.FirstOrDefault(x => string.Equals(x.Name, text, StringComparison.OrdinalIgnoreCase)); text = pl?.Offset?.ToString().Trim(); }
+                    if (string.IsNullOrEmpty(text) || IsPlainNumber(text)) continue;
+                    int along = o[k];
+                    double c = Eval(s.Center[k]);
+                    string basePlane = along == 0 ? BuiltInPlanes.CenterLR : along == 1 ? BuiltInPlanes.CenterFB : BuiltInPlanes.RefLevel;
+                    string signed = c >= 0 ? $"({text})" : $"-({text})";
+                    string radius = IsPlainNumber(s.Radius) ? Eval(s.Radius).ToString(System.Globalization.CultureInfo.InvariantCulture) : $"({s.Radius.ToString().Trim()})";
+                    try
+                    {
+                        XYZ dir = U.Axis(along), side = U.Axis(o[1 - k]);
+                        var refs = new ReferenceArray(); refs.Append(PlaneRef(basePlane)); refs.Append(outer.Reference);
+                        var p0 = outer.Center - dir * outer.Center.DotProduct(dir) + side * (outer.Radius * 1.5 + U.Mm(10));
+                        var ld = _doc.FamilyCreate.NewDimension(view, Line.CreateBound(p0, p0 + dir * Math.Max(U.Mm(1), Math.Abs(U.Mm(c)) + outer.Radius)), refs);
+                        double got = (ld.Value ?? 0) * 304.8, ac = Math.Abs(c);
+                        string label = Math.Abs(got - (ac + R)) < 0.01 ? $"{signed} + {radius}" : Math.Abs(got - (ac - R)) < 0.01 ? $"{signed} - {radius}" : Math.Abs(got - ac) < 0.01 ? signed : null;
+                        if (label == null) { _doc.Delete(ld.Id); throw new InvalidOperationException($"the position dimension measured {got:0.#} mm"); }
+                        ld.FamilyLabel = LengthHelper($"FF {s.Id} {"XYZ"[along]} Position", label);
+                        _rep.Passed.Add($"Solid '{s.Id}': its position follows '{text}'.");
+                    }
+                    catch (Exception ex) { _rep.Warnings.Add($"Solid '{s.Id}': its position stays as built ({ex.Message.TrimEnd('.')}). Put it on a centre plane if it must move."); }
+                }
+            }
+            catch (Exception ex) { _rep.Warnings.Add($"Solid '{s.Id}': the diameter keeps its built size ({ex.Message.TrimEnd('.')})."); }
+        }
+
+        private double Eval(JToken t) { try { return _res.Eval(t); } catch { return 0; } }
+
+        /// <summary>A length parameter with a formula (instance when the formula uses an instance parameter).</summary>
+        private FamilyParameter LengthHelper(string name, string expr)
+        {
+            string formula = FormulaUnits.ToRevit(expr, n =>
+                _spec.Parameters.FirstOrDefault(p => string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase))?.Kind == ParamKinds.Length ? 1 : 0, 1);
+            var fp = _fm.AddParameter(UniqueParamName(name), GroupTypeId.Constraints, SpecTypeId.Length, UsesInstance(expr));
+            _fm.SetFormula(fp, formula);
+            _params[fp.Definition.Name] = fp;
+            return fp;
+        }
+
+        /// <summary>True when the expression uses an instance parameter of this family.</summary>
+        private bool UsesInstance(string expr) =>
+            Expr.Identifiers(expr).Any(n => _params.TryGetValue(n, out var fp) && fp.IsInstance)
+            || Expr.Identifiers(expr).Any(n => _spec.Parameters.Any(p => p.Instance && string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase)));
+
+        /// <summary>Blend between each pair of sections (a 3-section loft becomes 2 stacked blends).</summary>
+        private List<GenericForm> NativeBlends(ResolvedSolid r, bool solid)
+        {
+            var forms = new List<GenericForm>();
+            for (int i = 0; i < r.Sections.Count - 1; i++)
+            {
+                var bottom = SectionLoop(r.Sections[i]).ToList();
+                var top = SectionLoop(r.Sections[i + 1]).ToList();
+                var sp = SketchPlane.Create(_doc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, U.P(0, 0, r.Sections[i].S[4])));
+                forms.Add(_doc.FamilyCreate.NewBlend(solid, Arr(top), Arr(bottom), sp));
+            }
+            return forms;
+        }
+
+        /// <summary>
+        /// Sweep: Revit needs the path in one plane. A path that bends in 3D is split into planar runs at its line/arc joints,
+        /// one native sweep per run; the runs meet with matching tangents, so the result looks continuous.
+        /// </summary>
+        private List<GenericForm> NativeSweeps(ResolvedSolid r, bool solid)
+        {
+            var segs = new List<Curve>();
+            foreach (var sg in FamilyForge.Core.Spec.Curves.Bend3D(r.Path, r.Bend))
+            {
+                XYZ a = U.P(sg.A[0], sg.A[1], sg.A[2]), b = U.P(sg.B[0], sg.B[1], sg.B[2]);
+                if (a.DistanceTo(b) < 1e-9) continue;
+                segs.Add(sg.IsArc ? (Curve)Arc.Create(a, b, U.P(sg.M[0], sg.M[1], sg.M[2])) : Line.CreateBound(a, b));
+            }
+            var runs = PlanarRuns(segs);
+            var forms = new List<GenericForm>();
+            foreach (var (curves, normal) in runs)
+            {
+                XYZ start = curves[0].GetEndPoint(0);
+                // Revit wants the sweep profile drawn flat around the origin (in XY); it moves it onto the path itself.
+                var profile = _doc.Application.Create.NewCurveLoopsProfile(ArrArr(FlatSection(r.Radius, r.InnerRadius, r.ProfileSize, r.Points)));
+                var sp = SketchPlane.Create(_doc, Plane.CreateByNormalAndOrigin(normal, start));
+                forms.Add(_doc.FamilyCreate.NewSweep(solid, Arr(curves), sp, profile, 0, ProfilePlaneLocation.Start));
+            }
+            if (runs.Count > 1) _rep.Passed.Add($"Sweep '{r.Id}' bends in 3D, so it was built as {runs.Count} joined native sweeps.");
+            return forms;
+        }
+
+        /// <summary>Group consecutive path segments that share a plane. Straight runs get a plane through them.</summary>
+        private static List<(List<Curve> curves, XYZ normal)> PlanarRuns(List<Curve> segs)
+        {
+            var runs = new List<(List<Curve>, XYZ)>();
+            var cur = new List<Curve>();
+            XYZ n = null;
+            foreach (var c in segs)
+            {
+                var pts = cur.SelectMany(k => new[] { k.GetEndPoint(0), k.GetEndPoint(1) }).ToList();
+                pts.AddRange(new[] { c.GetEndPoint(0), c.GetEndPoint(1), c.Evaluate(0.5, true) });
+                XYZ cn = n ?? PlaneNormal(pts);
+                bool fits = cur.Count == 0 || cn == null || pts.All(p => Math.Abs((p - pts[0]).DotProduct(cn)) < 1e-6);
+                if (fits)
+                {
+                    cur.Add(c);
+                    n = n ?? (c is Arc arc ? arc.Normal : null) ?? (cur.Count > 1 ? PlaneNormal(pts) : null);
+                }
+                else
+                {
+                    runs.Add((cur, n ?? AnyNormal(cur[0])));
+                    cur = new List<Curve> { c };
+                    n = c is Arc arc2 ? arc2.Normal : null;
+                }
+            }
+            if (cur.Count > 0) runs.Add((cur, n ?? AnyNormal(cur[0])));
+            return runs;
+        }
+
+        private static XYZ PlaneNormal(List<XYZ> pts)
+        {
+            for (int i = 1; i < pts.Count; i++)
+                for (int j = i + 1; j < pts.Count; j++)
+                {
+                    var nn = (pts[i] - pts[0]).CrossProduct(pts[j] - pts[0]);
+                    if (nn.GetLength() > 1e-6) return nn.Normalize();
+                }
+            return null;
+        }
+
+        /// <summary>A plane normal for a straight run: perpendicular to it, preferring a vertical plane.</summary>
+        private static XYZ AnyNormal(Curve c)
+        {
+            XYZ d = (c.GetEndPoint(1) - c.GetEndPoint(0)).Normalize();
+            XYZ up = Math.Abs(d.Z) < 0.95 ? XYZ.BasisZ : XYZ.BasisX;
+            return d.CrossProduct(up).Normalize();
+        }
+
+        /// <summary>Swept blend: start and end sections on a straight or arc path.</summary>
+        private GenericForm NativeSweptBlend(ResolvedSolid r, bool solid)
+        {
+            XYZ p0 = U.P(r.Path[0][0], r.Path[0][1], r.Path[0][2]);
+            XYZ pLast = U.P(r.Path[r.Path.Count - 1][0], r.Path[r.Path.Count - 1][1], r.Path[r.Path.Count - 1][2]);
+            Curve path; XYZ normal;
+            if (r.Path.Count == 3)
+            {
+                XYZ mid = U.P(r.Path[1][0], r.Path[1][1], r.Path[1][2]);
+                var arc = Arc.Create(p0, pLast, mid);
+                path = arc; normal = arc.Normal;
+            }
+            else { path = Line.CreateBound(p0, pLast); normal = AnyNormal(path); }
+            var profiles = new List<SweepProfile>();
+            for (int k = 0; k < 2; k++)
+            {
+                // Flat around the origin, as for a sweep: Revit places each profile at its end of the path.
+                var sec = r.Sections[k];
+                var loops = sec.Poly != null ? FlatSection(0, 0, null, sec.Poly)
+                    : sec.S[5] > 0 ? FlatSection(sec.S[5], 0, null, null)
+                    : FlatSection(0, 0, new[] { sec.S[2], sec.S[3] }, null);
+                profiles.Add(_doc.Application.Create.NewCurveLoopsProfile(ArrArr(loops)));
+            }
+            var sp = SketchPlane.Create(_doc, Plane.CreateByNormalAndOrigin(normal, p0));
+            return _doc.FamilyCreate.NewSweptBlend(solid, path, sp, profiles[0], profiles[1]);
+        }
+
+        /// <summary>Native Revit extrusion (editable in the Family Editor; faces can lock to planes). Inner loops become holes.</summary>
+        private GenericForm NativeExtrusion(ResolvedSolid r, bool solid)
+        {
+            var e = ExtrusionLoops(r);
+            if (e == null) return null;
+            var profile = new CurveArrArray();
+            foreach (var loop in e.Loops)
+            {
+                var arr = new CurveArray();
+                foreach (var c in loop) arr.Append(c);
+                profile.Append(arr);
+            }
+            var sp = SketchPlane.Create(_doc, Plane.CreateByNormalAndOrigin(e.Normal, e.Origin));
+            return _doc.FamilyCreate.NewExtrusion(solid, profile, sp, U.Mm(e.DepthMm));
+        }
+
+        private sealed class ExtrusionSpec
+        {
+            public List<List<Curve>> Loops = new List<List<Curve>>(); // first = outer, rest = holes
+            public XYZ Normal, Origin;
+            public double DepthMm;
+        }
+
+        /// <summary>Box, cylinder (ring), polygon (with hole) and extrude (with holes) as planar loops plus a depth.</summary>
+        private static ExtrusionSpec ExtrusionLoops(ResolvedSolid r)
+        {
+            var e = new ExtrusionSpec();
+            switch (r.Kind)
+            {
+                case SolidKinds.Box:
+                    e.Normal = XYZ.BasisZ; e.Origin = U.P(0, 0, r.Min[2]); e.DepthMm = r.Max[2] - r.Min[2];
+                    e.Loops.Add(BoxOutline(r));
+                    return e;
+                case SolidKinds.Cylinder:
+                case SolidKinds.Polygon:
+                {
+                    int ax = SpecResolver.AxisIndex(r.Axis);
+                    int[] o = SpecResolver.OtherAxes(ax);
+                    double start = Math.Min(r.RangeStart, r.RangeEnd);
+                    var c = new double[3]; c[ax] = start; c[o[0]] = r.Center[0]; c[o[1]] = r.Center[1];
+                    XYZ center = U.P(c[0], c[1], c[2]);
+                    e.Normal = U.Axis(ax); e.Origin = center; e.DepthMm = Math.Abs(r.RangeEnd - r.RangeStart);
+                    var frame = Plane.CreateByOriginAndBasis(center, U.Axis(o[0]), U.Axis(o[1]));
+                    if (r.Kind == SolidKinds.Cylinder) e.Loops.Add(Circle(frame, r.Radius));
+                    else e.Loops.Add(Outline(r.Points, (u, v) => center + U.Axis(o[0]).Multiply(U.Mm(u)) + U.Axis(o[1]).Multiply(U.Mm(v))));
+                    if (r.InnerRadius > 0) e.Loops.Add(Circle(frame, r.InnerRadius));
+                    return e;
+                }
+                case SolidKinds.Extrude:
+                {
+                    int n = SpecResolver.NormalAxis(r.Plane);
+                    double start = Math.Min(r.RangeStart, r.RangeEnd);
+                    e.Normal = U.Axis(n); e.Origin = U.Axis(n).Multiply(U.Mm(start)); e.DepthMm = Math.Abs(r.RangeEnd - r.RangeStart);
+                    e.Loops.Add(PlaneOutline(r.Plane, r.Points, start));
+                    foreach (var hole in r.Holes ?? new List<List<double[]>>()) e.Loops.Add(PlaneOutline(r.Plane, hole, start));
+                    return e;
+                }
+                default: return null;
+            }
+        }
+
+        // ---------------------------------------------------------------- outlines (lines + arcs)
+
+        /// <summary>Profile with optional corner radii → Revit lines and arcs, mapped from (u, v) to model space.</summary>
+        private static List<Curve> Outline(List<double[]> uvr, Func<double, double, XYZ> map)
+        {
+            var curves = new List<Curve>();
+            foreach (var seg in FamilyForge.Core.Spec.Curves.Fillet2D(uvr))
+            {
+                XYZ a = map(seg.A[0], seg.A[1]), b = map(seg.B[0], seg.B[1]);
+                if (a.DistanceTo(b) < 1e-9) continue;
+                curves.Add(seg.IsArc ? (Curve)Arc.Create(a, b, map(seg.M[0], seg.M[1])) : Line.CreateBound(a, b));
+            }
+            return curves;
+        }
+
+        private static List<Curve> BoxOutline(ResolvedSolid r)
+        {
+            double f = r.Fillet, z = r.Min[2];
+            var pts = new List<double[]>
+            {
+                new[] { r.Min[0], r.Min[1], f }, new[] { r.Max[0], r.Min[1], f },
+                new[] { r.Max[0], r.Max[1], f }, new[] { r.Min[0], r.Max[1], f },
+            };
+            return Outline(pts, (x, y) => U.P(x, y, z));
+        }
+
+        private static List<Curve> PlaneOutline(string plane, List<double[]> pts, double normalOffset)
+        {
+            int n = SpecResolver.NormalAxis(plane);
+            int[] uv = SpecResolver.PlaneAxes(plane);
+            return Outline(pts, (u, v) =>
+            {
+                var c = new double[3]; c[n] = normalOffset; c[uv[0]] = u; c[uv[1]] = v;
+                return U.P(c[0], c[1], c[2]);
+            });
+        }
+
+        private static List<Curve> Circle(Plane frame, double radiusMm) => new List<Curve>
+        {
+            Arc.Create(frame, U.Mm(radiusMm), 0, Math.PI),
+            Arc.Create(frame, U.Mm(radiusMm), Math.PI, 2 * Math.PI),
+        };
+
+        private static CurveLoop ToLoop(IEnumerable<Curve> curves)
+        {
+            var loop = new CurveLoop();
+            foreach (var c in curves) loop.Append(c);
+            return loop;
+        }
+
+        /// <summary>A filled circle (two half arcs) or pie (arc and the two radii), exact.</summary>
+        private static List<Curve> SectorCurves(FamilyForge.Core.Spec.ResolvedSymbol y)
+        {
+            var c = U.P(y.Center[0], y.Center[1], 0);
+            double r = U.Mm(y.Radius), a0 = y.A0 * Math.PI / 180, a1 = y.A1 * Math.PI / 180;
+            var list = new List<Curve>();
+            if (y.A1 - y.A0 >= 359.999)
+            {
+                list.Add(Arc.Create(c, r, 0, Math.PI, XYZ.BasisX, XYZ.BasisY));
+                list.Add(Arc.Create(c, r, Math.PI, 2 * Math.PI, XYZ.BasisX, XYZ.BasisY));
+                return list;
+            }
+            var arc = Arc.Create(c, r, a0, a1, XYZ.BasisX, XYZ.BasisY);
+            list.Add(arc);
+            list.Add(Line.CreateBound(arc.GetEndPoint(1), c));
+            list.Add(Line.CreateBound(c, arc.GetEndPoint(0)));
+            return list;
+        }
+
+        /// <summary>Boundary of a filled or masking region: exact arcs for a circle or pie, otherwise its points.</summary>
+        private static CurveLoop RegionLoop(FamilyForge.Core.Spec.ResolvedSymbol y) =>
+            y.Sector ? CurveLoop.Create(SectorCurves(y)) : Loop(y.Points.Select(p => U.P(p[0], p[1], 0)).ToList());
+
+        private static CurveLoop Loop(IEnumerable<XYZ> pts)
+        {
+            var list = pts.ToList();
+            var loop = new CurveLoop();
+            for (int i = 0; i < list.Count; i++)
+            {
+                var a = list[i]; var b = list[(i + 1) % list.Count];
+                if (a.DistanceTo(b) > 1e-6) loop.Append(Line.CreateBound(a, b));
+            }
+            return loop;
+        }
+
+        /// <summary>GeometryCreationUtilities wants the outer loop anticlockwise about the direction and holes clockwise.</summary>
+        private static List<CurveLoop> Oriented(List<List<Curve>> loops, XYZ normal)
+        {
+            var result = new List<CurveLoop>();
+            for (int i = 0; i < loops.Count; i++)
+            {
+                var loop = ToLoop(loops[i]);
+                bool ccw = loop.IsCounterclockwise(normal);
+                if ((i == 0 && !ccw) || (i > 0 && ccw)) loop.Flip();
+                result.Add(loop);
+            }
+            return result;
+        }
+
+        /// <summary>Each Revit form method as solid geometry (FreeFormElement in families; voids are subtracted).</summary>
+        private static Solid GeometrySolid(ResolvedSolid r)
+        {
+            switch (r.Kind)
+            {
+                case SolidKinds.Box:
+                case SolidKinds.Cylinder:
+                case SolidKinds.Polygon:
+                case SolidKinds.Extrude:
+                {
+                    var e = ExtrusionLoops(r);
+                    return GeometryCreationUtilities.CreateExtrusionGeometry(Oriented(e.Loops, e.Normal), e.Normal, U.Mm(e.DepthMm));
+                }
+                case SolidKinds.Revolve:
+                    return Revolve(r);
+                case SolidKinds.Loft:
+                {
+                    var loops = r.Sections.Select(SectionLoop).ToList();
+                    try { return GeometryCreationUtilities.CreateLoftGeometry(loops, new SolidOptions(ElementId.InvalidElementId, ElementId.InvalidElementId)); }
+                    catch (Exception) when (loops.Count == 2)
+                    {
+                        // Different outlines (e.g. a polygon to a circle): a blend pairs the vertices itself.
+                        return GeometryCreationUtilities.CreateBlendGeometry(loops[0], loops[1], null);
+                    }
+                }
+                case SolidKinds.Sweep:
+                    return Sweep(r);
+                case SolidKinds.SweptBlend:
+                    return SweptBlend(r);
+                default: throw new InvalidOperationException($"Unsupported kind '{r.Kind}'");
+            }
+        }
+
+        /// <summary>Profile [r, h] around the axis through center, from AngleStart to AngleEnd (degrees).</summary>
+        private static Solid Revolve(ResolvedSolid r)
+        {
+            int ax = SpecResolver.AxisIndex(r.Axis ?? "z");
+            int[] o = SpecResolver.OtherAxes(ax);
+            var c = new double[3]; c[o[0]] = r.Center[0]; c[o[1]] = r.Center[1];
+            XYZ origin = U.P(c[0], c[1], c[2]), a = U.Axis(ax), e = U.Axis(o[0]);
+            var loop = Loop(r.Points.Select(p => origin + a.Multiply(U.Mm(p[1])) + e.Multiply(U.Mm(p[0]))));
+            var frame = new Frame(origin, e, a.CrossProduct(e), a);
+            return GeometryCreationUtilities.CreateRevolvedGeometry(frame, new List<CurveLoop> { loop }, r.AngleStart * Math.PI / 180, r.AngleEnd * Math.PI / 180);
+        }
+
+        /// <summary>
+        /// Loft section at its height. Rectangles start at the (-x, -y) corner and run anticlockwise; circles are four quarter
+        /// arcs starting at the same angle (-135°), so a round-to-square loft maps edge to edge without twisting.
+        /// </summary>
+        private static CurveLoop SectionLoop(ResolvedSection sec)
+        {
+            var s = sec.S;
+            if (sec.Poly != null) return ToLoop(Outline(sec.Poly, (x, y) => U.P(x, y, s[4])));
+            if (s[5] > 0)
+            {
+                var frame = Plane.CreateByOriginAndBasis(U.P(s[0], s[1], s[4]), XYZ.BasisX, XYZ.BasisY);
+                var loop = new CurveLoop();
+                for (int q = 0; q < 4; q++)
+                {
+                    double a0 = -0.75 * Math.PI + q * Math.PI / 2;
+                    loop.Append(Arc.Create(frame, U.Mm(s[5]), a0, a0 + Math.PI / 2));
+                }
+                return loop;
+            }
+            return Loop(new[]
+            {
+                U.P(s[0] - s[2] / 2, s[1] - s[3] / 2, s[4]), U.P(s[0] + s[2] / 2, s[1] - s[3] / 2, s[4]),
+                U.P(s[0] + s[2] / 2, s[1] + s[3] / 2, s[4]), U.P(s[0] - s[2] / 2, s[1] + s[3] / 2, s[4]),
+            });
+        }
+
+        /// <summary>Local frame for a profile perpendicular to a path: u and v span the profile plane.</summary>
+        private static (XYZ u, XYZ v) ProfileFrame(XYZ tangent, XYZ preferredV = null)
+        {
+            XYZ t = tangent.Normalize();
+            if (preferredV != null && Math.Abs(preferredV.Normalize().DotProduct(t)) < 0.99)
+            {
+                XYZ v0 = (preferredV - t.Multiply(preferredV.DotProduct(t))).Normalize();
+                return (v0.CrossProduct(t).Normalize(), v0);
+            }
+            XYZ up = Math.Abs(t.Z) < 0.95 ? XYZ.BasisZ : XYZ.BasisX;
+            XYZ u = up.CrossProduct(t).Normalize();
+            return (u, t.CrossProduct(u).Normalize());
+        }
+
+        /// <summary>A sweep / swept-blend profile in the XY plane around the origin (u → X, v → Y).</summary>
+        private static List<List<Curve>> FlatSection(double radius, double inner, double[] size, List<double[]> poly) =>
+            SectionAt(XYZ.Zero, XYZ.BasisX, XYZ.BasisY, radius, inner, size, poly);
+
+        /// <summary>Circle (optionally hollow), rectangle or custom polygon section at a point, in the plane (u, v).</summary>
+        private static List<List<Curve>> SectionAt(XYZ at, XYZ u, XYZ v, double radius, double inner, double[] size, List<double[]> poly)
+        {
+            var loops = new List<List<Curve>>();
+            if (poly != null) loops.Add(Outline(poly, (pu, pv) => at + u.Multiply(U.Mm(pu)) + v.Multiply(U.Mm(pv))));
+            else if (size != null)
+            {
+                XYZ hu = u.Multiply(U.Mm(size[0] / 2)), hv = v.Multiply(U.Mm(size[1] / 2));
+                loops.Add(new List<Curve>
+                {
+                    Line.CreateBound(at - hu - hv, at + hu - hv), Line.CreateBound(at + hu - hv, at + hu + hv),
+                    Line.CreateBound(at + hu + hv, at - hu + hv), Line.CreateBound(at - hu + hv, at - hu - hv),
+                });
+            }
+            else
+            {
+                var frame = Plane.CreateByOriginAndBasis(at, u, v);
+                loops.Add(Circle(frame, radius));
+                if (inner > 0) loops.Add(Circle(frame, inner));
+            }
+            return loops;
+        }
+
+        /// <summary>A circle, rectangle or custom section swept along the path; corners become arcs of the bend radius.</summary>
+        private static Solid Sweep(ResolvedSolid r)
+        {
+            var path = new CurveLoop();
+            foreach (var sg in FamilyForge.Core.Spec.Curves.Bend3D(r.Path, r.Bend))
+            {
+                XYZ a = U.P(sg.A[0], sg.A[1], sg.A[2]), b = U.P(sg.B[0], sg.B[1], sg.B[2]);
+                if (a.DistanceTo(b) < 1e-9) continue;
+                path.Append(sg.IsArc ? (Curve)Arc.Create(a, b, U.P(sg.M[0], sg.M[1], sg.M[2])) : Line.CreateBound(a, b));
+            }
+            Curve first = path.First();
+            XYZ start = first.GetEndPoint(0);
+            XYZ t = (first.GetEndPoint(1) - start).Normalize();
+            var (u, v) = ProfileFrame(t);
+            var section = SectionAt(start, u, v, r.Radius, r.InnerRadius, r.ProfileSize, r.Points);
+            return GeometryCreationUtilities.CreateSweptGeometry(path, 0, first.GetEndParameter(0), Oriented(section, t));
+        }
+
+        /// <summary>Revit's swept blend: one section at each end of a straight or arc path.</summary>
+        private static Solid SweptBlend(ResolvedSolid r)
+        {
+            XYZ p0 = U.P(r.Path[0][0], r.Path[0][1], r.Path[0][2]);
+            XYZ pLast = U.P(r.Path[r.Path.Count - 1][0], r.Path[r.Path.Count - 1][1], r.Path[r.Path.Count - 1][2]);
+            Curve path;
+            XYZ planeNormal = null;
+            if (r.Path.Count == 3)
+            {
+                XYZ mid = U.P(r.Path[1][0], r.Path[1][1], r.Path[1][2]);
+                path = Arc.Create(p0, pLast, mid);
+                planeNormal = (mid - p0).CrossProduct(pLast - p0); // keeps both sections in step around the arc
+            }
+            else path = Line.CreateBound(p0, pLast);
+            double t0 = path.GetEndParameter(0), t1 = path.GetEndParameter(1);
+            var loops = new List<CurveLoop>();
+            for (int k = 0; k < 2; k++)
+            {
+                var d = path.ComputeDerivatives(k == 0 ? t0 : t1, false);
+                XYZ tan = d.BasisX.Normalize();
+                var (u, v) = ProfileFrame(tan, planeNormal);
+                var sec = r.Sections[k];
+                var loopCurves = sec.Poly != null
+                    ? SectionAt(d.Origin, u, v, 0, 0, null, sec.Poly)
+                    : sec.S[5] > 0 ? SectionAt(d.Origin, u, v, sec.S[5], 0, null, null) : SectionAt(d.Origin, u, v, 0, 0, new[] { sec.S[2], sec.S[3] }, null);
+                loops.Add(Oriented(loopCurves, tan)[0]);
+            }
+            return GeometryCreationUtilities.CreateSweptBlendGeometry(path, new List<double> { t0, t1 }, loops, null);
+        }
+
+        // ------------------------------------------------------------------ constraints
+
+        /// <summary>Align and lock each face whose bound names a reference plane.</summary>
+        private void LockFaces()
+        {
+            var opt = new Options { ComputeReferences = true, IncludeNonVisibleObjects = false, DetailLevel = ViewDetailLevel.Fine };
+            foreach (var (s, form) in _forms)
+            {
+                if (!(form is Extrusion) || s.Rotate != null) continue;
+                var faces = PlanarFaces(form, opt);
+                var targets = new List<(int axis, JToken bound)>();
+                switch (s.Kind)
+                {
+                    case SolidKinds.Box:
+                        for (int i = 0; i < 2; i++) { targets.Add((0, s.X[i])); targets.Add((1, s.Y[i])); targets.Add((2, s.Z[i])); }
+                        break;
+                    case SolidKinds.Cylinder:
+                    case SolidKinds.Polygon:
+                        foreach (var b in s.Range) targets.Add((SpecResolver.AxisIndex(string.IsNullOrEmpty(s.Axis) ? "z" : s.Axis), b));
+                        break;
+                    case SolidKinds.Extrude:
+                        foreach (var b in s.Range) targets.Add((SpecResolver.NormalAxis(string.IsNullOrEmpty(s.Plane) ? "xy" : s.Plane), b));
+                        break;
+                }
+                foreach (var (axis, bound) in targets)
+                {
+                    if (bound == null || bound.Type != JTokenType.String) continue;
+                    string name = bound.Value<string>().Trim();
+                    if (!_res.IsPlane(name)) continue;
+                    double at = U.Mm(_res.PlaneOffset(name));
+                    var face = faces.FirstOrDefault(f => Math.Abs(Math.Abs(f.FaceNormal[axis]) - 1) < 1e-6 && Math.Abs(f.Origin[axis] - at) < U.Mm(0.5));
+                    if (face?.Reference == null) { _rep.Warnings.Add($"No face of '{s.Id}' lies on plane '{name}' to lock."); continue; }
+                    try
+                    {
+                        var align = _doc.FamilyCreate.NewAlignment(axis == 2 ? _front : _plan, PlaneRef(name), face.Reference);
+                        align.IsLocked = true;
+                        _rep.LockedFaces++;
+                    }
+                    catch (Exception e) { _rep.Warnings.Add($"Could not lock '{s.Id}' to '{name}': {e.Message}"); }
+                }
+            }
+        }
+
+        private List<FlexLock> _flexLocks = new List<FlexLock>();
+
+        /// <summary>Lock the flat faces of extrusion outlines, revolves, blends and sweeps to the planes Flex.Prepare gave them, so they follow the parameters.</summary>
+        private void LockCurvedFaces()
+        {
+            if (_flexLocks.Count == 0) return;
+            var opt = new Options { ComputeReferences = true, IncludeNonVisibleObjects = false, DetailLevel = ViewDetailLevel.Fine };
+            int locked = 0;
+            var parts = new HashSet<string>();
+            foreach (var l in _flexLocks)
+            {
+                double at = U.Mm(_res.PlaneOffset(l.Plane));
+                bool done = false;
+                foreach (var (s, form) in _forms.Where(f => f.spec.Id == l.SolidId && (!(f.form is Extrusion) || f.spec.Kind == SolidKinds.Extrude)))
+                {
+                    foreach (var face in PlanarFaces(form, opt).Where(f => Math.Abs(Math.Abs(f.FaceNormal[l.Axis]) - 1) < 1e-6 && Math.Abs(f.Origin[l.Axis] - at) < U.Mm(0.5)))
+                    {
+                        if (face.Reference == null) continue;
+                        try
+                        {
+                            var align = _doc.FamilyCreate.NewAlignment(l.Axis == 2 ? _front : _plan, PlaneRef(l.Plane), face.Reference);
+                            align.IsLocked = true;
+                            locked++; done = true; parts.Add(l.SolidId);
+                        }
+                        catch (Exception e) { _rep.Warnings.Add($"Could not lock '{l.SolidId}' to '{l.Plane}': {e.Message}"); }
+                    }
+                }
+                if (!done) _rep.Warnings.Add($"'{l.SolidId}' has no flat face on '{l.Plane}', so that part of it stays fixed.");
+            }
+            _rep.LockedFaces += locked;
+            if (locked > 0) _rep.Passed.Add($"Outlines and curved parts follow the parameters: {locked} face(s) of {string.Join(", ", parts)} locked to driven planes.");
+        }
+
+        private static List<PlanarFace> PlanarFaces(Element e, Options opt)
+        {
+            var list = new List<PlanarFace>();
+            var geo = e.get_Geometry(opt);
+            if (geo == null) return list;
+            foreach (var obj in geo)
+            {
+                if (obj is Solid so) foreach (Face f in so.Faces) if (f is PlanarFace pf) list.Add(pf);
+                if (obj is GeometryInstance gi)
+                    foreach (var o2 in gi.GetInstanceGeometry())
+                        if (o2 is Solid s2) foreach (Face f in s2.Faces) if (f is PlanarFace pf2) list.Add(pf2);
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// Native void extrusions only cut once joined with "Cut Geometry". Each cut is verified by the solid's volume;
+        /// if it didn't shrink, the void and solid are combined (GeomCombination) as a fallback, and anything still uncut is reported.
+        /// </summary>
+        private static string BaseId(string id) => System.Text.RegularExpressions.Regex.Replace(id ?? "", @"#\d+", "");
+
+        private void CutVoids()
+        {
+            var voids = _forms.Where(f => f.spec.IsVoid).ToList();
+            var solids = _forms.Where(f => !f.spec.IsVoid).ToList();
+            if (!_opt.CutVoids)
+            {
+                // Left for the user: Revit's own Cut Geometry, one void at a time, so a bad cut never rolls back or unjoins the build.
+                foreach (var g in voids.GroupBy(v => BaseId(v.spec.Id)))
+                {
+                    var targets = new List<string>();
+                    foreach (var (vs, vf) in g)
+                    {
+                        var vb = vf.get_BoundingBox(null);
+                        foreach (var (ss, sf) in solids)
+                        {
+                            var sb = sf.get_BoundingBox(null);
+                            if (vb != null && sb != null && Overlap(vb, sb)) targets.Add(BaseId(ss.Id));
+                        }
+                    }
+                    string to = targets.Count == 0 ? "nothing (it overlaps no solid)" : string.Join(", ", targets.Distinct());
+                    int n = g.Count();
+                    _rep.ToCut.Add($"Void '{g.Key}'{(n > 1 ? $" ×{n}" : "")} → {to}");
+                }
+                return;
+            }
+            int verified = 0;
+            foreach (var (vs, vf) in voids)
+            {
+                var vb = vf.get_BoundingBox(null);
+                bool cutSomething = false;
+                foreach (var (ss, sf) in solids)
+                {
+                    var sb = sf.get_BoundingBox(null);
+                    if (vb == null || sb == null || !Overlap(vb, sb)) continue;
+                    double before = Volume(sf);
+                    try
+                    {
+                        if (SolidSolidCutUtils.CanElementCutElement(vf, sf, out _))
+                            SolidSolidCutUtils.AddCutBetweenSolids(_doc, sf, vf);
+                        _doc.Regenerate();
+                    }
+                    catch (Exception e) { _rep.Warnings.Add($"Void '{vs.Id}' could not cut '{ss.Id}': {e.Message}"); }
+                    if (Volume(sf) < before - 1e-9) { cutSomething = true; verified++; continue; }
+                    try
+                    {
+                        var arr = new CombinableElementArray();
+                        arr.Append(sf); arr.Append(vf);
+                        _doc.CombineElements(arr);
+                        _doc.Regenerate();
+                        if (Volume(sf) < before - 1e-9 || VolumeOfCombination(sf) < before - 1e-9) { cutSomething = true; verified++; }
+                    }
+                    catch { /* reported below */ }
+                }
+                if (!cutSomething) _rep.Warnings.Add($"Void '{vs.Id}' doesn't cut any solid. Check that it overlaps the part it should cut.");
+            }
+            if (verified > 0) _rep.Passed.Add($"Voids verified: {verified} cut(s) reduced the solid's volume.");
+        }
+
+        private static double Volume(Element e)
+        {
+            double v = 0;
+            var geo = e.get_Geometry(new Options { DetailLevel = ViewDetailLevel.Fine });
+            if (geo == null) return 0;
+            foreach (var obj in geo)
+            {
+                if (obj is Solid so) v += so.Volume;
+                else if (obj is GeometryInstance gi)
+                    foreach (var o2 in gi.GetInstanceGeometry()) if (o2 is Solid s2) v += s2.Volume;
+            }
+            return v;
+        }
+
+        private double VolumeOfCombination(Element e)
+        {
+            var combo = new FilteredElementCollector(_doc).OfClass(typeof(GeomCombination)).Cast<GeomCombination>()
+                .FirstOrDefault(c => c.AllMembers.Cast<Element>().Any(m => m.Id == e.Id));
+            return combo == null ? double.MaxValue : Volume(combo);
+        }
+
+        private static bool Overlap(BoundingBoxXYZ a, BoundingBoxXYZ b) =>
+            a.Min.X <= b.Max.X && b.Min.X <= a.Max.X && a.Min.Y <= b.Max.Y && b.Min.Y <= a.Max.Y && a.Min.Z <= b.Max.Z && b.Min.Z <= a.Max.Z;
+
+        /// <summary>Hide 3D in plan and draw the footprint as symbolic lines (locked to planes when they match).</summary>
+        private void SimplifyPlan()
+        {
+            // The 3D is hidden in plan by ApplyVisibility.
+            var sp = SketchPlane.Create(_doc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero));
+            double x0 = _extMin[0], x1 = _extMax[0], y0 = _extMin[1], y1 = _extMax[1];
+            var edges = new[]
+            {
+                (Line.CreateBound(U.P(x0, y0, 0), U.P(x1, y0, 0)), 1, y0),
+                (Line.CreateBound(U.P(x1, y0, 0), U.P(x1, y1, 0)), 0, x1),
+                (Line.CreateBound(U.P(x1, y1, 0), U.P(x0, y1, 0)), 1, y1),
+                (Line.CreateBound(U.P(x0, y1, 0), U.P(x0, y0, 0)), 0, x0),
+            };
+            foreach (var (line, axis, at) in edges)
+            {
+                var curve = _doc.FamilyCreate.NewSymbolicCurve(line, sp);
+                if (_spec.Mode != SpecModes.Parametric) continue;
+                var plane = _spec.Planes.FirstOrDefault(p => p.Axis == "xyz"[axis].ToString() && Math.Abs(_res.PlaneOffset(p.Name) - at) < 0.5);
+                if (plane == null) continue;
+                try { _doc.FamilyCreate.NewAlignment(_plan, PlaneRef(plane.Name), curve.GeometryCurve.Reference).IsLocked = true; }
+                catch { /* outline stays fixed; not fatal */ }
+            }
+            AddPlanMask(x0, x1, y0, y1);
+            _rep.Passed.Add("Simplified plan: 3D hidden in plan, footprint drawn as symbolic lines.");
+        }
+
+        // ------------------------------------------------------------------ 2D families
+
+        /// <summary>
+        /// Detail items and annotation symbols: detail lines and arcs, filled and masking regions and text in the
+        /// template's view. Lines lying on a reference plane are locked to it, so detail items flex.
+        /// </summary>
+        private void Draw2D()
+        {
+            var view = _plan;
+            int lines = 0, regions = 0, texts = 0, locked = 0;
+            // The annotation and detail templates come with a note about the insertion point: remove it, only the symbol stays.
+            var templateText = new FilteredElementCollector(_doc).OfClass(typeof(TextNote)).ToElementIds();
+            if (templateText.Count > 0) _doc.Delete(templateText);
+            var fill = new FilteredElementCollector(_doc).OfClass(typeof(FilledRegionType)).Cast<FilledRegionType>()
+                .OrderByDescending(t => t.Name.IndexOf("Solid", StringComparison.OrdinalIgnoreCase) >= 0).FirstOrDefault();
+            var textType = new FilteredElementCollector(_doc).OfClass(typeof(TextNoteType)).Cast<TextNoteType>().FirstOrDefault();
+            foreach (var y in FamilyForge.Core.Spec.Visibility.ResolveAll(_spec, _res))
+            {
+                string label = y.Id != null ? $"'{y.Id}'" : "a drawing item";
+                try
+                {
+                    if (y.Kind == "text")
+                    {
+                        if (textType == null) { _rep.Warnings.Add($"Text {label}: the template has no text type."); continue; }
+                        var note = TextNote.Create(_doc, view.Id, U.P(y.Center[0], y.Center[1], 0), y.Text, textType.Id);
+                        if (y.Visible != null) LinkVisible(note, y.Visible, $"Text {label}");
+                        texts++;
+                        continue;
+                    }
+                    if (y.Kind == "filled" || y.Kind == "mask")
+                    {
+                        var loop = new List<CurveLoop> { RegionLoop(y) };
+#if REVIT2022 || REVIT2023
+                        // Revit 2022-2023 have no CreateMaskingRegion: use a normal filled region instead.
+                        if (y.Kind == "mask") _rep.Warnings.Add($"Region {label}: masking regions need Revit 2024 or later, so a filled region was used.");
+                        FilledRegion region = FilledRegion.Create(_doc, (fill ?? throw new InvalidOperationException("the template has no filled region type")).Id, view.Id, loop);
+#else
+                        FilledRegion region = y.Kind == "mask"
+                            ? FilledRegion.CreateMaskingRegion(_doc, view.Id, loop)
+                            : FilledRegion.Create(_doc, (fill ?? throw new InvalidOperationException("the template has no filled region type")).Id, view.Id, loop);
+#endif
+                        if (y.Visible != null) LinkVisible(region, y.Visible, $"Region {label}");
+                        regions++;
+                        continue;
+                    }
+                    var curves = new List<Curve>();
+                    if (y.Kind == "arc")
+                    {
+                        var c = U.P(y.Center[0], y.Center[1], 0);
+                        double r = U.Mm(y.Radius);
+                        if (y.A1 - y.A0 >= 359.999) { curves.Add(Arc.Create(c, r, 0, Math.PI, XYZ.BasisX, XYZ.BasisY)); curves.Add(Arc.Create(c, r, Math.PI, 2 * Math.PI, XYZ.BasisX, XYZ.BasisY)); }
+                        else curves.Add(Arc.Create(c, r, y.A0 * Math.PI / 180, y.A1 * Math.PI / 180, XYZ.BasisX, XYZ.BasisY));
+                    }
+                    else
+                    {
+                        int n = y.Points.Count;
+                        for (int k = 1; k < n + (y.Closed ? 1 : 0); k++)
+                            curves.Add(Line.CreateBound(U.P(y.Points[k - 1][0], y.Points[k - 1][1], 0), U.P(y.Points[k % n][0], y.Points[k % n][1], 0)));
+                    }
+                    foreach (var curve in curves)
+                    {
+                        var dc = _doc.FamilyCreate.NewDetailCurve(view, curve);
+                        if (y.Visible != null) LinkVisible(dc, y.Visible, $"Line {label}");
+                        lines++;
+                        if (_spec.Mode == SpecModes.Parametric && curve is Line ln && LockToPlane(view, dc, ln)) locked++;
+                    }
+                }
+                catch (Exception e) { _rep.Warnings.Add($"Drawing item {label} was not drawn: {e.Message}"); }
+            }
+            _rep.LockedFaces += locked;
+            _rep.Passed.Add($"2D drawing: {lines} line(s), {regions} region(s), {texts} text(s)" + (locked > 0 ? $"; {locked} line(s) locked to reference planes." : "."));
+        }
+
+        /// <summary>Locks a straight line to the x or y reference plane it lies on (if one does).</summary>
+        private bool LockToPlane(View view, CurveElement dc, Line ln)
+        {
+            var a = ln.GetEndPoint(0); var b = ln.GetEndPoint(1);
+            int axis = Math.Abs(a.X - b.X) < 1e-6 ? 0 : Math.Abs(a.Y - b.Y) < 1e-6 ? 1 : -1;
+            if (axis < 0) return false;
+            double at = U.ToMm(axis == 0 ? a.X : a.Y);
+            var plane = _spec.Planes.FirstOrDefault(p => p.Axis == "xyz"[axis].ToString() && Math.Abs(_res.PlaneOffset(p.Name) - at) < 0.5);
+            string name = plane?.Name ?? (Math.Abs(at) < 0.5 ? (axis == 0 ? "Center (Left/Right)" : "Center (Front/Back)") : null);
+            if (name == null) return false;
+            try { _doc.FamilyCreate.NewAlignment(view, PlaneRef(name), dc.GeometryCurve.Reference).IsLocked = true; return true; }
+            catch { return false; }
+        }
+
+        // ------------------------------------------------------------------ lookup tables
+
+        /// <summary>
+        /// Each lookup table goes into the family as a size table (CSV), and its column parameters get size_lookup
+        /// formulas keyed by the text parameter, so picking a Model sets the sizes.
+        /// </summary>
+        private void ImportLookups()
+        {
+            if (_spec.Lookups == null || _spec.Lookups.Count == 0) return;
+            var famId = _doc.OwnerFamily.Id;
+            FamilySizeTableManager.CreateFamilySizeTableManager(_doc, famId);
+            var mgr = FamilySizeTableManager.GetFamilySizeTableManager(_doc, famId);
+            if (mgr == null) { _rep.Warnings.Add("Lookup tables: Revit has no size table manager for this family."); return; }
+            string dir = Path.Combine(Path.GetTempPath(), "FamilyForge", "lookups", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            foreach (var l in _spec.Lookups)
+            {
+                string label = $"Lookup table '{l.Name}'";
+                try
+                {
+                    string csv = Path.Combine(dir, l.Name + ".csv");
+                    File.WriteAllText(csv, Lookups.ToCsv(_spec, l), new System.Text.UTF8Encoding(false));
+                    var err = new FamilySizeTableErrorInfo();
+                    if (!mgr.ImportSizeTable(_doc, csv, err))
+                    { _rep.Warnings.Add($"{label} was not imported: {err.FamilySizeTableErrorType} (row {err.InvalidRowIndex}, column {err.InvalidColumnIndex})."); continue; }
+                    int set = 0;
+                    for (int i = 0; i < l.Columns.Count; i++)
+                    {
+                        string formula = Lookups.Formula(_spec, l, i);
+                        try { _fm.SetFormula(_params[l.Columns[i]], formula); set++; }
+                        catch (Exception e) { _rep.Warnings.Add($"{label}: formula for '{l.Columns[i]}' was not accepted ({e.Message})."); }
+                    }
+                    _rep.Passed.Add($"{label}: {l.Rows.Count} rows, {set} parameter(s) set by '{l.Key}' (size_lookup).");
+                }
+                catch (Exception e) { _rep.Warnings.Add($"{label} was not imported: {e.Message}"); }
+            }
+        }
+
+        // ------------------------------------------------------------------ MEP connectors
+
+        /// <summary>
+        /// MEP connectors on the face at each connector point (the part's own face when one is there, otherwise a short
+        /// collar is added), with the size linked to its parameters.
+        /// </summary>
+        private void CreateConnectors()
+        {
+            var list = Connectors.ResolveAll(_spec, _res);
+            if (list.Count == 0) return;
+            var opt = new Options { ComputeReferences = true, IncludeNonVisibleObjects = false, DetailLevel = ViewDetailLevel.Fine };
+            var made = new List<string>();
+            foreach (var c in list)
+            {
+                string label = $"Connector '{c.Id ?? c.Domain}'";
+                try
+                {
+                    var at = U.P(c.At[0], c.At[1], c.At[2]);
+                    var dir = new XYZ(c.Dir[0], c.Dir[1], c.Dir[2]);
+                    var face = ConnectorFace(at, dir, opt, _forms.Where(f => !f.spec.IsVoid).Select(f => (Element)f.form));
+                    bool collar = false;
+                    if (face == null)
+                    {
+                        var stub = Collar(c, at, dir);
+                        face = ConnectorFace(at, dir, opt, new[] { (Element)stub });
+                        collar = true;
+                        if (face == null) throw new InvalidOperationException("no face to place it on");
+                    }
+                    ConnectorElement ce;
+                    switch (c.Domain)
+                    {
+                        case "duct":
+                            ce = ConnectorElement.CreateDuctConnector(_doc, ParseEnum(c.System, Autodesk.Revit.DB.Mechanical.DuctSystemType.SupplyAir),
+                                c.Shape == "rect" ? ConnectorProfileType.Rectangular : ConnectorProfileType.Round, face.Reference);
+                            break;
+                        case "pipe":
+                            ce = ConnectorElement.CreatePipeConnector(_doc, ParseEnum(c.System, Autodesk.Revit.DB.Plumbing.PipeSystemType.OtherPipe), face.Reference);
+                            break;
+                        case "electrical":
+                            ce = ConnectorElement.CreateElectricalConnector(_doc, ParseEnum(c.System, Autodesk.Revit.DB.Electrical.ElectricalSystemType.PowerCircuit), face.Reference);
+                            break;
+                        case "cabletray": ce = ConnectorElement.CreateCableTrayConnector(_doc, face.Reference); break;
+                        default: ce = ConnectorElement.CreateConduitConnector(_doc, face.Reference); break;
+                    }
+                    int links = 0;
+                    if (c.Shape == "rect" && c.Domain != "electrical")
+                    {
+                        links += SizeParam(ce, BuiltInParameter.CONNECTOR_WIDTH, c.Width, c.WidthParam, label);
+                        links += SizeParam(ce, BuiltInParameter.CONNECTOR_HEIGHT, c.Height, c.HeightParam, label);
+                    }
+                    else if (c.Domain != "electrical")
+                        links += SizeParam(ce, BuiltInParameter.CONNECTOR_DIAMETER, c.Diameter, c.DiameterParam, label);
+                    if (c.Angle.HasValue)
+                    {
+                        var ap = ce.get_Parameter(BuiltInParameter.CONNECTOR_ANGLE);
+                        if (ap != null)
+                        {
+                            if (c.AngleParam != null && _params.TryGetValue(c.AngleParam, out var afp))
+                            {
+                                try { _fm.AssociateElementParameterToFamilyParameter(ap, afp); links++; }
+                                catch (Exception e) { _rep.Warnings.Add($"{label}: angle not linked to '{c.AngleParam}' ({e.Message})."); }
+                            }
+                            else if (!ap.IsReadOnly) ap.Set(U.Deg(c.Angle.Value));
+                        }
+                    }
+                    if (c.Flow != null)
+                    {
+                        var fp = ce.get_Parameter(c.Domain == "pipe" ? BuiltInParameter.RBS_PIPE_FLOW_DIRECTION_PARAM : BuiltInParameter.RBS_DUCT_FLOW_DIRECTION_PARAM);
+                        var flow = c.Flow == "in" ? FlowDirectionType.In : c.Flow == "out" ? FlowDirectionType.Out : FlowDirectionType.Bidirectional;
+                        if (fp != null && !fp.IsReadOnly) fp.Set((int)flow);
+                    }
+                    made.Add(c.Domain + (collar ? " (collar added)" : "") + (links > 0 ? $", size linked" : ""));
+                }
+                catch (Exception e) { _rep.Warnings.Add($"{label} was not created: {e.Message}"); }
+            }
+            if (made.Count > 0) _rep.Passed.Add($"Connectors: {made.Count} — {string.Join("; ", made)}.");
+        }
+
+        private static T ParseEnum<T>(string name, T fallback) where T : struct
+            => !string.IsNullOrWhiteSpace(name) && Enum.TryParse(name.Replace(" ", ""), true, out T v) ? v : fallback;
+
+        private int SizeParam(ConnectorElement ce, BuiltInParameter bip, double mm, string param, string label)
+        {
+            var p = ce.get_Parameter(bip);
+            if (p == null) return 0;
+            if (param != null && _params.TryGetValue(param, out var fp))
+            {
+                try { _fm.AssociateElementParameterToFamilyParameter(p, fp); return 1; }
+                catch (Exception e) { _rep.Warnings.Add($"{label}: size not linked to '{param}' ({e.Message})."); }
+            }
+            if (!p.IsReadOnly) p.Set(U.Mm(mm));
+            return 0;
+        }
+
+        /// <summary>The smallest planar face facing dir whose plane passes through the point and that contains it.</summary>
+        private static PlanarFace ConnectorFace(XYZ at, XYZ dir, Options opt, IEnumerable<Element> elements)
+        {
+            PlanarFace best = null;
+            foreach (var e in elements)
+                foreach (var f in PlanarFaces(e, opt))
+                {
+                    if (f.Reference == null || f.FaceNormal.DotProduct(dir) < 0.999) continue;
+                    if (Math.Abs((at - f.Origin).DotProduct(f.FaceNormal)) > U.Mm(0.5)) continue;
+                    var hit = f.Project(at);
+                    if (hit == null || hit.Distance > U.Mm(0.5)) continue;
+                    if (best == null || f.Area < best.Area) best = f;
+                }
+            if (best != null) return best;
+            // Pipe and duct ends are rings: the centre is in the hole, so take the face whose outline surrounds it.
+            foreach (var e in elements)
+                foreach (var f in PlanarFaces(e, opt))
+                {
+                    if (f.Reference == null || f.FaceNormal.DotProduct(dir) < 0.999) continue;
+                    var d = at - f.Origin;
+                    if (Math.Abs(d.DotProduct(f.FaceNormal)) > U.Mm(0.5)) continue;
+                    var box = f.GetBoundingBox();
+                    double u = d.DotProduct(f.XVector), v = d.DotProduct(f.YVector);
+                    if (u < box.Min.U || u > box.Max.U || v < box.Min.V || v > box.Max.V) continue;
+                    if (best == null || f.Area < best.Area) best = f;
+                }
+            return best;
+        }
+
+        /// <summary>A 10 mm collar of the connector's size, ending on the connector point.</summary>
+        private Extrusion Collar(ResolvedConnector c, XYZ at, XYZ dir)
+        {
+            double depth = 10;
+            var origin = at - dir * U.Mm(depth);
+            var a = Math.Abs(dir.Z) > 0.5 ? XYZ.BasisX : XYZ.BasisZ;
+            var b = dir.CrossProduct(a).Normalize();
+            var loop = new CurveArray();
+            if (c.Shape == "rect" && c.Width > 0)
+            {
+                double w = U.Mm(c.Width / 2), h = U.Mm(c.Height / 2);
+                var p = new[] { origin - a * w - b * h, origin + a * w - b * h, origin + a * w + b * h, origin - a * w + b * h };
+                for (int i = 0; i < 4; i++) loop.Append(Line.CreateBound(p[i], p[(i + 1) % 4]));
+            }
+            else
+            {
+                double r = U.Mm(Math.Max(c.Diameter, 20) / 2);
+                loop.Append(Arc.Create(origin, r, 0, Math.PI, a, b));
+                loop.Append(Arc.Create(origin, r, Math.PI, 2 * Math.PI, a, b));
+            }
+            var profile = new CurveArrArray(); profile.Append(loop);
+            var sp = SketchPlane.Create(_doc, Plane.CreateByNormalAndOrigin(dir, origin));
+            var ext = _doc.FamilyCreate.NewExtrusion(true, profile, sp, U.Mm(depth));
+            _doc.Regenerate();
+            return ext;
+        }
+
+        // ------------------------------------------------------------------ turned parts
+
+        private static Line TurnAxis(ResolvedSolid r)
+        {
+            var p = U.P(r.RotAbout[0], r.RotAbout[1], r.RotAbout[2]);
+            return Line.CreateBound(p, p + U.Axis(r.RotAxis));
+        }
+
+        /// <summary>The view that looks along an axis: plan for z, front for y, a side elevation for x.</summary>
+        private View ViewAlong(int axis)
+        {
+            if (axis == 2) return _plan;
+            if (axis == 1) return _front;
+            return new FilteredElementCollector(_doc).OfClass(typeof(View)).Cast<View>()
+                .FirstOrDefault(v => !v.IsTemplate && v.ViewType == ViewType.Elevation && Math.Abs(Math.Abs(v.ViewDirection.X) - 1) < 1e-6)
+                ?? throw new InvalidOperationException("the template has no left or right elevation view");
+        }
+
+        /// <summary>
+        /// A box that turns with an angle parameter: drawn on a reference plane through the pivot, with a labelled angular
+        /// dimension to a fixed plane through the same pivot (the usual hand-made blade/flap family).
+        /// </summary>
+        private Extrusion TurnedBox(SolidSpec s, ResolvedSolid r)
+        {
+            int k = r.RotAxis, u = (k + 1) % 3, w = (k + 2) % 3;
+            XYZ A = U.Axis(k), Ux = U.Axis(u), Wx = U.Axis(w);
+            var P = U.P(r.RotAbout[0], r.RotAbout[1], r.RotAbout[2]);
+            var view = ViewAlong(k);
+
+            // Angles of every type decide which fixed plane the dimension can use (Revit can't dimension 0° or 180°).
+            var angles = _spec.Types.Select(t => { try { return new SpecResolver(_spec, t).Resolve(s).RotDeg; } catch { return r.RotDeg; } }).ToList();
+            bool fromU = angles.All(a => Math.Abs(Math.Sin(a * Math.PI / 180)) > Math.Sin(5 * Math.PI / 180));
+            bool fromW = !fromU && angles.All(a => Math.Abs(Math.Cos(a * Math.PI / 180)) > Math.Sin(5 * Math.PI / 180));
+            if (!fromU && !fromW) throw new InvalidOperationException("the types need angles that stay clear of either 0°/180° or 90°");
+
+            double th = r.RotDeg * Math.PI / 180;
+            XYZ Ut = Ux * Math.Cos(th) + Wx * Math.Sin(th), Wt = -Ux * Math.Sin(th) + Wx * Math.Cos(th);
+            double len = U.Mm(Math.Max(200, Math.Max(Math.Abs(r.Max[u] - r.RotAbout[u]), Math.Abs(r.Min[u] - r.RotAbout[u])) * 1.5));
+
+            var turn = _doc.FamilyCreate.NewReferencePlane(P, P + Ut * len, A, view);
+            turn.Name = FreePlaneName($"FF {s.Id} Turn");
+            var fixedDir = fromU ? Ux : Wx;
+            var fixedPlane = new FilteredElementCollector(_doc).OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>()
+                .FirstOrDefault(rp => rp.Id != turn.Id && Math.Abs(Math.Abs(rp.Normal.DotProduct(fromU ? Wx : Ux)) - 1) < 1e-6
+                                      && Math.Abs((P - rp.BubbleEnd).DotProduct(rp.Normal)) < U.Mm(0.5));
+            if (fixedPlane == null)
+            {
+                fixedPlane = _doc.FamilyCreate.NewReferencePlane(P, P + fixedDir * len, A, view);
+                fixedPlane.Name = FreePlaneName($"FF {s.Id} Turn Base");
+            }
+            _doc.Regenerate();   // a new reference plane has no geometry to dimension until the document regenerates
+
+            // Angular dimension between the fixed plane and the turning plane, labelled with the angle.
+            double a0 = fromU ? 0 : Math.PI / 2, a1 = th;
+            double lo = Math.Min(a0, a1), hi = Math.Max(a0, a1);
+            if (hi - lo < 1e-3) hi = lo + 1e-3;
+            var arc = Arc.Create(P, len * 0.6, lo, hi, Ux, Wx);
+            var dim = _doc.FamilyCreate.NewAngularDimension(view, arc, fixedPlane.GetReference(), turn.GetReference());
+            dim.FamilyLabel = AngleParameter(s, fromU);
+
+            // The box, drawn on the turning plane: profile across (along the turned u) and along the axis, thickness across the plane.
+            double u0 = r.Min[u] - r.RotAbout[u], u1 = r.Max[u] - r.RotAbout[u];
+            double z0 = r.Min[k] - r.RotAbout[k], z1 = r.Max[k] - r.RotAbout[k];
+            double w0 = r.Min[w] - r.RotAbout[w], w1 = r.Max[w] - r.RotAbout[w];
+            XYZ Pt(double uu, double zz) => P + Ut * U.Mm(uu) + A * U.Mm(zz);
+            var loop = new CurveArray();
+            var c = new[] { Pt(u0, z0), Pt(u1, z0), Pt(u1, z1), Pt(u0, z1) };
+            for (int i = 0; i < 4; i++) loop.Append(Line.CreateBound(c[i], c[(i + 1) % 4]));
+            var profile = new CurveArrArray(); profile.Append(loop);
+            var sp = SketchPlane.Create(_doc, turn.Id);
+            bool along = sp.GetPlane().Normal.DotProduct(Wt) > 0;
+            var ext = _doc.FamilyCreate.NewExtrusion(!s.IsVoid, profile, sp, U.Mm(w1 - w0));
+            ext.get_Parameter(BuiltInParameter.EXTRUSION_START_PARAM).Set(U.Mm(along ? w0 : -w1));
+            ext.get_Parameter(BuiltInParameter.EXTRUSION_END_PARAM).Set(U.Mm(along ? w1 : -w0));
+            _doc.Regenerate();
+            _rep.Passed.Add($"Solid '{s.Id}': turns with '{dim.FamilyLabel.Definition.Name}' (reference plane and angular dimension).");
+            return ext;
+        }
+
+        /// <summary>The angle parameter for a turned part: the named angle parameter, or one with the angle formula (90° minus it when measured from the other plane).</summary>
+        private FamilyParameter AngleParameter(SolidSpec s, bool direct)
+        {
+            string text = s.Rotate.Angle.ToString().Trim();
+            var named = _spec.Parameters.FirstOrDefault(p => string.Equals(p.Name, text, StringComparison.OrdinalIgnoreCase) && p.Kind == ParamKinds.Angle);
+            if (direct && named != null && _params.TryGetValue(named.Name, out var fp)) return fp;
+            var helper = _fm.AddParameter(UniqueParamName($"FF {s.Id} Turn"), GroupTypeId.Constraints, SpecTypeId.Angle, false);
+            _fm.SetFormula(helper, direct ? text : $"90° - ({text})");
+            _params[helper.Definition.Name] = helper;
+            return helper;
+        }
+
+        private string FreePlaneName(string name)
+        {
+            var names = new HashSet<string>(new FilteredElementCollector(_doc).OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>().Select(x => x.Name), StringComparer.OrdinalIgnoreCase);
+            string n = name; int i = 2;
+            while (names.Contains(n)) n = $"{name} {i++}";
+            return n;
+        }
+
+        // ------------------------------------------------------------------ parametric arrays
+
+        /// <summary>
+        /// A repeat whose count uses parameters becomes a Revit linear array labelled with an integer parameter, so the
+        /// number of copies follows the type (e.g. louvre blades from the width). The first copy stays; the others are
+        /// replaced by the array. The spacing is the built type's step (fixed).
+        /// </summary>
+        private void ArrayRepeats()
+        {
+            foreach (var s in _spec.Solids.Where(x => x.Repeat != null && !IsPlainNumber(x.Repeat.Count)))
+            {
+                string label = $"Repeat of '{s.Id}'";
+                try
+                {
+                    var copies = _res.ResolveAll(s);
+                    int n = copies.Count;
+                    if (n < 2) { _rep.Warnings.Add($"{label}: the count is {n} for this type, so no array was made."); continue; }
+                    if (!copies.All(c => _copyForms.ContainsKey(c.Id)))
+                    { _rep.Warnings.Add($"{label}: some copies were built as free form, so the count stays fixed."); continue; }
+                    var first = _copyForms[copies[0].Id];
+                    var step = s.Repeat.Step.Take(3).Select(t => _res.Eval(t)).ToArray();
+                    var move = U.P(step[0], step[1], step[2]);
+                    if (move.GetLength() < 1e-6) { _rep.Warnings.Add($"{label}: the step is zero, so no array was made."); continue; }
+
+                    var fp = CountParameter(s);
+                    if (fp == null) continue;
+
+                    var view = new FilteredElementCollector(_doc).OfClass(typeof(View3D)).Cast<View3D>().FirstOrDefault(v => !v.IsTemplate) as View ?? _front;
+                    var array = LinearArray.Create(_doc, view, first.Select(f => f.Id).ToList(), n, move, ArrayAnchorMember.Second);
+                    // Remove the separately built copies 2..n; the array made its own.
+                    foreach (var c in copies.Skip(1))
+                    {
+                        foreach (var f in _copyForms[c.Id])
+                        {
+                            _forms.RemoveAll(x => x.form.Id == f.Id);
+                            _doc.Delete(f.Id);
+                        }
+                        _copyForms.Remove(c.Id);
+                    }
+                    array.Label = fp;
+                    foreach (var id in array.GetCopiedMemberIds())
+                        if (_doc.GetElement(id) is GenericForm g) _forms.Add((s, g));
+                    _rep.Passed.Add($"{label}: Revit array of {n}, count from '{fp.Definition.Name}'" +
+                                    (s.Repeat.Step.Any(t => !IsPlainNumber(t)) ? " (spacing fixed at this type's value)." : "."));
+                }
+                catch (Exception e) { _rep.Warnings.Add($"{label}: kept as separate copies, so the count stays fixed ({e.Message})."); }
+            }
+        }
+
+        private static bool IsPlainNumber(JToken t) => t != null && (t.Type == JTokenType.Integer || t.Type == JTokenType.Float ||
+            (t.Type == JTokenType.String && double.TryParse((string)t, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _)));
+
+        /// <summary>The integer parameter that drives a repeat: the named integer parameter, or a new one with the count formula.</summary>
+        private FamilyParameter CountParameter(SolidSpec s) => CountParameterFor(s.Repeat.Count, s.Id);
+
+        private FamilyParameter CountParameterFor(JToken count, string id)
+        {
+            string text = count.ToString().Trim();
+            var named = _spec.Parameters.FirstOrDefault(p => string.Equals(p.Name, text, StringComparison.OrdinalIgnoreCase));
+            if (named != null)
+            {
+                if (named.Kind == ParamKinds.Integer && _params.TryGetValue(named.Name, out var ip)) return ip;
+                if (named.Kind != ParamKinds.Integer)
+                    _rep.Warnings.Add($"Repeat of '{id}': '{named.Name}' is not an integer parameter; a count parameter with a formula is used instead.");
+            }
+            string formula = FormulaUnits.ToRevit(text, n =>
+                _spec.Parameters.FirstOrDefault(p => string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase))?.Kind == ParamKinds.Length ? 1 : 0, 0);
+            var fp = _fm.AddParameter(UniqueParamName($"{id} Count"), GroupTypeId.Constraints, SpecTypeId.Int.Integer, UsesInstance(text));
+            _fm.SetFormula(fp, formula);
+            _params[fp.Definition.Name] = fp;
+            return fp;
+        }
+
+        // ------------------------------------------------------------------ visibility and plan symbols
+
+        /// <summary>
+        /// Visibility Settings per part (detail levels, the views it shows in; the simplified plan hides all 3D in plan)
+        /// and the Visible parameter linked to a yes/no family parameter.
+        /// </summary>
+        private void ApplyVisibility()
+        {
+            int set = 0, linked = 0;
+            foreach (var (s, form) in _forms.Where(f => !f.spec.IsVoid))
+            {
+                bool lv(string l) => s.Detail == null || s.Detail.Contains(l);
+                bool vw(string v) => s.Views == null || s.Views.Contains(v);
+                bool hidePlan = _opt.SimplifiedPlan || PlanSymbols.SymbolOnly(_spec);   // the 2D symbol replaces the 3D in plan
+                bool plan = vw("plan") && !hidePlan;
+                if (s.Detail != null || s.Views != null || hidePlan)
+                {
+                    try
+                    {
+                        form.SetVisibility(new FamilyElementVisibility(FamilyElementVisibilityType.Model)
+                        {
+                            IsShownInCoarse = lv("coarse"), IsShownInMedium = lv("medium"), IsShownInFine = lv("fine"),
+                            IsShownInPlanRCPCut = plan, IsShownInTopBottom = plan,
+                            IsShownInFrontBack = vw("front"), IsShownInLeftRight = vw("side"),
+                        });
+                        if (s.Detail != null || s.Views != null) set++;
+                    }
+                    catch (Exception e) { _rep.Warnings.Add($"Visibility settings for '{s.Id}': {e.Message}"); }
+                }
+                if (s.Visible != null && LinkVisible(form, s.Visible, $"'{s.Id}'")) linked++;
+            }
+            if (set > 0) _rep.Passed.Add($"Visibility settings: {set} part(s) set by detail level or view.");
+            if (linked > 0) _rep.Passed.Add($"Visible parameter: {linked} part(s) switch with yes/no parameters.");
+        }
+
+        /// <summary>Puts parts on subcategories of the family category (made when missing), for Visibility/Graphics and object styles.</summary>
+        private void SetSubcategories()
+        {
+            var parts = _forms.Where(f => !f.spec.IsVoid && f.spec.Subcategory != null).ToList();
+            if (parts.Count == 0) return;
+            var cat = _doc.OwnerFamily.FamilyCategory;
+            if (cat == null) { _rep.Warnings.Add("Subcategories: the family has no category."); return; }
+            var made = new Dictionary<string, Category>(StringComparer.OrdinalIgnoreCase);
+            foreach (Category sc in cat.SubCategories) made[sc.Name] = sc;
+            int set = 0;
+            foreach (var (s, form) in parts)
+            {
+                try
+                {
+                    if (!made.TryGetValue(s.Subcategory, out var sub))
+                    {
+                        sub = _doc.Settings.Categories.NewSubcategory(cat, s.Subcategory);
+                        made[s.Subcategory] = sub;
+                    }
+                    form.Subcategory = sub;
+                    set++;
+                }
+                catch (Exception e) { _rep.Warnings.Add($"Subcategory '{s.Subcategory}' for '{s.Id}': {e.Message}"); }
+            }
+            if (set > 0) _rep.Passed.Add($"Subcategories: {string.Join(", ", parts.Select(p => p.spec.Subcategory).Distinct(StringComparer.OrdinalIgnoreCase))} ({set} part(s)).");
+        }
+
+        private bool LinkVisible(Element e, string paramName, string label)
+        {
+            try
+            {
+                var fp = _fm.get_Parameter(paramName);
+                var ep = e.get_Parameter(BuiltInParameter.IS_VISIBLE_PARAM);
+                if (fp == null || ep == null) { _rep.Warnings.Add($"Visible parameter for {label}: '{paramName}' was not found."); return false; }
+                _fm.AssociateElementParameterToFamilyParameter(ep, fp);
+                return true;
+            }
+            catch (Exception ex) { _rep.Warnings.Add($"Visible parameter for {label}: {ex.Message}"); return false; }
+        }
+
+        /// <summary>2D plan symbols: symbolic lines and arcs on the floor (shown in plan views only), and masking regions.</summary>
+        private void DrawSymbols()
+        {
+            var symbols = FamilyForge.Core.Spec.Visibility.ResolveAll(_spec, _res);
+            if (symbols.Count == 0) return;
+            var sp = SketchPlane.Create(_doc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero));
+            int drawn = 0, locked = 0;
+            var made = new List<(SymbolicCurve curve, Line line)>();
+            foreach (var y in symbols)
+            {
+                string label = y.Id != null ? $"Symbol '{y.Id}'" : "A symbol";
+                try
+                {
+                    if (y.Kind == "text")
+                    {
+                        // Text in a 3D family's plan view does not show in projects; a detail component can carry it.
+                        _rep.Warnings.Add($"{label}: text shows only when the 2D symbol is a detail component; skipped.");
+                        continue;
+                    }
+                    if (y.Kind == "mask")
+                    {
+#if REVIT2022 || REVIT2023
+                        _rep.Warnings.Add($"{label}: masking regions need Revit 2024 or later; skipped.");
+                        continue;
+#else
+                        var region = FilledRegion.CreateMaskingRegion(_doc, sp, new List<CurveLoop> { RegionLoop(y) });
+                        SymbolVisibility(region, y, label);
+                        drawn++;
+                        continue;
+#endif
+                    }
+                    var curves = new List<Curve>();
+                    if (y.Sector) curves.AddRange(SectorCurves(y));   // a filled circle or pie drawn as its outline
+                    else if (y.Kind == "arc")
+                    {
+                        var c = U.P(y.Center[0], y.Center[1], 0);
+                        double r = U.Mm(y.Radius), a0 = y.A0 * Math.PI / 180, a1 = y.A1 * Math.PI / 180;
+                        if (y.A1 - y.A0 >= 359.999) { curves.Add(Arc.Create(c, r, 0, Math.PI, XYZ.BasisX, XYZ.BasisY)); curves.Add(Arc.Create(c, r, Math.PI, 2 * Math.PI, XYZ.BasisX, XYZ.BasisY)); }
+                        else curves.Add(Arc.Create(c, r, a0, a1, XYZ.BasisX, XYZ.BasisY));
+                    }
+                    else
+                    {
+                        int n = y.Points.Count;
+                        for (int k = 1; k < n + (y.Closed ? 1 : 0); k++)
+                            curves.Add(Line.CreateBound(U.P(y.Points[k - 1][0], y.Points[k - 1][1], 0), U.P(y.Points[k % n][0], y.Points[k % n][1], 0)));
+                    }
+                    foreach (var curve in curves)
+                    {
+                        var sc = _doc.FamilyCreate.NewSymbolicCurve(curve, sp);
+                        SymbolVisibility(sc, y, label);
+                        if (curve is Line ln) made.Add((sc, ln));
+                    }
+                    drawn++;
+                }
+                catch (Exception e) { _rep.Warnings.Add($"{label} was not drawn: {e.Message}"); }
+            }
+            // Lines on a reference plane are locked to it; lines that meet them at their ends join and stretch with them.
+            if (_spec.Mode == SpecModes.Parametric && made.Count > 0 && _plan != null)
+            {
+                _doc.Regenerate();
+                foreach (var (curve, line) in made) { try { if (LockToPlane(_plan, curve, line)) locked++; } catch { } }
+            }
+            _rep.LockedFaces += locked;
+            if (drawn > 0)
+                _rep.Passed.Add($"Plan symbols: {drawn} drawn" + (_spec.Mode != SpecModes.Parametric ? "." : locked > 0
+                    ? $"; {locked} line(s) locked to reference planes, so the symbol follows the sizes."
+                    : " (they keep their size when the family flexes)."));
+        }
+
+        private void SymbolVisibility(Element e, ResolvedSymbol y, string label)
+        {
+            if (y.Detail != null && e is SymbolicCurve sc)
+            {
+                bool lv(string l) => y.Detail.Contains(l);
+                try { sc.SetVisibility(new FamilyElementVisibility(FamilyElementVisibilityType.ViewSpecific) { IsShownInCoarse = lv("coarse"), IsShownInMedium = lv("medium"), IsShownInFine = lv("fine") }); }
+                catch (Exception ex) { _rep.Warnings.Add($"{label}: detail levels not set ({ex.Message})."); }
+            }
+            else if (y.Detail != null) _rep.Warnings.Add($"{label}: masking regions show at every detail level.");
+            if (y.Visible != null) LinkVisible(e, y.Visible, label);
+        }
+
+        /// <summary>
+        /// A masking region under the footprint, so floor patterns and lines beneath the family are hidden in plan.
+        /// Revit 2024+ only (FilledRegion.CreateMaskingRegion for 3D families arrived in 2024).
+        /// </summary>
+        private void AddPlanMask(double x0, double x1, double y0, double y1)
+        {
+#if REVIT2022 || REVIT2023
+            _rep.Warnings.Add("Plan masking region skipped: Revit 2024 or later is needed to add one automatically.");
+#else
+            try
+            {
+                var loop = Loop(new[] { U.P(x0, y0, 0), U.P(x1, y0, 0), U.P(x1, y1, 0), U.P(x0, y1, 0) });
+                var sp = SketchPlane.Create(_doc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ.Zero));
+                FilledRegion.CreateMaskingRegion(_doc, sp, new List<CurveLoop> { loop });
+                _rep.Passed.Add("Plan masking region added under the footprint.");
+            }
+            catch (Exception e) { _rep.Warnings.Add("Plan masking region skipped: " + e.Message); }
+#endif
+        }
+
+        // ------------------------------------------------------------------ types, checks, output
+
+        private void FlexTypes()
+        {
+            for (int i = 1; i < _spec.Types.Count; i++)
+            {
+                var type = _spec.Types[i];
+                using (var t = new Transaction(_doc, "Type " + type.Name))
+                {
+                    var q = QuietFailures.Attach(t);
+                    t.Start();
+                    try
+                    {
+                        _fm.CurrentType = _fm.Types.Cast<FamilyType>().FirstOrDefault(x => x.Name == type.Name) ?? _fm.NewType(type.Name);
+                        SetTypeValues(type, first: false);
+                        _doc.Regenerate();
+                    }
+                    catch (Exception e) { q.Errors.Add(e.Message); }
+                    if (q.Errors.Count > 0) { t.RollBack(); _rep.Warnings.Add($"Type '{type.Name}' does not flex: {string.Join("; ", q.Errors.Distinct())}"); continue; }
+                    if (t.Commit() != TransactionStatus.Committed) _rep.Warnings.Add($"Type '{type.Name}' was rolled back by Revit.");
+                    else _rep.Passed.Add($"Type '{type.Name}' flexes.");
+                }
+            }
+            // Leave the first type current.
+            using (var t = new Transaction(_doc, "Default type"))
+            {
+                t.Start();
+                var first = _fm.Types.Cast<FamilyType>().FirstOrDefault(x => x.Name == _spec.Types[0].Name);
+                if (first != null) _fm.CurrentType = first;
+                t.Commit();
+            }
+        }
+
+        private void Measure()
+        {
+            _rep.FormCount = new FilteredElementCollector(_doc).OfClass(typeof(GenericForm)).GetElementCount();
+            _rep.ParameterCount = _fm.Parameters.Size;
+            _rep.TypeCount = _fm.Types.Size;
+            _rep.Passed.Add($"Built in Revit {_app.VersionNumber}: {_rep.FormCount} forms, {_rep.TypeCount} type(s), template {_rep.Template}.");
+            if (_spec.Mode == SpecModes.Parametric) _rep.Passed.Add($"{_rep.LockedFaces} faces locked to reference planes.");
+            if (TwoD.Is2D(_spec))
+                _rep.Passed.Add($"Drawn: {new FilteredElementCollector(_doc).OfClass(typeof(CurveElement)).GetElementCount()} line(s), {new FilteredElementCollector(_doc).OfClass(typeof(FilledRegion)).GetElementCount()} region(s), {new FilteredElementCollector(_doc).OfClass(typeof(TextNote)).GetElementCount()} text(s).");
+            int expected = _spec.Solids.Count;
+            if (_rep.FormCount < expected) _rep.Warnings.Add($"{expected - _rep.FormCount} of {expected} solids were not created (see warnings above).");
+        }
+
+        /// <summary>
+        /// The overall box of the solid forms and nested components as Revit built them (first type current), so the
+        /// session can compare it with the preview. Voids are left out.
+        /// </summary>
+        private void MeasureSize()
+        {
+            try
+            {
+                var min = new XYZ(double.MaxValue, double.MaxValue, double.MaxValue);
+                var max = new XYZ(double.MinValue, double.MinValue, double.MinValue);
+                int n = 0;
+                void Add(BoundingBoxXYZ b)
+                {
+                    if (b == null) return;
+                    min = new XYZ(Math.Min(min.X, b.Min.X), Math.Min(min.Y, b.Min.Y), Math.Min(min.Z, b.Min.Z));
+                    max = new XYZ(Math.Max(max.X, b.Max.X), Math.Max(max.Y, b.Max.Y), Math.Max(max.Z, b.Max.Z));
+                    n++;
+                }
+                foreach (var f in new FilteredElementCollector(_doc).OfClass(typeof(GenericForm)).Cast<GenericForm>())
+                    if (f.IsSolid) Add(f.get_BoundingBox(null));
+                foreach (var fi in new FilteredElementCollector(_doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>())
+                {
+                    var cat = fi.Symbol?.Family?.FamilyCategory;
+                    if (cat != null && cat.CategoryType == CategoryType.Annotation) continue;
+                    if (fi.Symbol?.Family?.FamilyCategory?.Id == Category.GetCategory(_doc, BuiltInCategory.OST_DetailComponents)?.Id) continue;
+                    Add(fi.get_BoundingBox(null));
+                }
+                if (n > 0) _rep.MeasuredSize = new[] { U.ToMm(max.X - min.X), U.ToMm(max.Y - min.Y), U.ToMm(max.Z - min.Z) };
+            }
+            catch (Exception) { /* the size check is a help, never a reason to fail the build */ }
+        }
+
+        private byte[] TryExportImage()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "FamilyForge", "img", Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(dir);
+                ElementId viewId;
+                using (var t = new Transaction(_doc, "Review view"))
+                {
+                    t.Start();
+                    var vft = new FilteredElementCollector(_doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
+                        .FirstOrDefault(x => x.ViewFamily == ViewFamily.ThreeDimensional);
+                    if (vft == null) { t.RollBack(); return null; }
+                    var v3 = View3D.CreateIsometric(_doc, vft.Id);
+                    v3.DisplayStyle = DisplayStyle.ShadingWithEdges;
+                    v3.DetailLevel = ViewDetailLevel.Fine;
+                    // View from front-right-above, like a catalogue photo.
+                    var forward = new XYZ(-1, 1.6, -1.1).Normalize();
+                    var right = forward.CrossProduct(XYZ.BasisZ).Normalize();
+                    var up = right.CrossProduct(forward).Normalize();
+                    v3.SetOrientation(new ViewOrientation3D(forward.Negate().Multiply(U.Mm(10000)), up, forward));
+                    viewId = v3.Id;
+                    t.Commit();
+                }
+                var o = new ImageExportOptions
+                {
+                    ExportRange = ExportRange.SetOfViews,
+                    FilePath = Path.Combine(dir, "review"),
+                    HLRandWFViewsFileType = ImageFileType.PNG,
+                    ShadowViewsFileType = ImageFileType.PNG,
+                    ImageResolution = ImageResolution.DPI_150,
+                    PixelSize = 1200,
+                    FitDirection = FitDirectionType.Horizontal,
+                    ZoomType = ZoomFitType.FitToPage,
+                };
+                o.SetViewsAndSheets(new List<ElementId> { viewId });
+                _doc.ExportImage(o);
+                var png = Directory.GetFiles(dir, "*.png").OrderByDescending(File.GetLastWriteTimeUtc).FirstOrDefault();
+                return png == null ? null : File.ReadAllBytes(png);
+            }
+            catch (Exception e)
+            {
+                _rep.Warnings.Add("Revit image export unavailable; the review uses the preview render. (" + e.Message + ")");
+                return null;
+            }
+            finally { try { Directory.Delete(dir, true); } catch { } }
+        }
+
+        private void Save()
+        {
+            if (!_ownsDoc && _opt.SaveFolder == null)
+            {
+                _rep.Passed.Add($"Built into the open family '{_doc.Title}'. It is not saved yet.");
+                return;
+            }
+            string folder = _opt.SaveFolder ?? Path.Combine(Path.GetTempPath(), "FamilyForge", "builds", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            string file = U.SafeFileName(string.IsNullOrWhiteSpace(_opt.FileName) ? _spec.Name : _opt.FileName);
+            string path = Path.Combine(folder, file + ".rfa");
+            // Edit existing: the family's own file is saved in place.
+            if (!string.IsNullOrEmpty(_doc.PathName) && string.Equals(Path.GetFullPath(_doc.PathName), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)) _doc.Save();
+            else _doc.SaveAs(path, new SaveAsOptions { OverwriteExistingFile = true, MaximumBackups = 1 });
+            _rep.RfaPath = path;
+            _rep.FileBytes = new FileInfo(path).Length;
+            _rep.Passed.Add($"File size {_rep.FileBytes / 1024.0 / 1024.0:0.00} MB.");
+        }
+    }
+}

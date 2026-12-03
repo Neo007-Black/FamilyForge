@@ -1,0 +1,884 @@
+{
+  "name": "Diesel Generator Silent Canopy 2030x850x1335",
+  "category": "Electrical Equipment",
+  "mode": "complex",
+  "description": "Containerised diesel generator set with a yellow acoustic canopy, black base frame, two access doors, control panel window and an end louvre bank.",
+  "drawingDims": [
+    {
+      "label": "Overall length",
+      "value": 2030,
+      "measure": "width"
+    },
+    {
+      "label": "Overall width",
+      "value": 850,
+      "measure": "depth"
+    },
+    {
+      "label": "Height to roof",
+      "value": 1335,
+      "measure": "roof.top"
+    },
+    {
+      "label": "Base frame height",
+      "value": 210,
+      "measure": "base_frame.z"
+    }
+  ],
+  "parameters": [
+    {
+      "name": "Canopy Material",
+      "kind": "material",
+      "value": "Painted Steel - Yellow"
+    },
+    {
+      "name": "Base Frame Material",
+      "kind": "material",
+      "value": "Painted Steel - Black"
+    },
+    {
+      "name": "Hardware Material",
+      "kind": "material",
+      "value": "Hardware - Black"
+    },
+    {
+      "name": "Window Material",
+      "kind": "material",
+      "value": "Glass - Tinted Blue"
+    },
+    {
+      "name": "E-Stop Material",
+      "kind": "material",
+      "value": "Plastic - Red"
+    },
+    {
+      "name": "Fitting Material",
+      "kind": "material",
+      "value": "Steel - Galvanised"
+    },
+    {
+      "name": "Rated Power",
+      "kind": "text",
+      "value": "100 kVA"
+    }
+  ],
+  "materials": [
+    {
+      "name": "Painted Steel - Yellow",
+      "color": "#F2B705",
+      "param": "Canopy Material"
+    },
+    {
+      "name": "Painted Steel - Black",
+      "color": "#1E1F22",
+      "param": "Base Frame Material"
+    },
+    {
+      "name": "Hardware - Black",
+      "color": "#101113",
+      "param": "Hardware Material"
+    },
+    {
+      "name": "Glass - Tinted Blue",
+      "color": "#24408E",
+      "transparency": 25,
+      "param": "Window Material"
+    },
+    {
+      "name": "Plastic - Red",
+      "color": "#D62828",
+      "param": "E-Stop Material"
+    },
+    {
+      "name": "Steel - Galvanised",
+      "color": "#8A8F98",
+      "param": "Fitting Material"
+    }
+  ],
+  "solids": [
+    {
+      "id": "base_frame",
+      "kind": "box",
+      "material": "Painted Steel - Black",
+      "group": "Base frame",
+      "x": [
+        -1015,
+        1015
+      ],
+      "y": [
+        -425,
+        425
+      ],
+      "z": [
+        0,
+        210
+      ]
+    },
+    {
+      "id": "fork_hole_front_l",
+      "kind": "box",
+      "void": true,
+      "x": [
+        -760,
+        -560
+      ],
+      "y": [
+        -430,
+        430
+      ],
+      "z": [
+        40,
+        120
+      ]
+    },
+    {
+      "id": "fork_hole_front_r",
+      "kind": "box",
+      "void": true,
+      "x": [
+        560,
+        760
+      ],
+      "y": [
+        -430,
+        430
+      ],
+      "z": [
+        40,
+        120
+      ]
+    },
+    {
+      "id": "lift_hole_l",
+      "kind": "cylinder",
+      "void": true,
+      "axis": "x",
+      "center": [
+        0,
+        165
+      ],
+      "radius": 28,
+      "range": [
+        -1020,
+        -960
+      ]
+    },
+    {
+      "id": "lift_hole_r",
+      "kind": "cylinder",
+      "void": true,
+      "axis": "x",
+      "center": [
+        0,
+        165
+      ],
+      "radius": 28,
+      "range": [
+        960,
+        1020
+      ]
+    },
+    {
+      "id": "canopy",
+      "kind": "box",
+      "material": "Painted Steel - Yellow",
+      "group": "Canopy",
+      "x": [
+        -1000,
+        1000
+      ],
+      "y": [
+        -410,
+        410
+      ],
+      "z": [
+        210,
+        1320
+      ]
+    },
+    {
+      "id": "canopy_rim",
+      "kind": "box",
+      "material": "Painted Steel - Yellow",
+      "group": "Canopy",
+      "x": [
+        -1008,
+        1008
+      ],
+      "y": [
+        -418,
+        418
+      ],
+      "z": [
+        210,
+        330
+      ]
+    },
+    {
+      "id": "roof",
+      "kind": "box",
+      "material": "Painted Steel - Yellow",
+      "group": "Canopy",
+      "x": [
+        -1015,
+        1015
+      ],
+      "y": [
+        -425,
+        425
+      ],
+      "z": [
+        1320,
+        1335
+      ]
+    },
+    {
+      "id": "door_1",
+      "kind": "box",
+      "material": "Painted Steel - Yellow",
+      "group": "Doors",
+      "x": [
+        -960,
+        -530
+      ],
+      "y": [
+        -416,
+        -410
+      ],
+      "z": [
+        450,
+        1250
+      ]
+    },
+    {
+      "id": "door_1_recess",
+      "kind": "box",
+      "void": true,
+      "x": [
+        -930,
+        -560
+      ],
+      "y": [
+        -420,
+        -413
+      ],
+      "z": [
+        480,
+        1220
+      ]
+    },
+    {
+      "id": "door_2",
+      "kind": "box",
+      "material": "Painted Steel - Yellow",
+      "group": "Doors",
+      "x": [
+        -520,
+        -90
+      ],
+      "y": [
+        -416,
+        -410
+      ],
+      "z": [
+        450,
+        1250
+      ]
+    },
+    {
+      "id": "door_2_recess",
+      "kind": "box",
+      "void": true,
+      "x": [
+        -490,
+        -120
+      ],
+      "y": [
+        -420,
+        -413
+      ],
+      "z": [
+        480,
+        1220
+      ]
+    },
+    {
+      "id": "panel_3",
+      "kind": "box",
+      "material": "Painted Steel - Yellow",
+      "group": "Doors",
+      "x": [
+        -60,
+        940
+      ],
+      "y": [
+        -416,
+        -410
+      ],
+      "z": [
+        450,
+        1250
+      ]
+    },
+    {
+      "id": "hinge_1a",
+      "kind": "box",
+      "material": "Hardware - Black",
+      "group": "Hardware",
+      "x": [
+        -985,
+        -960
+      ],
+      "y": [
+        -426,
+        -410
+      ],
+      "z": [
+        1120,
+        1180
+      ]
+    },
+    {
+      "id": "hinge_1b",
+      "kind": "box",
+      "material": "Hardware - Black",
+      "group": "Hardware",
+      "x": [
+        -985,
+        -960
+      ],
+      "y": [
+        -426,
+        -410
+      ],
+      "z": [
+        520,
+        580
+      ]
+    },
+    {
+      "id": "latch_1",
+      "kind": "box",
+      "material": "Hardware - Black",
+      "group": "Hardware",
+      "x": [
+        -585,
+        -560
+      ],
+      "y": [
+        -428,
+        -416
+      ],
+      "z": [
+        800,
+        880
+      ]
+    },
+    {
+      "id": "latch_2",
+      "kind": "box",
+      "material": "Hardware - Black",
+      "group": "Hardware",
+      "x": [
+        -145,
+        -120
+      ],
+      "y": [
+        -428,
+        -416
+      ],
+      "z": [
+        800,
+        880
+      ]
+    },
+    {
+      "id": "hinge_2a",
+      "kind": "box",
+      "material": "Hardware - Black",
+      "group": "Hardware",
+      "x": [
+        -90,
+        -65
+      ],
+      "y": [
+        -426,
+        -410
+      ],
+      "z": [
+        1120,
+        1180
+      ]
+    },
+    {
+      "id": "hinge_2b",
+      "kind": "box",
+      "material": "Hardware - Black",
+      "group": "Hardware",
+      "x": [
+        -90,
+        -65
+      ],
+      "y": [
+        -426,
+        -410
+      ],
+      "z": [
+        520,
+        580
+      ]
+    },
+    {
+      "id": "e_stop",
+      "kind": "cylinder",
+      "material": "Plastic - Red",
+      "group": "Control panel",
+      "axis": "y",
+      "center": [
+        120,
+        1080
+      ],
+      "radius": 22,
+      "range": [
+        -432,
+        -416
+      ]
+    },
+    {
+      "id": "e_stop_bezel",
+      "kind": "box",
+      "material": "Hardware - Black",
+      "group": "Control panel",
+      "x": [
+        85,
+        155
+      ],
+      "y": [
+        -420,
+        -416
+      ],
+      "z": [
+        1045,
+        1115
+      ]
+    },
+    {
+      "id": "inspection_frame",
+      "kind": "box",
+      "material": "Hardware - Black",
+      "group": "Control panel",
+      "x": [
+        120,
+        230
+      ],
+      "y": [
+        -422,
+        -416
+      ],
+      "z": [
+        560,
+        720
+      ]
+    },
+    {
+      "id": "inspection_glass",
+      "kind": "box",
+      "material": "Glass - Tinted Blue",
+      "group": "Control panel",
+      "x": [
+        135,
+        215
+      ],
+      "y": [
+        -424,
+        -422
+      ],
+      "z": [
+        575,
+        705
+      ]
+    },
+    {
+      "id": "louvre_frame",
+      "kind": "box",
+      "material": "Painted Steel - Yellow",
+      "group": "Louvres",
+      "x": [
+        1000,
+        1006
+      ],
+      "y": [
+        -300,
+        330
+      ],
+      "z": [
+        400,
+        1150
+      ]
+    },
+    {
+      "id": "louvre_1",
+      "kind": "extrude",
+      "material": "Painted Steel - Yellow",
+      "group": "Louvres",
+      "plane": "xz",
+      "profile": [
+        [
+          990,
+          420
+        ],
+        [
+          1012,
+          444
+        ],
+        [
+          1012,
+          454
+        ],
+        [
+          990,
+          430
+        ]
+      ],
+      "range": [
+        -285,
+        315
+      ]
+    },
+    {
+      "id": "louvre_2",
+      "kind": "extrude",
+      "material": "Painted Steel - Yellow",
+      "group": "Louvres",
+      "plane": "xz",
+      "profile": [
+        [
+          990,
+          510
+        ],
+        [
+          1012,
+          534
+        ],
+        [
+          1012,
+          544
+        ],
+        [
+          990,
+          520
+        ]
+      ],
+      "range": [
+        -285,
+        315
+      ]
+    },
+    {
+      "id": "louvre_3",
+      "kind": "extrude",
+      "material": "Painted Steel - Yellow",
+      "group": "Louvres",
+      "plane": "xz",
+      "profile": [
+        [
+          990,
+          600
+        ],
+        [
+          1012,
+          624
+        ],
+        [
+          1012,
+          634
+        ],
+        [
+          990,
+          610
+        ]
+      ],
+      "range": [
+        -285,
+        315
+      ]
+    },
+    {
+      "id": "louvre_4",
+      "kind": "extrude",
+      "material": "Painted Steel - Yellow",
+      "group": "Louvres",
+      "plane": "xz",
+      "profile": [
+        [
+          990,
+          690
+        ],
+        [
+          1012,
+          714
+        ],
+        [
+          1012,
+          724
+        ],
+        [
+          990,
+          700
+        ]
+      ],
+      "range": [
+        -285,
+        315
+      ]
+    },
+    {
+      "id": "louvre_5",
+      "kind": "extrude",
+      "material": "Painted Steel - Yellow",
+      "group": "Louvres",
+      "plane": "xz",
+      "profile": [
+        [
+          990,
+          780
+        ],
+        [
+          1012,
+          804
+        ],
+        [
+          1012,
+          814
+        ],
+        [
+          990,
+          790
+        ]
+      ],
+      "range": [
+        -285,
+        315
+      ]
+    },
+    {
+      "id": "louvre_6",
+      "kind": "extrude",
+      "material": "Painted Steel - Yellow",
+      "group": "Louvres",
+      "plane": "xz",
+      "profile": [
+        [
+          990,
+          870
+        ],
+        [
+          1012,
+          894
+        ],
+        [
+          1012,
+          904
+        ],
+        [
+          990,
+          880
+        ]
+      ],
+      "range": [
+        -285,
+        315
+      ]
+    },
+    {
+      "id": "louvre_7",
+      "kind": "extrude",
+      "material": "Painted Steel - Yellow",
+      "group": "Louvres",
+      "plane": "xz",
+      "profile": [
+        [
+          990,
+          960
+        ],
+        [
+          1012,
+          984
+        ],
+        [
+          1012,
+          994
+        ],
+        [
+          990,
+          970
+        ]
+      ],
+      "range": [
+        -285,
+        315
+      ]
+    },
+    {
+      "id": "louvre_8",
+      "kind": "extrude",
+      "material": "Painted Steel - Yellow",
+      "group": "Louvres",
+      "plane": "xz",
+      "profile": [
+        [
+          990,
+          1050
+        ],
+        [
+          1012,
+          1074
+        ],
+        [
+          1012,
+          1084
+        ],
+        [
+          990,
+          1060
+        ]
+      ],
+      "range": [
+        -285,
+        315
+      ]
+    },
+    {
+      "id": "end_window_frame",
+      "kind": "extrude",
+      "material": "Hardware - Black",
+      "group": "Control window",
+      "plane": "yz",
+      "profile": [
+        [
+          -390,
+          1000,
+          30
+        ],
+        [
+          -150,
+          1000,
+          30
+        ],
+        [
+          -150,
+          1290,
+          30
+        ],
+        [
+          -390,
+          1290,
+          30
+        ]
+      ],
+      "range": [
+        1000,
+        1008
+      ]
+    },
+    {
+      "id": "end_window_glass",
+      "kind": "extrude",
+      "material": "Glass - Tinted Blue",
+      "group": "Control window",
+      "plane": "yz",
+      "profile": [
+        [
+          -375,
+          1015,
+          22
+        ],
+        [
+          -165,
+          1015,
+          22
+        ],
+        [
+          -165,
+          1275,
+          22
+        ],
+        [
+          -375,
+          1275,
+          22
+        ]
+      ],
+      "range": [
+        1008,
+        1011
+      ]
+    },
+    {
+      "id": "exhaust_flange",
+      "kind": "cylinder",
+      "material": "Steel - Galvanised",
+      "group": "Exhaust",
+      "axis": "z",
+      "center": [
+        -350,
+        120
+      ],
+      "radius": 75,
+      "range": [
+        1335,
+        1345
+      ]
+    },
+    {
+      "id": "exhaust_pipe",
+      "kind": "cylinder",
+      "material": "Steel - Galvanised",
+      "group": "Exhaust",
+      "axis": "z",
+      "center": [
+        -350,
+        120
+      ],
+      "radius": 45,
+      "range": [
+        1345,
+        1420
+      ]
+    },
+    {
+      "id": "exhaust_cap",
+      "kind": "revolve",
+      "material": "Steel - Galvanised",
+      "group": "Exhaust",
+      "center": [
+        -350,
+        120
+      ],
+      "profile": [
+        [
+          0,
+          1420
+        ],
+        [
+          62,
+          1420
+        ],
+        [
+          62,
+          1432
+        ],
+        [
+          0,
+          1455
+        ]
+      ]
+    }
+  ],
+  "types": [
+    {
+      "name": "2030x850x1335",
+      "values": {}
+    }
+  ]
+}

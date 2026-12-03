@@ -1,0 +1,226 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net.Http;
+using System.Reflection;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading.Tasks;
+
+namespace FamilyForge.Setup
+{
+    /// <summary>Installs and removes the add-in per Revit year, from the payload embedded in this exe.</summary>
+    public static class SetupCore
+    {
+        public static readonly string[] SupportedYears = { "2022", "2023", "2024", "2025", "2026" };
+
+        /// <summary>Zip entry names may use '\' (zips made by Windows PowerShell 5.1): treat both separators the same.</summary>
+        public static string Norm(string name) => name.Replace('\\', '/');
+
+        public static ZipArchive OpenPayload()
+        {
+            var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip");
+            if (s == null) throw new InvalidOperationException("This installer has no add-in files inside. Rebuild it with make-installer.cmd.");
+            return new ZipArchive(s, ZipArchiveMode.Read);
+        }
+
+        public static List<string> PayloadYears(ZipArchive zip) =>
+            zip.Entries.Select(e => Norm(e.FullName).Split('/')[0]).Where(n => Regex.IsMatch(n, @"^\d{4}$")).Distinct().OrderBy(n => n).ToList();
+
+        public static string AppData()
+        {
+            var env = Environment.GetEnvironmentVariable("APPDATA");
+            return !string.IsNullOrEmpty(env) ? env : Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        }
+        public static string AddinsFolder(string year) => Path.Combine(AppData(), "Autodesk", "Revit", "Addins", year);
+
+        /// <summary>Revit counts as installed when its program folder exists (Revit.exe), or the user's add-ins folder for that year does.</summary>
+        public static bool RevitFound(string year)
+        {
+            var pf = Environment.GetEnvironmentVariable("ProgramFiles");
+            if (!string.IsNullOrEmpty(pf) && File.Exists(Path.Combine(pf, "Autodesk", "Revit " + year, "Revit.exe"))) return true;
+            return Directory.Exists(AddinsFolder(year));
+        }
+
+        public static bool FamilyForgeInstalled(string year) => File.Exists(Path.Combine(AddinsFolder(year), "FamilyForge.addin"));
+
+        public static bool RevitRunning() { try { return Process.GetProcessesByName("Revit").Length > 0; } catch { return false; } }
+
+        public static void InstallYear(ZipArchive zip, string year)
+        {
+            var addins = AddinsFolder(year);
+            var target = Path.Combine(addins, "FamilyForge");
+            var root = Path.GetFullPath(target) + Path.DirectorySeparatorChar;
+            Directory.CreateDirectory(target);
+            string manifest = null;
+            foreach (var e in zip.Entries)
+            {
+                var name = Norm(e.FullName);
+                if (!name.StartsWith(year + "/", StringComparison.Ordinal) || name.EndsWith("/")) continue;
+                var rel = name.Substring(year.Length + 1);
+                if (rel.Equals("FamilyForge.addin", StringComparison.OrdinalIgnoreCase)) { using (var r = new StreamReader(e.Open(), Encoding.UTF8)) manifest = r.ReadToEnd(); continue; }
+                var dest = Path.GetFullPath(Path.Combine(target, rel.Replace('/', Path.DirectorySeparatorChar)));
+                if (!dest.StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue;   // never write outside the add-in folder
+                Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                using (var src = e.Open()) using (var dst = File.Create(dest)) src.CopyTo(dst);
+            }
+            if (manifest == null) throw new InvalidOperationException("the add-in manifest for Revit " + year + " is missing from the installer");
+            var dll = Path.Combine(target, "FamilyForge.Revit.dll");
+            manifest = Regex.Replace(manifest, @"<Assembly>.*?</Assembly>", "<Assembly>" + System.Security.SecurityElement.Escape(dll) + "</Assembly>", RegexOptions.Singleline);
+            File.WriteAllText(Path.Combine(addins, "FamilyForge.addin"), manifest, new UTF8Encoding(false));
+        }
+
+        public static bool UninstallYear(string year)
+        {
+            var addins = AddinsFolder(year);
+            var manifest = Path.Combine(addins, "FamilyForge.addin");
+            var target = Path.Combine(addins, "FamilyForge");
+            bool any = false;
+            if (File.Exists(manifest)) { File.Delete(manifest); any = true; }
+            if (Directory.Exists(target)) { Directory.Delete(target, true); any = true; }
+            return any;
+        }
+    }
+
+    /// <summary>One AI provider FamilyForge can use. Kind is the AiProviderKind name written to settings.json.</summary>
+    public sealed class Provider
+    {
+        public string Kind, Title, Note, Exe, PathField, KeyField, KeyHint, InstallHint;
+        public string[] KnownPaths = new string[0];
+        public bool IsKey => KeyField != null;
+
+        public static readonly Provider[] All =
+        {
+            new Provider { Kind = "ClaudeCode", Title = "Claude Code", Note = "Your Claude subscription, through the Claude Code CLI", Exe = "claude", PathField = "ClaudePath",
+                KnownPaths = new[] { @"%USERPROFILE%\.local\bin\claude.exe", @"%APPDATA%\npm\claude.cmd", @"%LOCALAPPDATA%\Programs\claude\claude.exe" },
+                InstallHint = "Install Claude Code from claude.com/code, run 'claude' once and sign in, then check again." },
+            new Provider { Kind = "Codex", Title = "Codex (ChatGPT)", Note = "Your ChatGPT subscription, through the Codex CLI", Exe = "codex", PathField = "CodexPath",
+                KnownPaths = new[] { @"%APPDATA%\npm\codex.cmd", @"%USERPROFILE%\.local\bin\codex.exe" },
+                InstallHint = "Install with 'npm i -g @openai/codex', run 'codex' once and sign in with ChatGPT, then check again." },
+            new Provider { Kind = "Antigravity", Title = "Antigravity (Google)", Note = "Your Google account, through the Antigravity CLI", Exe = "agy", PathField = "AntigravityPath",
+                KnownPaths = new[] { @"%LOCALAPPDATA%\Programs\antigravity-cli\agy.exe", @"%USERPROFILE%\.local\bin\agy.exe", @"%APPDATA%\npm\agy.cmd" },
+                InstallHint = "Install the Antigravity CLI, run 'agy' once and sign in, then check again." },
+            new Provider { Kind = "AnthropicApi", Title = "Anthropic API key", Note = "Pay per use with your own key", KeyField = "AnthropicKeyProtected", KeyHint = "sk-ant-..." },
+            new Provider { Kind = "OpenAiApi", Title = "OpenAI API key", Note = "Pay per use with your own key", KeyField = "OpenAiKeyProtected", KeyHint = "sk-..." },
+        };
+    }
+
+    public sealed class CheckResult
+    {
+        public bool Ok; public string Message; public string Path;
+        public static CheckResult Good(string m, string path = null) => new CheckResult { Ok = true, Message = m, Path = path };
+        public static CheckResult Bad(string m) => new CheckResult { Ok = false, Message = m };
+    }
+
+    /// <summary>Checks that the chosen AI really works on this PC before FamilyForge is installed.</summary>
+    public static class AiCheck
+    {
+        public static string FindExe(Provider p)
+        {
+            foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(System.IO.Path.PathSeparator))
+            {
+                if (string.IsNullOrWhiteSpace(dir)) continue;
+                foreach (var ext in new[] { ".exe", ".cmd", ".bat" })
+                {
+                    try { var f = System.IO.Path.Combine(dir.Trim(), p.Exe + ext); if (File.Exists(f)) return f; } catch (ArgumentException) { }
+                }
+            }
+            foreach (var k in p.KnownPaths) { var f = Environment.ExpandEnvironmentVariables(k); if (File.Exists(f)) return f; }
+            return null;
+        }
+
+        /// <summary>A CLI: found on this PC and answers --version.</summary>
+        public static Task<CheckResult> CheckCliAsync(Provider p) => Task.Run(() =>
+        {
+            var exe = FindExe(p);
+            if (exe == null) return CheckResult.Bad("Not found on this PC. " + p.InstallHint);
+            try
+            {
+                bool script = exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || exe.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
+                var psi = new ProcessStartInfo(script ? "cmd.exe" : exe, script ? "/c \"\"" + exe + "\" --version\"" : "--version")
+                { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+                using (var proc = Process.Start(psi))
+                {
+                    var outTask = proc.StandardOutput.ReadToEndAsync();
+                    if (!proc.WaitForExit(20000)) { try { proc.Kill(); } catch { } return CheckResult.Bad("Found, but it did not answer. Run '" + p.Exe + "' once in a terminal and sign in."); }
+                    var text = (outTask.Result ?? "").Trim().Split('\n')[0].Trim();
+                    if (proc.ExitCode != 0) return CheckResult.Bad("Found, but it reported an error. Run '" + p.Exe + "' once in a terminal and sign in.");
+                    return CheckResult.Good("Ready" + (text.Length > 0 ? " · " + (text.Length > 40 ? text.Substring(0, 40) : text) : ""), exe);
+                }
+            }
+            catch (Exception e) { return CheckResult.Bad("Found, but could not start: " + e.Message); }
+        });
+
+        /// <summary>An API key: asks the provider for its model list, which only works with a valid key.</summary>
+        public static async Task<CheckResult> CheckKeyAsync(Provider p, string key)
+        {
+            key = (key ?? "").Trim();
+            if (key.Length < 20) return CheckResult.Bad("Paste your API key first.");
+            try
+            {
+                System.Net.ServicePointManager.SecurityProtocol |= System.Net.SecurityProtocolType.Tls12;
+                using (var http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) })
+                {
+                    var req = new HttpRequestMessage(HttpMethod.Get, p.Kind == "AnthropicApi" ? "https://api.anthropic.com/v1/models?limit=1" : "https://api.openai.com/v1/models");
+                    if (p.Kind == "AnthropicApi") { req.Headers.Add("x-api-key", key); req.Headers.Add("anthropic-version", "2023-06-01"); }
+                    else req.Headers.Add("Authorization", "Bearer " + key);
+                    var res = await http.SendAsync(req).ConfigureAwait(false);
+                    if (res.IsSuccessStatusCode) return CheckResult.Good("Key works");
+                    if ((int)res.StatusCode == 401 || (int)res.StatusCode == 403) return CheckResult.Bad("The key was refused. Check it and try again.");
+                    return CheckResult.Bad("The provider answered " + (int)res.StatusCode + ". Try again in a moment.");
+                }
+            }
+            catch (Exception e) { return CheckResult.Bad("Could not reach the provider: " + (e.InnerException?.Message ?? e.Message)); }
+        }
+    }
+
+    /// <summary>
+    /// Writes the chosen provider into %APPDATA%\FamilyForge\settings.json, keeping every other setting the user already has.
+    /// Keys are encrypted for this Windows user (DPAPI), the same way FamilyForge stores them.
+    /// </summary>
+    public static class SettingsWriter
+    {
+        public static string FilePath => Path.Combine(SetupCore.AppData(), "FamilyForge", "settings.json");
+
+        public static void Save(Provider p, string exePath, string key)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
+            string json = File.Exists(FilePath) ? File.ReadAllText(FilePath) : "{\n}";
+            if (!Regex.IsMatch(json, @"^\s*\{[\s\S]*\}\s*$")) json = "{\n}";
+            json = Set(json, "Provider", p.Kind);
+            json = Set(json, "Model", "");
+            if (p.PathField != null && exePath != null) json = Set(json, p.PathField, exePath);
+            if (p.KeyField != null && !string.IsNullOrWhiteSpace(key)) json = Set(json, p.KeyField, Protect(key.Trim()));
+            string tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, json, new UTF8Encoding(false));
+            if (File.Exists(FilePath)) File.Delete(FilePath);
+            File.Move(tmp, FilePath);
+        }
+
+        /// <summary>Set a top-level string field: replace it if present, otherwise add it after the opening brace.</summary>
+        public static string Set(string json, string field, string value)
+        {
+            var esc = Esc(value);
+            var rx = new Regex("(\"" + Regex.Escape(field) + "\"\\s*:\\s*)(\"(?:[^\"\\\\]|\\\\.)*\"|null|-?\\d+|true|false)");
+            if (rx.IsMatch(json)) return rx.Replace(json, m => m.Groups[1].Value + "\"" + esc + "\"", 1);
+            int i = json.IndexOf('{');
+            bool empty = Regex.IsMatch(json.Substring(i + 1), @"^\s*\}");
+            return json.Substring(0, i + 1) + "\n  \"" + field + "\": \"" + esc + "\"" + (empty ? "" : ",") + json.Substring(i + 1);
+        }
+
+        private static string Esc(string s) => s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+
+        private static string Protect(string plain)
+        {
+#if NETFRAMEWORK
+            var entropy = Encoding.UTF8.GetBytes("FamilyForge.v1");
+            return Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(Encoding.UTF8.GetBytes(plain), entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser));
+#else
+            return "TEST:" + plain;   // the real installer is .NET Framework; this only lets the logic be tested elsewhere
+#endif
+        }
+    }
+}

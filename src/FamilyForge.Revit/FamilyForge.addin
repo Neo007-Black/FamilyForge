@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- install.ps1 copies this to %APPDATA%\Autodesk\Revit\Addins\<version>\ and rewrites Assembly to the installed path. -->
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>FamilyForge</Name>
+    <Assembly>FamilyForge\FamilyForge.Revit.dll</Assembly>
+    <FullClassName>FamilyForge.Revit.App</FullClassName>
+    <ClientId>6F0B7A43-2E1D-4C67-9A4B-6C1F2E9D8A51</ClientId>
+    <VendorId>FFRG</VendorId>
+    <VendorDescription>FamilyForge — AI family creator for Revit</VendorDescription>
+  </AddIn>
+</RevitAddIns>
