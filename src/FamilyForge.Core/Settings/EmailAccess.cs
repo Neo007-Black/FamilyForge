@@ -27,7 +27,7 @@ namespace FamilyForge.Core.Settings
         /// Paste your deployed Google Apps Script Web App URL here before building FamilyForge-Setup.exe.
         /// When empty (and no override in settings.json), FamilyForge runs in open local/dev mode without an email gate.
         /// </summary>
-        public const string DefaultEndpoint = "";
+        public const string DefaultEndpoint = "https://script.google.com/macros/s/AKfycbzV1n4esTYj2BJcggEUFII2EbHOhiew01ebSTHz105OVPb2JCiBq5a6Pp1iOj7cD7AV/exec";
         public const int OfflineGraceDays = 7;
 
         private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
