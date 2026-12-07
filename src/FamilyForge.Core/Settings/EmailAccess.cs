@@ -1,5 +1,6 @@
 using System;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,28 +15,47 @@ namespace FamilyForge.Core.Settings
         [JsonProperty("signedIn")] public bool SignedIn { get; set; }
         [JsonProperty("email")] public string Email { get; set; } = "";
         [JsonProperty("expires")] public string Expires { get; set; } = "";
+        [JsonProperty("deviceName")] public string DeviceName { get; set; } = "";
         [JsonProperty("message")] public string Message { get; set; } = "";
     }
 
     /// <summary>
-    /// Email sign-in &amp; admin allowlist check backed by a free Google Sheets + Apps Script Web App.
+    /// Email sign-in, single-device session lock &amp; admin allowlist check backed by Google Sheets + Apps Script.
     /// Verified session state is stored DPAPI-encrypted in AppSettings.AccessTokenProtected.
     /// </summary>
     public static class EmailAccess
     {
-        /// <summary>
-        /// Paste your deployed Google Apps Script Web App URL here before building FamilyForge-Setup.exe.
-        /// When empty (and no override in settings.json), FamilyForge runs in open local/dev mode without an email gate.
-        /// </summary>
         public const string DefaultEndpoint = "https://script.google.com/macros/s/AKfycbzV1n4esTYj2BJcggEUFII2EbHOhiew01ebSTHz105OVPb2JCiBq5a6Pp1iOj7cD7AV/exec";
+        public const string AppKey = "FF2_9f8a7c6e4d2b1a0987654321fedcba98";
         public const int OfflineGraceDays = 7;
 
         private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+        private static string _cachedDeviceId;
 
         public static string Endpoint(AppSettings s) =>
             !string.IsNullOrWhiteSpace(s?.AuthEndpoint) ? s.AuthEndpoint.Trim() : DefaultEndpoint;
 
         public static bool IsRequired(AppSettings s) => !string.IsNullOrWhiteSpace(Endpoint(s));
+
+        public static string GetDeviceId(AppSettings s)
+        {
+            if (!string.IsNullOrWhiteSpace(_cachedDeviceId)) return _cachedDeviceId;
+            if (!string.IsNullOrWhiteSpace(s?.DeviceId))
+            {
+                _cachedDeviceId = s.DeviceId.Trim();
+                return _cachedDeviceId;
+            }
+            string raw = Environment.MachineName + "|" + Environment.UserName + "|" + Guid.NewGuid().ToString("N");
+            using (var sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(raw));
+                var sb = new StringBuilder(32);
+                for (int i = 0; i < 16; i++) sb.Append(hash[i].ToString("x2"));
+                _cachedDeviceId = sb.ToString();
+            }
+            if (s != null) { s.DeviceId = _cachedDeviceId; try { s.Save(); } catch { } }
+            return _cachedDeviceId;
+        }
 
         public static AccessStatus GetStatus(AppSettings s)
         {
@@ -43,8 +63,12 @@ namespace FamilyForge.Core.Settings
                 return new AccessStatus { Required = false, SignedIn = true, Message = "Open mode (no email gate configured)." };
 
             var tok = s.ReadAccessToken();
-            if (tok == null || string.IsNullOrWhiteSpace(tok.Email))
+            if (tok == null || string.IsNullOrWhiteSpace(tok.Email) || string.IsNullOrWhiteSpace(tok.SessionToken))
                 return new AccessStatus { Required = true, SignedIn = false, Message = "Sign in with an approved email." };
+
+            string devId = GetDeviceId(s);
+            if (!string.IsNullOrWhiteSpace(tok.DeviceId) && !string.Equals(tok.DeviceId, devId, StringComparison.OrdinalIgnoreCase))
+                return new AccessStatus { Required = true, SignedIn = false, Email = tok.Email, Message = "Session belongs to another device. Please sign in again." };
 
             if (!string.IsNullOrWhiteSpace(tok.Expires) && DateTime.TryParse(tok.Expires, out var exp) && DateTime.UtcNow.Date > exp.Date)
                 return new AccessStatus { Required = true, SignedIn = false, Email = tok.Email, Expires = tok.Expires, Message = "Access expired. Contact the admin." };
@@ -52,7 +76,15 @@ namespace FamilyForge.Core.Settings
             if ((DateTime.UtcNow - tok.VerifiedUtc).TotalDays > OfflineGraceDays)
                 return new AccessStatus { Required = true, SignedIn = false, Email = tok.Email, Expires = tok.Expires, Message = "Session check expired. Re-verify online." };
 
-            return new AccessStatus { Required = true, SignedIn = true, Email = tok.Email, Expires = tok.Expires, Message = "Signed in." };
+            return new AccessStatus
+            {
+                Required = true,
+                SignedIn = true,
+                Email = tok.Email,
+                Expires = tok.Expires,
+                DeviceName = Environment.MachineName,
+                Message = "Signed in.",
+            };
         }
 
         public static void EnsureAllowed(AppSettings s)
@@ -62,6 +94,20 @@ namespace FamilyForge.Core.Settings
                 throw new InvalidOperationException(st.Message);
         }
 
+        public static async Task<AccessStatus> EnsureAllowedLiveAsync(AppSettings s, CancellationToken ct = default)
+        {
+            EnsureAllowed(s);
+            if (!IsRequired(s)) return GetStatus(s);
+            var tok = s.ReadAccessToken();
+            if (tok != null && (DateTime.UtcNow - tok.VerifiedUtc).TotalMinutes >= 3)
+            {
+                var st = await RefreshCheckAsync(s, ct).ConfigureAwait(false);
+                if (st.Required && !st.SignedIn) throw new InvalidOperationException(st.Message);
+                return st;
+            }
+            return GetStatus(s);
+        }
+
         public static async Task<AccessStatus> RequestCodeAsync(AppSettings s, string email, CancellationToken ct = default)
         {
             string url = Endpoint(s);
@@ -69,7 +115,14 @@ namespace FamilyForge.Core.Settings
             email = (email ?? "").Trim().ToLowerInvariant();
             if (!email.Contains("@") || !email.Contains(".")) throw new InvalidOperationException("Enter a valid email address.");
 
-            var res = await PostAsync(url, new JObject { ["action"] = "requestCode", ["email"] = email }, ct).ConfigureAwait(false);
+            var res = await PostAsync(url, new JObject
+            {
+                ["appKey"] = AppKey,
+                ["action"] = "requestCode",
+                ["email"] = email,
+                ["deviceId"] = GetDeviceId(s),
+                ["deviceName"] = Environment.MachineName,
+            }, ct).ConfigureAwait(false);
             bool ok = (bool?)res["ok"] ?? false;
             string msg = (string)res["message"] ?? (ok ? "Verification code sent." : "Request denied.");
             if (!ok) throw new InvalidOperationException(msg);
@@ -84,13 +137,32 @@ namespace FamilyForge.Core.Settings
             code = (code ?? "").Trim();
             if (string.IsNullOrWhiteSpace(code)) throw new InvalidOperationException("Enter the 6-digit verification code from your email.");
 
-            var res = await PostAsync(url, new JObject { ["action"] = "verifyCode", ["email"] = email, ["code"] = code }, ct).ConfigureAwait(false);
+            string devId = GetDeviceId(s);
+            var res = await PostAsync(url, new JObject
+            {
+                ["appKey"] = AppKey,
+                ["action"] = "verifyCode",
+                ["email"] = email,
+                ["code"] = code,
+                ["deviceId"] = devId,
+                ["deviceName"] = Environment.MachineName,
+            }, ct).ConfigureAwait(false);
             bool ok = (bool?)res["ok"] ?? false;
             string msg = (string)res["message"] ?? (ok ? "Signed in." : "Verification failed.");
             if (!ok) throw new InvalidOperationException(msg);
 
             string exp = (string)res["expires"] ?? "";
-            s.WriteAccessToken(new AccessToken { Email = email, Expires = exp, VerifiedUtc = DateTime.UtcNow });
+            string token = (string)res["sessionToken"] ?? "";
+            if (string.IsNullOrWhiteSpace(token)) throw new InvalidOperationException("Server did not issue a session token.");
+
+            s.WriteAccessToken(new AccessToken
+            {
+                Email = email,
+                Expires = exp,
+                DeviceId = devId,
+                SessionToken = token,
+                VerifiedUtc = DateTime.UtcNow,
+            });
             s.Save();
             return GetStatus(s);
         }
@@ -99,17 +171,32 @@ namespace FamilyForge.Core.Settings
         {
             if (!IsRequired(s)) return GetStatus(s);
             var tok = s.ReadAccessToken();
-            if (tok == null || string.IsNullOrWhiteSpace(tok.Email)) return GetStatus(s);
+            if (tok == null || string.IsNullOrWhiteSpace(tok.Email) || string.IsNullOrWhiteSpace(tok.SessionToken))
+                return GetStatus(s);
 
             try
             {
-                var res = await PostAsync(Endpoint(s), new JObject { ["action"] = "check", ["email"] = tok.Email }, ct).ConfigureAwait(false);
+                var res = await PostAsync(Endpoint(s), new JObject
+                {
+                    ["appKey"] = AppKey,
+                    ["action"] = "check",
+                    ["email"] = tok.Email,
+                    ["deviceId"] = GetDeviceId(s),
+                    ["deviceName"] = Environment.MachineName,
+                    ["sessionToken"] = tok.SessionToken,
+                }, ct).ConfigureAwait(false);
                 bool ok = (bool?)res["ok"] ?? false;
                 if (!ok)
                 {
                     s.WriteAccessToken(null);
                     s.Save();
-                    return new AccessStatus { Required = true, SignedIn = false, Email = tok.Email, Message = (string)res["message"] ?? "Access revoked by admin." };
+                    return new AccessStatus
+                    {
+                        Required = true,
+                        SignedIn = false,
+                        Email = tok.Email,
+                        Message = (string)res["message"] ?? "Access revoked or signed in on another device.",
+                    };
                 }
                 tok.VerifiedUtc = DateTime.UtcNow;
                 tok.Expires = (string)res["expires"] ?? tok.Expires;
@@ -124,8 +211,24 @@ namespace FamilyForge.Core.Settings
             }
         }
 
-        public static void SignOut(AppSettings s)
+        public static async Task SignOutAsync(AppSettings s, CancellationToken ct = default)
         {
+            var tok = s.ReadAccessToken();
+            if (tok != null && !string.IsNullOrWhiteSpace(tok.Email) && !string.IsNullOrWhiteSpace(tok.SessionToken) && IsRequired(s))
+            {
+                try
+                {
+                    await PostAsync(Endpoint(s), new JObject
+                    {
+                        ["appKey"] = AppKey,
+                        ["action"] = "signOut",
+                        ["email"] = tok.Email,
+                        ["deviceId"] = GetDeviceId(s),
+                        ["sessionToken"] = tok.SessionToken,
+                    }, ct).ConfigureAwait(false);
+                }
+                catch { /* best effort */ }
+            }
             s.WriteAccessToken(null);
             s.Save();
         }
@@ -150,6 +253,8 @@ namespace FamilyForge.Core.Settings
     {
         [JsonProperty("email")] public string Email { get; set; } = "";
         [JsonProperty("expires")] public string Expires { get; set; } = "";
+        [JsonProperty("deviceId")] public string DeviceId { get; set; } = "";
+        [JsonProperty("sessionToken")] public string SessionToken { get; set; } = "";
         [JsonProperty("verifiedUtc")] public DateTime VerifiedUtc { get; set; }
     }
 }

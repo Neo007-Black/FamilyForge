@@ -37,6 +37,8 @@ namespace FamilyForge.Core.Settings
         public string AuthEndpoint { get; set; } = "";
         /// <summary>DPAPI-encrypted verified email session token.</summary>
         public string AccessTokenProtected { get; set; } = "";
+        /// <summary>Stable per-device identifier for single-device session enforcement.</summary>
+        public string DeviceId { get; set; } = "";
 
         /// <summary>How long the last design runs took (seconds), newest last: used to show an estimate while the AI works.</summary>
         public System.Collections.Generic.List<int> RecentDesignSeconds { get; set; } = new System.Collections.Generic.List<int>();

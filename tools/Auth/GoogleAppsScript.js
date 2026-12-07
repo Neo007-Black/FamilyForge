@@ -1,19 +1,34 @@
-// FamilyForge — Google Apps Script for Registration Website, Email Sign-In & Admin Approval
-// Attach this script to a Google Sheet (Extensions -> Apps Script), then Deploy -> New deployment -> Web app
-// Execute as: Me | Who has access: Anyone
+// FamilyForge — Google Apps Script for Registration Website, Email Sign-In & Single-Device Session Lock
+// Attach this script to a Google Sheet (Extensions -> Apps Script), then Deploy -> Manage deployments -> New version
 
 const SHEET_NAME = 'Users';
 const CODE_TTL_MINUTES = 10;
+const MAX_CODE_ATTEMPTS = 5;
+const APP_KEY = 'FF2_9f8a7c6e4d2b1a0987654321fedcba98';
+const DOWNLOAD_URL = 'https://github.com/Neo007-Black/FamilyForge-Download/releases/latest/download/FamilyForge-Setup.exe';
 
+// Columns:
+// 1:Email | 2:Approved | 3:Expires | 4:Code | 5:CodeExpires | 6:LastSeen | 7:Note | 8:DeviceId | 9:DeviceName | 10:SessionToken | 11:FailedAttempts
 function getOrCreateSheet() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   let sh = ss.getSheetByName(SHEET_NAME);
   if (!sh) {
     sh = ss.insertSheet(SHEET_NAME);
-    sh.appendRow(['Email', 'Approved', 'Expires', 'Code', 'CodeExpires', 'LastSeen', 'Note']);
-    sh.getRange(1, 1, 1, 7).setFontWeight('bold');
+    sh.appendRow(['Email', 'Approved', 'Expires', 'Code', 'CodeExpires', 'LastSeen', 'Note', 'DeviceId', 'DeviceName', 'SessionToken', 'FailedAttempts']);
+    sh.getRange(1, 1, 1, 11).setFontWeight('bold');
+  } else if (sh.getLastColumn() < 11) {
+    const headers = ['Email', 'Approved', 'Expires', 'Code', 'CodeExpires', 'LastSeen', 'Note', 'DeviceId', 'DeviceName', 'SessionToken', 'FailedAttempts'];
+    for (let c = 1; c <= 11; c++) {
+      if (!sh.getRange(1, c).getValue()) sh.getRange(1, c).setValue(headers[c - 1]).setFontWeight('bold');
+    }
   }
   return sh;
+}
+
+// Prevent Google Sheets formula injection (=, +, -, @)
+function safeCell(v) {
+  const s = String(v || '').trim();
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
 }
 
 function findRowByEmail(sh, email) {
@@ -42,6 +57,16 @@ function isApprovedRow(sh, row) {
   return { ok: true, expires: exp ? Utilities.formatDate(exp instanceof Date ? exp : new Date(String(exp)), Session.getScriptTimeZone(), 'yyyy-MM-dd') : '' };
 }
 
+function isRateLimited(key, limit, seconds) {
+  try {
+    const cache = CacheService.getScriptCache();
+    const cur = Number(cache.get(key) || '0');
+    if (cur >= limit) return true;
+    cache.put(key, String(cur + 1), seconds);
+  } catch (e) { /* cache optional */ }
+  return false;
+}
+
 function jsonOut(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
@@ -56,18 +81,25 @@ function doGet() {
 }
 
 function registerUser(data) {
+  // Anti-bot honeypot & minimum fill time check
+  if (data && String(data.hp || '').trim() !== '') return { ok: false, message: 'Submission rejected.' };
+  if (data && Number(data.elapsedMs || 0) < 1500) return { ok: false, message: 'Please wait a moment before submitting.' };
+
+  const name = String((data && data.name) || '').trim().slice(0, 120);
+  const email = String((data && data.email) || '').trim().toLowerCase().slice(0, 160);
+  const company = String((data && data.company) || '').trim().slice(0, 120);
+  const revit = String((data && data.revit) || '').trim().slice(0, 60);
+  const note = String((data && data.note) || '').trim().slice(0, 300);
+
+  if (!name) return { ok: false, message: 'Please enter your full name.' };
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, message: 'Please enter a valid email address.' };
+  if (isRateLimited('reg_' + email, 3, 600) || isRateLimited('reg_global', 40, 300)) {
+    return { ok: false, message: 'Too many requests. Please try again in a few minutes.' };
+  }
+
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
-    const name = String((data && data.name) || '').trim();
-    const email = String((data && data.email) || '').trim().toLowerCase();
-    const company = String((data && data.company) || '').trim();
-    const revit = String((data && data.revit) || '').trim();
-    const note = String((data && data.note) || '').trim();
-
-    if (!name) return { ok: false, message: 'Please enter your full name.' };
-    if (!email || email.indexOf('@') < 1 || email.indexOf('.') < 1) return { ok: false, message: 'Please enter a valid email address.' };
-
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const sh = getOrCreateSheet();
     const row = findRowByEmail(sh, email);
@@ -75,16 +107,18 @@ function registerUser(data) {
     if (row > 0) {
       const st = isApprovedRow(sh, row);
       if (st.ok) {
-        return {
-          ok: true,
-          alreadyApproved: true,
-          message: 'Your email (' + email + ') is already approved! Open Revit -> FamilyForge -> Family Creator and sign in with your email.'
-        };
+      return {
+        ok: true,
+        alreadyApproved: true,
+        downloadUrl: DOWNLOAD_URL,
+        message: 'Your email (' + email + ') is already approved! Download FamilyForge below, install it, and sign in inside Revit.'
+      };
       }
       sh.getRange(row, 6).setValue(new Date());
       return {
         ok: true,
-        message: 'Your registration for ' + email + ' is already recorded and pending admin approval.'
+        downloadUrl: DOWNLOAD_URL,
+        message: 'Your registration for ' + email + ' is already recorded and pending admin approval. You can download the installer below while you wait.'
       };
     }
 
@@ -94,7 +128,7 @@ function registerUser(data) {
       note
     ].filter(Boolean).join(' · ');
 
-    sh.appendRow([email, false, '', '', '', new Date(), 'Registered: ' + details]);
+    sh.appendRow([safeCell(email), false, '', '', '', new Date(), safeCell('Registered: ' + details), '', '', '', 0]);
 
     try {
       const adminEmail = Session.getEffectiveUser().getEmail();
@@ -115,7 +149,8 @@ function registerUser(data) {
 
     return {
       ok: true,
-      message: 'Request submitted for ' + email + '! Once the admin approves your email, you can sign in inside Revit.'
+      downloadUrl: DOWNLOAD_URL,
+      message: 'Request submitted for ' + email + '! Download the installer below — once the admin approves your email, you can sign in inside Revit.'
     };
   } catch (err) {
     return { ok: false, message: String(err) };
@@ -131,16 +166,25 @@ function doPost(e) {
   lock.waitLock(10000);
   try {
     const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (String(body.appKey || '') !== APP_KEY) return jsonOut({ ok: false, message: 'Unauthorized client.' });
+
     const action = String(body.action || '').trim();
     const email = String(body.email || '').trim().toLowerCase();
-    if (!email || email.indexOf('@') < 1) return jsonOut({ ok: false, message: 'Enter a valid email address.' });
+    const deviceId = String(body.deviceId || '').trim().slice(0, 128);
+    const deviceName = String(body.deviceName || '').trim().slice(0, 80);
+    const sessionToken = String(body.sessionToken || '').trim().slice(0, 128);
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return jsonOut({ ok: false, message: 'Enter a valid email address.' });
 
     const sh = getOrCreateSheet();
     const row = findRowByEmail(sh, email);
 
     if (action === 'requestCode') {
+      if (isRateLimited('otp_' + email, 5, 600)) {
+        return jsonOut({ ok: false, message: 'Too many code requests. Please wait a few minutes.' });
+      }
       if (row < 0) {
-        sh.appendRow([email, false, '', '', '', new Date(), 'Requested access']);
+        sh.appendRow([safeCell(email), false, '', '', '', new Date(), 'Requested access', '', '', '', 0]);
         return jsonOut({ ok: false, message: 'Access request recorded. Ask the admin to approve your email in the sheet.' });
       }
       const st = isApprovedRow(sh, row);
@@ -150,10 +194,13 @@ function doPost(e) {
       const exp = new Date(Date.now() + CODE_TTL_MINUTES * 60 * 1000);
       sh.getRange(row, 4).setValue(code);
       sh.getRange(row, 5).setValue(exp);
+      sh.getRange(row, 11).setValue(0);
       MailApp.sendEmail({
         to: email,
         subject: 'FamilyForge verification code: ' + code,
-        body: 'Your FamilyForge sign-in code is: ' + code + '\n\nThis code expires in ' + CODE_TTL_MINUTES + ' minutes.'
+        body: 'Your FamilyForge sign-in code is: ' + code +
+              (deviceName ? '\nDevice: ' + deviceName : '') +
+              '\n\nNote: Signing in on a new device automatically signs out any other device using this email.\nThis code expires in ' + CODE_TTL_MINUTES + ' minutes.'
       });
       return jsonOut({ ok: true, message: 'Verification code sent to ' + email + '.' });
     }
@@ -162,25 +209,70 @@ function doPost(e) {
       if (row < 0) return jsonOut({ ok: false, message: 'Email not found.' });
       const st = isApprovedRow(sh, row);
       if (!st.ok) return jsonOut({ ok: false, message: st.reason });
+      if (!deviceId) return jsonOut({ ok: false, message: 'Missing device identifier.' });
 
       const code = String(body.code || '').trim();
       const savedCode = String(sh.getRange(row, 4).getValue() || '').trim();
       const savedExp = sh.getRange(row, 5).getValue();
-      if (!savedCode || code !== savedCode) return jsonOut({ ok: false, message: 'Invalid verification code.' });
+      const fails = Number(sh.getRange(row, 11).getValue() || 0);
+
+      if (fails >= MAX_CODE_ATTEMPTS) {
+        sh.getRange(row, 4).setValue('');
+        sh.getRange(row, 5).setValue('');
+        return jsonOut({ ok: false, message: 'Too many wrong attempts. Request a new code.' });
+      }
+      if (!savedCode || code !== savedCode) {
+        sh.getRange(row, 11).setValue(fails + 1);
+        return jsonOut({ ok: false, message: 'Invalid verification code.' });
+      }
       if (savedExp instanceof Date && new Date() > savedExp) return jsonOut({ ok: false, message: 'Code expired. Request a new code.' });
 
+      // Single-device lock: overwrite active DeviceId + SessionToken so any previous PC is signed out.
+      const newToken = Utilities.getUuid().replace(/-/g, '');
       sh.getRange(row, 4).setValue('');
       sh.getRange(row, 5).setValue('');
       sh.getRange(row, 6).setValue(new Date());
-      return jsonOut({ ok: true, email: email, expires: st.expires, message: 'Signed in.' });
+      sh.getRange(row, 8).setValue(safeCell(deviceId));
+      sh.getRange(row, 9).setValue(safeCell(deviceName || 'Windows PC'));
+      sh.getRange(row, 10).setValue(newToken);
+      sh.getRange(row, 11).setValue(0);
+
+      return jsonOut({ ok: true, email: email, expires: st.expires, sessionToken: newToken, message: 'Signed in.' });
     }
 
     if (action === 'check') {
       if (row < 0) return jsonOut({ ok: false, message: 'Email is no longer on the approved list.' });
       const st = isApprovedRow(sh, row);
       if (!st.ok) return jsonOut({ ok: false, message: st.reason });
+
+      const activeDevice = String(sh.getRange(row, 8).getValue() || '').trim();
+      const activeName = String(sh.getRange(row, 9).getValue() || '').trim();
+      const activeToken = String(sh.getRange(row, 10).getValue() || '').trim();
+
+      if (!activeDevice || !activeToken) {
+        return jsonOut({ ok: false, message: 'Session ended. Please sign in again.' });
+      }
+      if (deviceId !== activeDevice || sessionToken !== activeToken) {
+        return jsonOut({
+          ok: false,
+          message: 'Signed out: this email is active on another device' + (activeName ? ' (' + activeName + ')' : '') + '. Only one device can be signed in at a time.'
+        });
+      }
+
       sh.getRange(row, 6).setValue(new Date());
       return jsonOut({ ok: true, email: email, expires: st.expires });
+    }
+
+    if (action === 'signOut') {
+      if (row > 0) {
+        const activeToken = String(sh.getRange(row, 10).getValue() || '').trim();
+        if (sessionToken && sessionToken === activeToken) {
+          sh.getRange(row, 8).setValue('');
+          sh.getRange(row, 9).setValue('');
+          sh.getRange(row, 10).setValue('');
+        }
+      }
+      return jsonOut({ ok: true });
     }
 
     return jsonOut({ ok: false, message: 'Unknown action.' });
@@ -223,6 +315,7 @@ const REGISTER_HTML = `<!doctype html>
     border: 1px solid var(--line2); border-radius: 9px; padding: 10px 12px; outline: none;
   }
   input:focus, textarea:focus { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(201,169,110,0.14); }
+  .hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; }
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 8px; border: 1px solid var(--line2); background: var(--input); cursor: pointer; font-size: 12.5px; color: var(--soft); user-select: none; }
   .chip input { width: auto; accent-color: var(--gold); margin: 0; }
@@ -235,6 +328,13 @@ const REGISTER_HTML = `<!doctype html>
   .msg { margin-top: 14px; padding: 10px 12px; border-radius: 9px; font-size: 13px; display: none; }
   .msg.ok { display: block; color: var(--ok); background: rgba(143,196,165,0.1); border: 1px solid rgba(143,196,165,0.35); }
   .msg.err { display: block; color: var(--err); background: rgba(229,139,139,0.1); border: 1px solid rgba(229,139,139,0.35); }
+  .dl-box { margin-top: 12px; display: none; }
+  .dl-box.show { display: block; }
+  .dl-btn {
+    display: block; text-align: center; text-decoration: none; padding: 11px 16px; border-radius: 10px;
+    border: 1px solid var(--gold); color: var(--gold2); background: rgba(201,169,110,0.12); font-weight: 600; font-size: 13.5px;
+  }
+  .dl-btn:hover { background: rgba(201,169,110,0.22); }
   .foot { margin-top: 18px; text-align: center; font-size: 11.5px; color: var(--muted); }
 </style>
 </head>
@@ -252,17 +352,18 @@ const REGISTER_HTML = `<!doctype html>
       </div>
     </div>
     <h1>Request Access</h1>
-    <p class="lead">Register your email to get access to FamilyForge. Once approved, you can sign in inside Revit with a 6-digit verification code.</p>
+    <p class="lead">Register your email to get access to FamilyForge. Once approved, you can sign in on one device at a time inside Revit.</p>
 
     <form id="regForm">
+      <input id="hpWebsite" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
       <label class="lbl" for="name">Full name *</label>
-      <input id="name" required placeholder="e.g. Kyaw Thu">
+      <input id="name" required maxlength="120" placeholder="e.g. Kyaw Thu">
 
       <label class="lbl" for="email">Email address *</label>
-      <input id="email" type="email" required placeholder="name@company.com">
+      <input id="email" type="email" required maxlength="160" placeholder="name@company.com">
 
       <label class="lbl" for="company">Company / Firm</label>
-      <input id="company" placeholder="e.g. Studio / BIM Team">
+      <input id="company" maxlength="120" placeholder="e.g. Studio / BIM Team">
 
       <label class="lbl">Revit version(s)</label>
       <div class="chips">
@@ -274,15 +375,19 @@ const REGISTER_HTML = `<!doctype html>
       </div>
 
       <label class="lbl" for="note">Note (optional)</label>
-      <textarea id="note" rows="2" placeholder="Role or project note"></textarea>
+      <textarea id="note" rows="2" maxlength="300" placeholder="Role or project note"></textarea>
 
       <button class="btn" id="submitBtn" type="submit">Request Access</button>
     </form>
     <div class="msg" id="msg"></div>
-    <div class="foot">FamilyForge v2.0.0 · Created by TYRO</div>
+    <div class="dl-box" id="dlBox">
+      <a class="dl-btn" id="dlLink" href="#" target="_blank" rel="noopener">Download Latest Installer (FamilyForge-Setup.exe · v2.0.0)</a>
+    </div>
+    <div class="foot">FamilyForge v2.0.0 · One active device per email · Created by TYRO</div>
   </div>
 
 <script>
+  const openedAt = Date.now();
   const form = document.getElementById('regForm');
   const btn = document.getElementById('submitBtn');
   const msg = document.getElementById('msg');
@@ -292,6 +397,8 @@ const REGISTER_HTML = `<!doctype html>
     btn.disabled = true; btn.textContent = 'Submitting...';
     msg.className = 'msg'; msg.textContent = '';
     const payload = {
+      hp: document.getElementById('hpWebsite').value,
+      elapsedMs: Date.now() - openedAt,
       name: document.getElementById('name').value,
       email: document.getElementById('email').value,
       company: document.getElementById('company').value,
@@ -303,6 +410,13 @@ const REGISTER_HTML = `<!doctype html>
         btn.disabled = false; btn.textContent = 'Request Access';
         msg.className = 'msg ' + (res && res.ok ? 'ok' : 'err');
         msg.textContent = (res && res.message) || 'Done.';
+        const dlBox = document.getElementById('dlBox');
+        if (res && res.ok && res.downloadUrl) {
+          document.getElementById('dlLink').href = res.downloadUrl;
+          dlBox.classList.add('show');
+        } else {
+          dlBox.classList.remove('show');
+        }
         if (res && res.ok && !res.alreadyApproved) form.reset();
       })
       .withFailureHandler(err => {

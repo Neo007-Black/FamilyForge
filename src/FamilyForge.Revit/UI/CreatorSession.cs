@@ -124,7 +124,7 @@ namespace FamilyForge.Revit.UI
                     case "requestEmailCode": await RequestEmailCodeAsync((string)m["email"]); break;
                     case "verifyEmailCode": await VerifyEmailCodeAsync((string)m["email"], (string)m["code"]); break;
                     case "checkEmailAccess": await RefreshAccessAsync(showToast: true); break;
-                    case "signOutEmail": SignOutEmail(); break;
+                    case "signOutEmail": await SignOutEmailAsync(); break;
                     case "snapshot":
                         if (_pending.TryRemove((string)m["id"] ?? "", out var tcs)) tcs.TrySetResult(m["dataUrls"] ?? m["dataUrl"]);
                         break;
@@ -197,10 +197,10 @@ namespace FamilyForge.Revit.UI
             if (showToast) Send("toast", new { message = st.SignedIn ? $"Access verified ({st.Email})" : st.Message });
         }
 
-        private void SignOutEmail()
+        private async Task SignOutEmailAsync()
         {
             var s = AppSettings.Load();
-            EmailAccess.SignOut(s);
+            await EmailAccess.SignOutAsync(s, CancellationToken.None);
             Send("accessStatus", EmailAccess.GetStatus(s));
             Send("toast", new { message = "Signed out." });
         }
@@ -285,6 +285,7 @@ namespace FamilyForge.Revit.UI
 
         private async Task GenerateAsync(JObject m)
         {
+            await EmailAccess.EnsureAllowedLiveAsync(AppSettings.Load(), _cts.Token);
             _description = (string)m["description"] ?? "";
             _editTitle = _editPath = null; Send("editMode", new { title = (string)null });
             _units = (string)m["units"] == "imperial" ? "imperial" : "metric";
@@ -494,6 +495,7 @@ namespace FamilyForge.Revit.UI
         /// </summary>
         private async Task EditExistingAsync(JObject m)
         {
+            await EmailAccess.EnsureAllowedLiveAsync(AppSettings.Load(), _cts.Token);
             string change = ((string)m["description"] ?? "").Trim();
             _units = (string)m["units"] == "imperial" ? "imperial" : "metric";
             _mode = (string)m["mode"] == SpecModes.Complex ? SpecModes.Complex : SpecModes.Parametric;
@@ -780,7 +782,7 @@ namespace FamilyForge.Revit.UI
             if (_current?.Spec == null) throw new InvalidOperationException("Generate a family first.");
             if (m["simplifiedPlan"] != null) _simplifiedPlan = (bool)m["simplifiedPlan"]; // the switch as it is now, also for loaded specs
             var settings = AppSettings.Load();
-            EmailAccess.EnsureAllowed(settings);
+            await EmailAccess.EnsureAllowedLiveAsync(settings, _cts.Token);
             var standards = FirmStandards.Load(settings.StandardsFolder);
             string name = ((string)m["familyName"] ?? "").Trim();
             if (name.Length == 0) name = standards.FamilyName(_current.Spec.Category, _current.Spec.Name);

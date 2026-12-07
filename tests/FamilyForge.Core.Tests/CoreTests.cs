@@ -339,19 +339,31 @@ namespace FamilyForge.Core.Tests
             Assert.False(EmailAccess.GetStatus(gated).SignedIn);
             Assert.Throws<InvalidOperationException>(() => EmailAccess.EnsureAllowed(gated));
 
-            // Valid DPAPI-protected token
-            gated.WriteAccessToken(new AccessToken { Email = "user@example.com", VerifiedUtc = DateTime.UtcNow, Expires = DateTime.UtcNow.AddDays(30).ToString("yyyy-MM-dd") });
+            // Valid DPAPI-protected token bound to this device
+            string devId = EmailAccess.GetDeviceId(gated);
+            gated.WriteAccessToken(new AccessToken
+            {
+                Email = "user@example.com",
+                DeviceId = devId,
+                SessionToken = "tok-123",
+                VerifiedUtc = DateTime.UtcNow,
+                Expires = DateTime.UtcNow.AddDays(30).ToString("yyyy-MM-dd"),
+            });
             var ok = EmailAccess.GetStatus(gated);
             Assert.True(ok.SignedIn);
             Assert.Equal("user@example.com", ok.Email);
             EmailAccess.EnsureAllowed(gated);
 
+            // Different device ID is rejected
+            gated.WriteAccessToken(new AccessToken { Email = "user@example.com", DeviceId = "other-pc", SessionToken = "tok-123", VerifiedUtc = DateTime.UtcNow });
+            Assert.False(EmailAccess.GetStatus(gated).SignedIn);
+
             // Expired token
-            gated.WriteAccessToken(new AccessToken { Email = "user@example.com", VerifiedUtc = DateTime.UtcNow, Expires = "2020-01-01" });
+            gated.WriteAccessToken(new AccessToken { Email = "user@example.com", DeviceId = devId, SessionToken = "tok-123", VerifiedUtc = DateTime.UtcNow, Expires = "2020-01-01" });
             Assert.False(EmailAccess.GetStatus(gated).SignedIn);
 
             // Offline grace exceeded
-            gated.WriteAccessToken(new AccessToken { Email = "user@example.com", VerifiedUtc = DateTime.UtcNow.AddDays(-(EmailAccess.OfflineGraceDays + 1)) });
+            gated.WriteAccessToken(new AccessToken { Email = "user@example.com", DeviceId = devId, SessionToken = "tok-123", VerifiedUtc = DateTime.UtcNow.AddDays(-(EmailAccess.OfflineGraceDays + 1)) });
             Assert.False(EmailAccess.GetStatus(gated).SignedIn);
         }
 
