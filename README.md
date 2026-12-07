@@ -1,11 +1,13 @@
 # FamilyForge
 
-FamilyForge is an AI family creator for Revit 2022–2026. Describe an object, attach photos, a spec sheet or a sketch, and it designs, builds, reviews and loads a Revit family. It is a clean-room project inspired by BIM Pure's Family Creator; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+FamilyForge is an AI family creator for Revit 2022–2026. Describe an object, attach photos, a spec sheet or a sketch, and it designs, builds, reviews and loads a Revit family. It is a clean-room project inspired by BIM Pure's Family Creator; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the full **[Installation & Software UI Guide](docs/INSTALL_GUIDE.md)**.
 
-**Workflow:** Describe → **Generate** (AI writes a spec, it is validated, then a temporary Revit build runs, then an AI visual review) → **Change with AI / Refine / Previous version** → **Create family** (save the .rfa, load it into the project, start placement).
+**Workflow:** Describe → **Generate** (AI asks parameter control & clarifying questions, writes a spec, validates, and renders a live 3D preview) → **Change with AI / Refine / Previous version** → **Create family** (save the `.rfa`, load it into the project, start placement).
 
 ## What's in it
-- **Describe → Review → Create.** Generate gives a spec, a live 3D preview and an AI visual review. Nothing touches Revit until **Create family**.
+- **Describe → Review → Create.** Generate gives a spec, a live 3D preview and checks. Nothing touches Revit until **Create family**.
+- **Parametric parameter control.** Choose **Ask me** (AI suggests main parameters vs. all parameters manually adjustable before building), **Main only**, or **All manual**.
+- **Edit existing `.rfa` with full analysis.** Open or select an existing family to inspect its geometry (`#id`s), parameters, formulas, constraints, MEP connectors and 2D symbols first, then answer *"What things need to update?"* to modify, replace, delete or add elements.
 - **Live sliders.** Every size parameter has a slider. The preview, the reference planes, the gold W/D/H dimensions and any formulas update while you drag. Releasing the slider saves the value to the current type.
 - **Build into your template.** Either build into the family you have open in Revit (New → Family → your .rft), or pick any .rft. The template's category, matching reference planes and labelled dimensions are kept.
 - **Recent families.** The last five approved families (the versions you created) are kept with a thumbnail and reopen with one click.
@@ -24,7 +26,7 @@ FamilyForge is an AI family creator for Revit 2022–2026. Describe an object, a
 
 ## Build and install
 
-For a prebuilt installer, download `FamilyForge-Setup.exe` from the [latest GitHub release](https://github.com/Neo007-Black/FamilyForge/releases/latest). Close Revit, run the installer, select your Revit versions, and complete the AI provider setup.
+For a prebuilt installer, download `FamilyForge-Setup.exe` from the [latest GitHub release](https://github.com/Neo007-Black/FamilyForge/releases/latest) and follow the **[Installation & Software UI Guide](docs/INSTALL_GUIDE.md)** (Close Revit → Step 1: Revit versions → Step 2: AI provider & Check → Step 3: Install).
 
 ```powershell
 cd FamilyForge
