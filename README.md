@@ -5,6 +5,9 @@ FamilyForge is an AI family creator for Revit 2022–2026. Describe an object, a
 **Workflow:** Describe → **Generate** (AI asks parameter control & clarifying questions, writes a spec, validates, and renders a live 3D preview) → **Change with AI / Refine / Previous version** → **Create family** (save the `.rfa`, load it into the project, start placement).
 
 ## What's in it
+
+![FamilyForge Software UI](docs/images/ui-new-family.png)
+
 - **Describe → Review → Create.** Generate gives a spec, a live 3D preview and checks. Nothing touches Revit until **Create family**.
 - **Parametric parameter control.** Choose **Ask me** (AI suggests main parameters vs. all parameters manually adjustable before building), **Main only**, or **All manual**.
 - **Edit existing `.rfa` with full analysis.** Open or select an existing family to inspect its geometry (`#id`s), parameters, formulas, constraints, MEP connectors and 2D symbols first, then answer *"What things need to update?"* to modify, replace, delete or add elements.

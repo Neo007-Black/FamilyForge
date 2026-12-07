@@ -65,6 +65,8 @@ Double-click `FamilyForge-Setup.exe`.
 ### Mode 1: New Family
 Use **New family** to create a brand-new loadable `.rfa` from text, photos, spec sheets, or sketches.
 
+![FamilyForge New Family UI with Parametric Control and Before I Build parameter picker](images/ui-new-family.png)
+
 1. **Describe the Object**
    - Type dimensions (in mm or imperial), materials, and behavior in the prompt box.
    - Click **Attach image** (or drag-and-drop / paste up to 8 images) or click **Sketch** to draw a quick reference.
@@ -95,6 +97,8 @@ Use **New family** to create a brand-new loadable `.rfa` from text, photos, spec
 
 ### Mode 2: Edit Existing `.rfa`
 Use **Edit existing .rfa** to inspect and modify an existing Revit family without rebuilding it from scratch.
+
+![FamilyForge Edit Existing Family UI with Family Analysis card and What things need to update prompt](images/ui-edit-family.png)
 
 1. Switch the top tab to **Edit existing .rfa**.
 2. Click **Open .rfa…** to open a family file, or switch to an open family in Revit and click **Analyse active family**.
