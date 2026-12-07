@@ -121,6 +121,10 @@ namespace FamilyForge.Revit.UI
                     case "skipUpdate": { var st = AppSettings.Load(); st.SkipUpdateVersion = (string)m["version"] ?? ""; st.Save(); } break;
                     case "examples": SendExamples(); break;
                     case "deleteExample": ExampleLibrary.Delete((string)m["name"]); SendExamples(); break;
+                    case "requestEmailCode": await RequestEmailCodeAsync((string)m["email"]); break;
+                    case "verifyEmailCode": await VerifyEmailCodeAsync((string)m["email"], (string)m["code"]); break;
+                    case "checkEmailAccess": await RefreshAccessAsync(showToast: true); break;
+                    case "signOutEmail": SignOutEmail(); break;
                     case "snapshot":
                         if (_pending.TryRemove((string)m["id"] ?? "", out var tcs)) tcs.TrySetResult(m["dataUrls"] ?? m["dataUrl"]);
                         break;
@@ -161,11 +165,44 @@ namespace FamilyForge.Revit.UI
                 revit = _uiapp.Application.VersionNumber,
                 categories = new[] { "Auto" }.Concat(Prompts.Categories),
                 settings = SettingsView(s),
+                access = EmailAccess.GetStatus(s),
             });
             SendState();
             SendHistory();
             if (_current != null) SendResult(_current);
             _ = CheckForUpdateAsync();
+            _ = RefreshAccessAsync(showToast: false);
+        }
+
+        private async Task RequestEmailCodeAsync(string email)
+        {
+            var s = AppSettings.Load();
+            var st = await EmailAccess.RequestCodeAsync(s, email, CancellationToken.None);
+            Send("emailCodeSent", new { email = st.Email, message = st.Message });
+        }
+
+        private async Task VerifyEmailCodeAsync(string email, string code)
+        {
+            var s = AppSettings.Load();
+            var st = await EmailAccess.VerifyCodeAsync(s, email, code, CancellationToken.None);
+            Send("accessStatus", st);
+            Send("toast", new { message = $"Signed in as {st.Email}" });
+        }
+
+        private async Task RefreshAccessAsync(bool showToast)
+        {
+            var s = AppSettings.Load();
+            var st = await EmailAccess.RefreshCheckAsync(s, CancellationToken.None);
+            Send("accessStatus", st);
+            if (showToast) Send("toast", new { message = st.SignedIn ? $"Access verified ({st.Email})" : st.Message });
+        }
+
+        private void SignOutEmail()
+        {
+            var s = AppSettings.Load();
+            EmailAccess.SignOut(s);
+            Send("accessStatus", EmailAccess.GetStatus(s));
+            Send("toast", new { message = "Signed out." });
         }
 
         /// <summary>Once a day: is a newer FamilyForge on GitHub Releases? Shows a banner; quiet on any problem.</summary>
@@ -236,6 +273,7 @@ namespace FamilyForge.Revit.UI
         private FamilyGenerator NewGenerator(out AppSettings settings, out FirmStandards standards)
         {
             settings = AppSettings.Load();
+            EmailAccess.EnsureAllowed(settings);
             standards = FirmStandards.Load(settings.StandardsFolder);
             foreach (var w in standards.Warnings) Send("toast", new { message = w });
             var gen = new FamilyGenerator(settings.CreateProvider(), standards, Math.Min(1, Math.Max(0, settings.MaxRepairAttempts)), TimeSpan.FromMinutes(settings.TimeoutMinutes));
@@ -742,6 +780,7 @@ namespace FamilyForge.Revit.UI
             if (_current?.Spec == null) throw new InvalidOperationException("Generate a family first.");
             if (m["simplifiedPlan"] != null) _simplifiedPlan = (bool)m["simplifiedPlan"]; // the switch as it is now, also for loaded specs
             var settings = AppSettings.Load();
+            EmailAccess.EnsureAllowed(settings);
             var standards = FirmStandards.Load(settings.StandardsFolder);
             string name = ((string)m["familyName"] ?? "").Trim();
             if (name.Length == 0) name = standards.FamilyName(_current.Spec.Category, _current.Spec.Name);

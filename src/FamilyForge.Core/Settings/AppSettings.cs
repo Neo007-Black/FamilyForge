@@ -33,6 +33,10 @@ namespace FamilyForge.Core.Settings
         public DateTime LastUpdateCheck { get; set; }
         /// <summary>A release the user chose to skip ("Later" on its banner).</summary>
         public string SkipUpdateVersion { get; set; } = "";
+        /// <summary>Optional override for the Google Apps Script auth Web App URL.</summary>
+        public string AuthEndpoint { get; set; } = "";
+        /// <summary>DPAPI-encrypted verified email session token.</summary>
+        public string AccessTokenProtected { get; set; } = "";
 
         /// <summary>How long the last design runs took (seconds), newest last: used to show an estimate while the AI works.</summary>
         public System.Collections.Generic.List<int> RecentDesignSeconds { get; set; } = new System.Collections.Generic.List<int>();
@@ -94,6 +98,19 @@ namespace FamilyForge.Core.Settings
                 case AiProviderKind.OpenAiApi: return new OpenAiApiProvider(OpenAiKey);
                 default: throw new ArgumentOutOfRangeException();
             }
+        }
+
+        public AccessToken ReadAccessToken()
+        {
+            string plain = Unprotect(AccessTokenProtected);
+            if (string.IsNullOrWhiteSpace(plain)) return null;
+            try { return JsonConvert.DeserializeObject<AccessToken>(plain); }
+            catch { return null; }
+        }
+
+        public void WriteAccessToken(AccessToken tok)
+        {
+            AccessTokenProtected = tok == null ? "" : Protect(JsonConvert.SerializeObject(tok));
         }
 
         private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("FamilyForge.v1");

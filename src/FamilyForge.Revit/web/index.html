@@ -501,6 +501,14 @@
       <button class="link-btn" id="btnActivity">AI activity log</button>
     </div>
     <p class="hint" id="checkResult"></p>
+    <div class="section hidden" id="accountBox">
+      <div class="label">Account</div>
+      <div class="inline">
+        <span id="accountEmail" class="grow hint">Not signed in</span>
+        <button class="ghost-btn sm" id="btnCheckAccess">Verify</button>
+        <button class="ghost-btn sm" id="btnSignOutEmail">Sign out</button>
+      </div>
+    </div>
     <div class="modal-foot"><button class="ghost-btn" data-close>Cancel</button><button class="gold-btn" id="btnSaveSettings">Save</button></div>
   </div>
 </div>
@@ -535,6 +543,25 @@
     <canvas id="sketchCanvas" width="1100" height="640"></canvas>
     <p class="hint" id="sketchHint">Sketch the shape, write dimensions (for example "W 1200") and point at details. The sketch is attached as a reference.</p>
     <div class="modal-foot"><button class="ghost-btn" data-close>Cancel</button><button class="gold-btn" id="sketchUse">Attach sketch</button></div>
+  </div>
+</div>
+
+<!-- ================= EMAIL SIGN-IN ================= -->
+<div class="modal hidden" id="emailAuthModal">
+  <div class="modal-box">
+    <div class="panel-head"><span class="serif drawer-title">Sign in to FamilyForge</span></div>
+    <p class="hint">Enter your approved email address. FamilyForge will send a 6-digit verification code to confirm access.</p>
+    <div class="label">Email address</div>
+    <input id="authEmail" type="email" placeholder="name@company.com">
+    <div id="authCodeBox" class="hidden">
+      <div class="label">6-digit verification code</div>
+      <input id="authCode" placeholder="123456" maxlength="10">
+    </div>
+    <p class="hint" id="authStatusMsg"></p>
+    <div class="modal-foot">
+      <button class="ghost-btn" id="btnAuthSendCode">Send code</button>
+      <button class="gold-btn hidden" id="btnAuthVerify">Verify &amp; sign in</button>
+    </div>
   </div>
 </div>
 

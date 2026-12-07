@@ -323,6 +323,38 @@ namespace FamilyForge.Core.Tests
             Assert.Contains("MAIN PARAMETERS ONLY:", Prompts.ParametricControlInstruction("main", ""));
         }
 
+        [Fact]
+        public void EmailAccessEnforcesAllowlistAndDpapiTokenExpiry()
+        {
+            var open = new AppSettings();
+            if (!EmailAccess.IsRequired(open))
+            {
+                var stOpen = EmailAccess.GetStatus(open);
+                Assert.False(stOpen.Required);
+                Assert.True(stOpen.SignedIn);
+            }
+
+            var gated = new AppSettings { AuthEndpoint = "https://script.google.com/macros/s/demo/exec" };
+            Assert.True(EmailAccess.IsRequired(gated));
+            Assert.False(EmailAccess.GetStatus(gated).SignedIn);
+            Assert.Throws<InvalidOperationException>(() => EmailAccess.EnsureAllowed(gated));
+
+            // Valid DPAPI-protected token
+            gated.WriteAccessToken(new AccessToken { Email = "user@example.com", VerifiedUtc = DateTime.UtcNow, Expires = DateTime.UtcNow.AddDays(30).ToString("yyyy-MM-dd") });
+            var ok = EmailAccess.GetStatus(gated);
+            Assert.True(ok.SignedIn);
+            Assert.Equal("user@example.com", ok.Email);
+            EmailAccess.EnsureAllowed(gated);
+
+            // Expired token
+            gated.WriteAccessToken(new AccessToken { Email = "user@example.com", VerifiedUtc = DateTime.UtcNow, Expires = "2020-01-01" });
+            Assert.False(EmailAccess.GetStatus(gated).SignedIn);
+
+            // Offline grace exceeded
+            gated.WriteAccessToken(new AccessToken { Email = "user@example.com", VerifiedUtc = DateTime.UtcNow.AddDays(-(EmailAccess.OfflineGraceDays + 1)) });
+            Assert.False(EmailAccess.GetStatus(gated).SignedIn);
+        }
+
         private sealed class CapturingProvider : IAiProvider
         {
             private readonly Func<AiRequest, string> _reply;

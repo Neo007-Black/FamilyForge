@@ -9,11 +9,22 @@
 #>
 param(
     [int[]]$Versions = @(2022, 2023, 2024, 2025, 2026),
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$SkipObfuscate,
+    [string]$AuthEndpoint = ""
 )
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 
+$emailCs = Join-Path $PSScriptRoot 'src\FamilyForge.Core\Settings\EmailAccess.cs'
+$origEmailCs = $null
+if (-not [string]::IsNullOrWhiteSpace($AuthEndpoint) -and (Test-Path $emailCs)) {
+    $origEmailCs = Get-Content $emailCs -Raw -Encoding UTF8
+    $patched = $origEmailCs -replace 'public const string DefaultEndpoint = "[^"]*";', ('public const string DefaultEndpoint = "' + $AuthEndpoint.Trim().Replace('"', '') + '";')
+    Set-Content $emailCs $patched -Encoding UTF8
+}
+
+try {
 if (-not $SkipBuild) {
     & .\build.ps1 -SkipTests -Versions $Versions
     if ($LASTEXITCODE -ne 0) { throw "Build failed." }
@@ -39,7 +50,11 @@ function Sign-File([string]$file) {
 }
 if ($signtool) { Write-Host "== Signing with $(Split-Path $pfx -Leaf)" -ForegroundColor Cyan } else { Write-Host "No certificate: the installer will be unsigned (Windows shows 'More info > Run anyway')." -ForegroundColor DarkGray }
 
-# Stage dist\<year>\ without debug files, then zip it as the payload.
+$obfuscar = Join-Path $PSScriptRoot 'tools\obfuscar\tools\Obfuscar.Console.exe'
+$obfActive = (-not $SkipObfuscate) -and (Test-Path $obfuscar)
+if ($obfActive) { Write-Host "== Obfuscating DLLs with Obfuscar (HideStrings + HidePrivateApi)" -ForegroundColor Cyan }
+
+# Stage dist\<year>\ without debug files, then obfuscate and zip it as the payload.
 $stage = Join-Path $PSScriptRoot 'release\stage'
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
@@ -49,6 +64,40 @@ foreach ($v in $Versions) {
     $dst = Join-Path $stage "$v"
     Copy-Item $src $dst -Recurse -Force
     Get-ChildItem $dst -Recurse -Include *.pdb,*.xml -File | Where-Object { $_.Name -ne 'FamilyForge.addin' } | Remove-Item -Force
+    if ($obfActive) {
+        $obfOut = Join-Path $stage "$v-obf"
+        New-Item -ItemType Directory -Force -Path $obfOut | Out-Null
+        $apiRef = Get-ChildItem "$env:USERPROFILE\.nuget\packages\nice3point.revit.api.revitapi\$v.*\ref\*" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+        $uiRef  = Get-ChildItem "$env:USERPROFILE\.nuget\packages\nice3point.revit.api.revitapiui\$v.*\ref\*" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+        $netCoreRef = if ($v -ge 2025) { Get-ChildItem "C:\Program Files\dotnet\packs\Microsoft.NETCore.App.Ref\8.*\ref\net8.0" -Directory -ErrorAction SilentlyContinue | Select-Object -Last 1 -ExpandProperty FullName } else { $null }
+        $winDeskRef = if ($v -ge 2025) { Get-ChildItem "C:\Program Files\dotnet\packs\Microsoft.WindowsDesktop.App.Ref\8.*\ref\net8.0" -Directory -ErrorAction SilentlyContinue | Select-Object -Last 1 -ExpandProperty FullName } else { $null }
+        $searchPaths = @($dst, $apiRef, $uiRef, $netCoreRef, $winDeskRef) | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { "  <AssemblySearchPath path=`"$_`" />" }
+        $cfg = @"
+<?xml version='1.0'?>
+<Obfuscator>
+  <Var name="InPath" value="$dst" />
+  <Var name="OutPath" value="$obfOut" />
+  <Var name="KeepPublicApi" value="true" />
+  <Var name="HidePrivateApi" value="true" />
+  <Var name="HideStrings" value="true" />
+  <Var name="RenameProperties" value="false" />
+  <Var name="RenameEvents" value="false" />
+  <Var name="OptimizeMethods" value="true" />
+  <Var name="ReuseNames" value="false" />
+$($searchPaths -join "`n")
+  <Module file="`$(InPath)\FamilyForge.Core.dll" />
+  <Module file="`$(InPath)\FamilyForge.Revit.dll" />
+</Obfuscator>
+"@
+        $cfgPath = Join-Path $stage "obfuscar-$v.xml"
+        Set-Content $cfgPath $cfg -Encoding UTF8
+        & $obfuscar $cfgPath
+        if ($LASTEXITCODE -ne 0) { throw "Obfuscar failed for Revit $v." }
+        Copy-Item (Join-Path $obfOut 'FamilyForge.Core.dll') (Join-Path $dst 'FamilyForge.Core.dll') -Force
+        Copy-Item (Join-Path $obfOut 'FamilyForge.Revit.dll') (Join-Path $dst 'FamilyForge.Revit.dll') -Force
+        Remove-Item $obfOut -Recurse -Force
+        Remove-Item $cfgPath -Force
+    }
     Get-ChildItem $dst -Filter 'FamilyForge*.dll' -File | ForEach-Object { Sign-File $_.FullName }
 }
 $payload = Join-Path $PSScriptRoot 'release\payload.zip'
@@ -84,3 +133,6 @@ To remove it: run FamilyForge-Setup.exe again and click "Uninstall FamilyForge".
 
 Write-Host "Done: $exe" -ForegroundColor Green
 Write-Host "Share FamilyForge-Setup.exe and README.txt (zip them together if your chat app blocks .exe files)."
+} finally {
+    if ($origEmailCs -ne $null) { Set-Content $emailCs $origEmailCs -Encoding UTF8 }
+}

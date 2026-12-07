@@ -70,6 +70,8 @@ function onMessage(m) {
     case 'update': state.update = m; $('updateText').textContent = `FamilyForge ${m.version} is available (you have ${m.current}).`; $('updateBanner').classList.remove('hidden'); break;
     case 'editMode': state.editTitle = m.title || null; syncEditMode(); break;
     case 'familyAnalyzed': onFamilyAnalyzed(m.analysis || null); break;
+    case 'accessStatus': onAccessStatus(m); break;
+    case 'emailCodeSent': onEmailCodeSent(m); break;
     case 'rfaOpened': send('templateInfo'); break;
     case 'templatePicked': onTemplatePicked(m); break;
     case 'models': onModels(m); break;
@@ -84,6 +86,32 @@ function onInit(m) {
   const mep = /Fittings|Accessories/;
   cat.addEventListener('change', () => $('partTypeBox').classList.toggle('hidden', !mep.test(cat.value)));
   applySettings(m.settings);
+  if (m.access) onAccessStatus(m.access);
+}
+
+function onAccessStatus(a) {
+  state.access = a;
+  const req = !!(a && a.required);
+  $('accountBox').classList.toggle('hidden', !req);
+  if (req) {
+    $('accountEmail').textContent = a.signedIn
+      ? (a.email + (a.expires ? ` (expires ${a.expires})` : ''))
+      : 'Not signed in';
+  }
+  const showGate = req && !a.signedIn;
+  $('emailAuthModal').classList.toggle('hidden', !showGate);
+  if (showGate) {
+    if (a.email && !$('authEmail').value) $('authEmail').value = a.email;
+    $('authStatusMsg').textContent = a.message || '';
+  }
+}
+
+function onEmailCodeSent(m) {
+  $('authCodeBox').classList.remove('hidden');
+  $('btnAuthVerify').classList.remove('hidden');
+  $('btnAuthSendCode').textContent = 'Resend code';
+  $('authStatusMsg').textContent = m.message || 'Verification code sent.';
+  $('authCode').focus();
 }
 
 const providerLabels = { ClaudeCode: 'Claude Code', Codex: 'ChatGPT · Codex', Antigravity: 'Antigravity', AnthropicApi: 'Anthropic API', OpenAiApi: 'OpenAI API' };
@@ -1380,6 +1408,10 @@ function wire() {
   document.querySelectorAll('input[name=setTheme]').forEach(r => r.onchange = () => applyTheme(r.value));
   $('btnSaveSettings').onclick = () => { send('saveSettings', { settings: collectSettings() }); $('settingsModal').classList.add('hidden'); toast('Settings saved'); };
   $('btnCheck').onclick = () => { send('saveSettings', { settings: collectSettings() }); send('checkProvider'); };
+  $('btnCheckAccess').onclick = () => send('checkEmailAccess');
+  $('btnSignOutEmail').onclick = () => { $('settingsModal').classList.add('hidden'); send('signOutEmail'); };
+  $('btnAuthSendCode').onclick = () => { $('authStatusMsg').textContent = 'Sending code…'; send('requestEmailCode', { email: $('authEmail').value }); };
+  $('btnAuthVerify').onclick = () => { $('authStatusMsg').textContent = 'Verifying…'; send('verifyEmailCode', { email: $('authEmail').value, code: $('authCode').value }); };
   $('btnActivity').onclick = () => send('openActivity');
   document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => {
     b.closest('.modal, .drawer-scrim').classList.add('hidden');
