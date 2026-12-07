@@ -21,6 +21,7 @@ const state = {
   view: 'describe',
   history: [],
   templates: null,       // { active, activeForms, templates, remembered }
+  editAnalysis: null,    // FamilyReader structured analysis of the open .rfa
   models: {},            // provider → [names]
   closedGroups: new Set(),
 };
@@ -68,6 +69,7 @@ function onMessage(m) {
     case 'templates': onTemplates(m); updateEditBar(); break;
     case 'update': state.update = m; $('updateText').textContent = `FamilyForge ${m.version} is available (you have ${m.current}).`; $('updateBanner').classList.remove('hidden'); break;
     case 'editMode': state.editTitle = m.title || null; syncEditMode(); break;
+    case 'familyAnalyzed': onFamilyAnalyzed(m.analysis || null); break;
     case 'rfaOpened': send('templateInfo'); break;
     case 'templatePicked': onTemplatePicked(m); break;
     case 'models': onModels(m); break;
@@ -214,6 +216,7 @@ function onResult(m) {
   $('crumbReview').classList.remove('hidden');
   $('crumbSep').classList.remove('hidden');
   $('familyMeta').textContent = `${s.category} · ${s.mode === 'complex' ? 'Complex 3D' : 'Parametric'} · ${s.solids.length} solids` +
+    (s.deleteElements?.length ? ` · ${s.deleteElements.length} deleted` : '') +
     (s.planSymbol ? ' · 2D symbol' : '') +
     (m.build?.template ? ` · ${m.build.template}` : '');
   renderTypeChips();
@@ -729,20 +732,89 @@ async function takeShots(m) {
   send('snapshot', { id: m.id, dataUrls: urls });
 }
 
-/** Critical questions asked before the one design attempt; the best guesses start selected. */
+const ALL_MANUAL_OPTION = 'All parameters adjustable manually';
+
+function paramScopeValue() {
+  return document.querySelector('input[name=paramScope]:checked')?.value || 'ask';
+}
+
+/** Critical questions asked before the one design attempt; supports both single-select and multi-select (parametric control). */
 function renderQuestions() {
   const qs = state.preQuestions || [];
   $('questionsCard').classList.toggle('hidden', !qs.length);
   $('qCount').textContent = qs.length ? `${qs.length} question${qs.length > 1 ? 's' : ''}` : '';
+  $('btnAnswer').textContent = state.describeMode === 'edit' ? 'Edit family' : 'Build';
   const box = $('questionList');
   box.innerHTML = '';
   for (const q of qs) {
     const item = document.createElement('div');
     item.className = 'qitem';
-    item.innerHTML = `<p>${esc(q.question)}</p><div class="qopts"></div><input placeholder="Or type your answer" class="hidden">`;
+    item.innerHTML = `<p>${esc(q.question)}</p><div class="qopts"></div><input placeholder="${q.multi ? 'Add custom parameter names, comma-separated' : 'Or type your answer'}" class="hidden">`;
     const opts = item.querySelector('.qopts'), other = item.querySelector('input');
+
+    if (q.multi) {
+      const defaults = (q.assumedList && q.assumedList.length)
+        ? q.assumedList
+        : (q.options || []).filter(o => o !== ALL_MANUAL_OPTION).slice(0, 3);
+      const picked = new Set(defaults);
+      let allManual = false;
+      const buttons = new Map();
+
+      const syncMulti = () => {
+        for (const [opt, btn] of buttons.entries()) {
+          const on = opt === ALL_MANUAL_OPTION ? allManual : (!allManual && picked.has(opt));
+          btn.classList.toggle('on', on);
+          const mark = btn.querySelector('.qcheck');
+          if (mark) mark.textContent = on ? '✓ ' : '+ ';
+        }
+        const extraText = !other.classList.contains('hidden') ? other.value.trim() : '';
+        let answer = '';
+        if (allManual) answer = ALL_MANUAL_OPTION;
+        else {
+          const list = [...picked];
+          if (extraText) list.push(extraText);
+          answer = list.join(', ');
+        }
+        state.answers[q.id] = { id: q.id, question: q.question, answer };
+      };
+
+      for (const o of q.options || []) {
+        const b = document.createElement('button');
+        const isAll = o.toLowerCase() === ALL_MANUAL_OPTION.toLowerCase();
+        if (isAll) b.classList.add('all-opt');
+        const isAssumed = !isAll && defaults.includes(o);
+        b.innerHTML = `<span class="qcheck"></span>${esc(o)}` + (isAssumed ? '<span class="assumed">main</span>' : '');
+        b.onclick = () => {
+          if (isAll) {
+            allManual = !allManual;
+            if (!allManual && picked.size === 0) defaults.forEach(d => picked.add(d));
+          } else {
+            allManual = false;
+            if (picked.has(o)) picked.delete(o); else picked.add(o);
+          }
+          syncMulti();
+        };
+        opts.appendChild(b);
+        buttons.set(isAll ? ALL_MANUAL_OPTION : o, b);
+      }
+      const ob = document.createElement('button');
+      ob.dataset.other = '1';
+      ob.textContent = '+ Custom…';
+      ob.onclick = () => {
+        const open = other.classList.toggle('hidden');
+        ob.classList.toggle('on', !open);
+        if (!open) { allManual = false; other.focus(); }
+        syncMulti();
+      };
+      opts.appendChild(ob);
+      other.oninput = () => { if (other.value.trim()) allManual = false; syncMulti(); };
+      syncMulti();
+      box.appendChild(item);
+      continue;
+    }
+
     const pick = (btn, val) => {
-      state.answers[q.id] = { question: q.question, answer: val };
+      state.answers[q.id] = { id: q.id, question: q.question, answer: val };
       opts.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === btn));
     };
     for (const o of q.options || []) {
@@ -758,7 +830,7 @@ function renderQuestions() {
     ob.textContent = 'Other…';
     ob.onclick = () => { other.classList.remove('hidden'); other.focus(); pick(ob, other.value.trim()); };
     opts.appendChild(ob);
-    other.oninput = () => { state.answers[q.id] = { question: q.question, answer: other.value.trim() }; };
+    other.oninput = () => { state.answers[q.id] = { id: q.id, question: q.question, answer: other.value.trim() }; };
     box.appendChild(item);
   }
 }
@@ -766,8 +838,9 @@ function renderQuestions() {
 function answerQuestions() {
   const qs = state.preQuestions || [];
   const answers = qs.map(q => state.answers[q.id]).filter(a => a && a.answer);
-  if (!answers.length) { toast('Pick an answer first, or skip to use the best guesses.'); return; }
-  startGenerate({ answers });
+  if (!answers.length) { toast('Pick at least one parameter or answer first, or skip to use best guesses.'); return; }
+  if (state.describeMode === 'edit') startEdit({ answers });
+  else startGenerate({ answers });
 }
 
 /** Generate, with the Describe screen's choices; answers or skipQuestions after the questions step. */
@@ -779,6 +852,8 @@ function startGenerate(extra = {}) {
   send('generate', {
     description: $('description').value, units: units(),
     mode: document.querySelector('input[name=mode]:checked').value,
+    paramScope: paramScopeValue(),
+    mainParams: $('mainParamsInput').value.trim(),
     category: $('category').value, simplifiedPlan: $('simplifiedPlan').checked,
     partType: $('partTypeBox').classList.contains('hidden') ? '' : $('partType').value,
     references: state.references,
@@ -1320,7 +1395,20 @@ function wire() {
   $('btnLoadSpec').onclick = () => $('fileSpec').click();
   $('fileSpec').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(json => send('loadSpec', { json })); e.target.value = ''; };
   wireDrop($('dropZone'), state.references, renderMainThumbs);
-  document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => { $('modeHint').textContent = modeHints[r.value]; });
+  const paramScopeHints = {
+    ask: 'AI will ask which parameters are main vs all manually adjustable before building.',
+    main: 'Only main parameters get manual sliders; secondary parts follow via formulas.',
+    all: 'All meaningful part dimensions, thicknesses, offsets and counts are manually adjustable.',
+  };
+  const syncParamScope = () => {
+    const m = document.querySelector('input[name=mode]:checked')?.value || 'parametric';
+    const sc = paramScopeValue();
+    $('paramScopeBox').classList.toggle('hidden', m !== 'parametric');
+    $('mainParamsInput').classList.toggle('hidden', m !== 'parametric' || sc !== 'main');
+    $('modeHint').textContent = m === 'parametric' ? (paramScopeHints[sc] || modeHints.parametric) : modeHints.complex;
+  };
+  document.querySelectorAll('input[name=mode], input[name=paramScope]').forEach(r => r.addEventListener('change', syncParamScope));
+  syncParamScope();
   $('cutVoids').onchange = () => send('saveSettings', { settings: { cutVoids: $('cutVoids').checked } });
   // 2D symbol (Describe)
   const renderSymbolThumbs = () => renderThumbs($('symbolThumbs'), state.symbolRefs, null);
@@ -1386,6 +1474,7 @@ function wire() {
   }));
   $('btnGenerate').onclick = () => state.describeMode === 'edit' ? startEdit() : startGenerate();
   $('description').dataset.newPlaceholder = $('description').placeholder;
+  $('describeLead').dataset.newLead = $('describeLead').textContent;
   document.querySelectorAll('#modeTabs button').forEach(b => b.onclick = () => setDescribeMode(b.dataset.mode));
   $('btnPickRfa').onclick = () => send('pickRfa');
   $('btnHelp').onclick = () => $('helpDrawer').classList.remove('hidden');
@@ -1393,7 +1482,7 @@ function wire() {
   $('btnHelpReleases').onclick = () => send('openUrl', { url: 'https://github.com/Neo007-Black/FamilyForge/releases' });
   $('btnUpdateGet').onclick = () => { send('openUrl', { url: state.update?.download || state.update?.page }); $('updateBanner').classList.add('hidden'); };
   $('btnUpdateLater').onclick = () => { send('skipUpdate', { version: state.update?.version }); $('updateBanner').classList.add('hidden'); };
-  $('btnEditRefresh').onclick = () => send('templateInfo');
+  $('btnEditRefresh').onclick = () => { send('templateInfo'); if (!state.busy) send('analyzeExisting', { auto: false }); };
 
   // review: viewport
   document.querySelectorAll('#viewModes button[data-view]').forEach(b => b.onclick = () => setPreviewView(b.dataset.view));
@@ -1413,7 +1502,11 @@ function wire() {
   $('fileChangeRef').onchange = e => { readFiles(e.target.files, state.changeRefs, renderChangeThumbs); e.target.value = ''; };
   $('btnSnapDraw').onclick = () => sketch.open(preview?.snapshot(false), url => { state.changeRefs.push({ name: 'markup.png', dataUrl: url }); renderChangeThumbs(); });
   $('btnAnswer').onclick = () => { if (!state.busy) answerQuestions(); };
-  $('btnSkipQuestions').onclick = () => { if (!state.busy) startGenerate({ skipQuestions: true }); };
+  $('btnSkipQuestions').onclick = () => {
+    if (state.busy) return;
+    if (state.describeMode === 'edit') startEdit({ skipQuestions: true });
+    else startGenerate({ skipQuestions: true });
+  };
   $('sizeFold').querySelector('summary').addEventListener('click', () => { state.sizeFoldTouched = true; });
   $('btnUpdate').onclick = () => {
     send('update', { text: $('changeText').value, references: state.changeRefs });
@@ -1619,31 +1712,147 @@ function setDescribeMode(mode) {
   document.querySelectorAll('#modeTabs button').forEach(b => b.classList.toggle('on', b.dataset.mode === mode));
   const edit = mode === 'edit';
   $('editBar').classList.toggle('hidden', !edit);
-  $('describeTitle').textContent = edit ? 'What should we add or change?' : 'What should we build?';
-  $('description').placeholder = edit ? 'Add a 2D plan symbol: circle with a cross, symbol only in plan. Add a 25 mm pipe connector on the left face.' : $('description').dataset.newPlaceholder;
   for (const id of ['btnBatch', 'btnTypeTable']) $(id).classList.toggle('hidden', edit);
   $('btnGenerate').firstChild.textContent = edit ? 'Edit family ' : 'Generate ';
-  if (edit) send('templateInfo');
+  syncDescribePrompt();
+  if (edit) {
+    send('templateInfo');
+    if (!state.busy) send('analyzeExisting', { auto: true });
+  }
+}
+
+function syncDescribePrompt() {
+  if (state.describeMode !== 'edit') {
+    $('editAnalysisCard').classList.add('hidden');
+    $('describeTitle').textContent = 'What should we build?';
+    $('describeLead').textContent = $('describeLead').dataset.newLead || '';
+    $('description').placeholder = $('description').dataset.newPlaceholder || '';
+    return;
+  }
+  const a = state.editAnalysis;
+  $('editAnalysisCard').classList.toggle('hidden', !a);
+  if (a) {
+    $('describeTitle').textContent = 'What things need to update?';
+    $('describeLead').textContent = 'Whole family geometry, parameters and behaviour have been analysed above. Describe what to update, replace, delete (by #id or name) or add.';
+    $('description').placeholder = 'e.g. Change Width to 1500 mm, add formula Depth = Width / 2, replace solid #1234 with a filleted extrusion, add a 25 mm pipe connector on the right face, or update the 2D plan symbol.';
+  } else {
+    $('describeTitle').textContent = 'Select an existing family first';
+    $('describeLead').textContent = 'Press "Open .rfa…" or switch to an open family in Revit and press "Analyse active family". FamilyForge will analyse its geometry, parameters and behaviour first, then ask what things need to update.';
+    $('description').placeholder = 'Select or open an .rfa above first — once analysed, tell FamilyForge what things need to update.';
+  }
+}
+
+function onFamilyAnalyzed(a) {
+  state.editAnalysis = a;
+  if (a?.title && state.templates) state.templates.active = a.title;
+  updateEditBar();
+  renderEditAnalysis(a);
+  syncDescribePrompt();
+  if (a && state.describeMode === 'edit' && state.view === 'describe') {
+    $('description').focus();
+  }
+}
+
+function renderEditAnalysis(a) {
+  if (!a) return;
+  $('analysisName').textContent = a.title || a.name || '';
+  const sz = a.overallSize ? ` · ${Math.round(a.overallSize[0])} × ${Math.round(a.overallSize[1])} × ${Math.round(a.overallSize[2])} mm` : '';
+  $('analysisSub').textContent = `${a.category || 'Family'}${sz}`;
+
+  const tagsEl = $('analysisTags'); tagsEl.innerHTML = '';
+  for (const tag of (a.behavior || [])) {
+    const span = document.createElement('span');
+    span.className = 'analysis-badge';
+    span.textContent = tag;
+    tagsEl.appendChild(span);
+  }
+
+  const c = a.counts || {};
+  const stats = [
+    `${c.solids || 0} solid${c.solids === 1 ? '' : 's'}${c.voids ? ` · ${c.voids} void${c.voids === 1 ? '' : 's'}` : ''}`,
+    `${c.params || 0} param${c.params === 1 ? '' : 's'}${c.formulas ? ` (${c.formulas} fx)` : ''}`,
+    `${c.types || 0} type${c.types === 1 ? '' : 's'}`,
+    `${c.planes || 0} plane${c.planes === 1 ? '' : 's'} · ${c.labelledDims || 0} dim${c.labelledDims === 1 ? '' : 's'}${c.equalities ? ` · ${c.equalities} EQ` : ''}`,
+  ];
+  if (c.arrays) stats.push(`${c.arrays} array${c.arrays === 1 ? '' : 's'}`);
+  if (c.connectors) stats.push(`${c.connectors} connector${c.connectors === 1 ? '' : 's'}`);
+  if (c.nested) stats.push(`${c.nested} nested`);
+  if (c.symbols) stats.push(`${c.symbols} 2D item${c.symbols === 1 ? '' : 's'}`);
+  if (c.lookups) stats.push(`${c.lookups} lookup table${c.lookups === 1 ? '' : 's'}`);
+  const statsEl = $('analysisStats'); statsEl.innerHTML = '';
+  for (const st of stats) {
+    const pill = document.createElement('span');
+    pill.className = 'stat-chip';
+    pill.textContent = st;
+    statsEl.appendChild(pill);
+  }
+
+  const fillList = (el, rows, emptyText) => {
+    el.innerHTML = '';
+    if (!rows.length) {
+      const li = document.createElement('li'); li.className = 'muted'; li.textContent = emptyText;
+      el.appendChild(li); return;
+    }
+    for (const r of rows) {
+      const li = document.createElement('li');
+      if (typeof r === 'string') li.textContent = r;
+      else {
+        const b = document.createElement('b'); b.textContent = r.head;
+        li.appendChild(b);
+        if (r.sub) li.appendChild(document.createTextNode(' ' + r.sub));
+      }
+      el.appendChild(li);
+    }
+  };
+
+  const geomRows = (a.geometry || []).map(g => {
+    const extras = [g.size, g.subcategory ? `[${g.subcategory}]` : '', g.material || '', g.visibility || ''].filter(Boolean).join(' · ');
+    return { head: `#${g.id} ${g.isVoid ? 'Void ' : ''}${g.kind}`, sub: extras ? '· ' + extras : '' };
+  });
+  fillList($('analysisGeom'), geomRows, 'No 3D solid/void forms in this family.');
+
+  const paramRows = [];
+  if (a.types?.length) {
+    paramRows.push({ head: `Types (${a.types.length}):`, sub: a.types.join(', ') });
+  }
+  for (const p of (a.parameters || [])) {
+    const scope = p.instance ? 'inst' : 'type';
+    const valOrFx = p.formula ? `= ${p.formula} (${p.value})` : p.value;
+    paramRows.push({ head: p.name, sub: `(${p.kind}, ${scope}) · ${valOrFx}` });
+  }
+  fillList($('analysisParams'), paramRows, 'No custom parameters.');
+
+  const behRows = [];
+  if (a.subcategories?.length) behRows.push({ head: 'Subcategories:', sub: a.subcategories.join(', ') });
+  for (const x of (a.constraints || [])) behRows.push(x);
+  for (const x of (a.connectors || [])) behRows.push('MEP ' + x);
+  for (const x of (a.nestedAnd2d || [])) behRows.push(x);
+  fillList($('analysisBehavior'), behRows, 'No constraints, connectors, nested families or 2D symbols.');
 }
 
 function updateEditBar() {
-  const t = state.templates?.active;
-  $('editTarget').textContent = t || 'none open — open one in Revit or press Open .rfa…';
+  const t = state.editAnalysis?.title || state.templates?.active;
+  $('editTarget').textContent = t || 'none open — press Open .rfa… or Analyse active family';
 }
 
-function startEdit() {
-  if (!state.templates?.active) { toast('Open the family in Revit first (Open .rfa…), and make it the active window.'); return; }
+function startEdit(extra = {}) {
+  const active = state.editAnalysis?.title || state.templates?.active;
+  if (!active) { toast('Select or open a family (.rfa) in Revit first so FamilyForge can analyse it.'); return; }
   state.steps = []; state.created = false;
+  state.preQuestions = []; renderQuestions();
   send('editExisting', {
     description: $('description').value, units: units(),
     mode: document.querySelector('input[name=mode]:checked').value,
+    paramScope: paramScopeValue(),
+    mainParams: $('mainParamsInput').value.trim(),
     references: state.references,
+    ...extra,
   });
 }
 
 /** On the review screen: what Create family does while editing an existing family. */
 function syncEditMode() {
   const t = state.editTitle;
-  $('btnCreate').textContent = t ? `Add to ${t}` : 'Create family';
-  $('btnCreate').title = t ? `Builds the additions into ${t} (open in Revit) and saves it` : '';
+  $('btnCreate').textContent = t ? `Apply updates to ${t}` : 'Create family';
+  $('btnCreate').title = t ? `Applies updates, replacements, deletions and additions to ${t} (open in Revit) and saves it` : '';
 }

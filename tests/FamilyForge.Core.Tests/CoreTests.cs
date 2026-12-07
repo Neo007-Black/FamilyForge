@@ -291,6 +291,38 @@ namespace FamilyForge.Core.Tests
             Assert.Contains("\"questions\": []", Prompts.QuestionsSystem.Replace("\"\"", "\""));
         }
 
+        [Fact]
+        public async Task ParametricModeAsksMainOrAllManualParametersAndBuildsInstructions()
+        {
+            Assert.Contains("ALWAYS ASK PARAMETER CONTROL", Prompts.BuildQuestionsSystem(SpecModes.Parametric, "ask"));
+            Assert.DoesNotContain("ALWAYS ASK PARAMETER CONTROL", Prompts.BuildQuestionsSystem(SpecModes.Parametric, "main"));
+            Assert.DoesNotContain("ALWAYS ASK PARAMETER CONTROL", Prompts.BuildQuestionsSystem(SpecModes.Complex, "ask"));
+
+            var ai = new ScriptedProvider(@"{ ""questions"": [ { ""id"": ""param_scope"", ""multi"": true,
+                ""question"": ""Which parameters should be main?"",
+                ""options"": [""Width"", ""Depth"", ""Height"", ""Door Thickness"", ""Plinth Height""],
+                ""assumedList"": [""Width"", ""Depth"", ""Unknown""] } ] }");
+            var gen = new FamilyGenerator(ai, new FirmStandards());
+            var qs = await gen.QuestionsAsync("base cabinet", "Casework", new List<AiImage>(), null, CancellationToken.None, SpecModes.Parametric, "ask");
+            Assert.Single(qs);
+            Assert.True(qs[0].Multi);
+            Assert.Equal(Prompts.AllManualOption, qs[0].Options[0]);
+            Assert.Equal(6, qs[0].Options.Count);
+            Assert.Equal(new[] { "Width", "Depth" }, qs[0].AssumedList);
+
+            // Even if AI returns empty questions in Parametric 'ask' mode, fallback guarantees asking main vs all manual
+            var emptyGen = new FamilyGenerator(new ScriptedProvider(@"{ ""questions"": [] }"), new FirmStandards());
+            var fb = await emptyGen.QuestionsAsync("box", "Generic Models", new List<AiImage>(), null, CancellationToken.None, SpecModes.Parametric, "ask");
+            Assert.Single(fb);
+            Assert.Equal("param_scope", fb[0].Id);
+            Assert.True(fb[0].Multi);
+
+            Assert.Contains("ALL PARAMETERS MANUALLY ADJUSTABLE", Prompts.ParametricControlInstruction("all", null));
+            Assert.Contains("ALL PARAMETERS MANUALLY ADJUSTABLE", Prompts.ParametricControlInstruction("main", Prompts.AllManualOption));
+            Assert.Contains("MAIN PARAMETERS ONLY (Width, Height)", Prompts.ParametricControlInstruction("main", "Width, Height"));
+            Assert.Contains("MAIN PARAMETERS ONLY:", Prompts.ParametricControlInstruction("main", ""));
+        }
+
         private sealed class CapturingProvider : IAiProvider
         {
             private readonly Func<AiRequest, string> _reply;
@@ -1387,8 +1419,61 @@ namespace FamilyForge.Core.Tests
             Assert.Equal(new[] { "DN50", "DN80" }, add.Types.Select(t => t.Name).ToArray());
             Assert.Equal(160.0, (double)add.Types[1].Values["Width"]);
             var v = SpecValidator.Validate(add);
-            Assert.DoesNotContain(v.Errors, e => e.Contains("At least one solid"));
-            Assert.Contains("ONLY what must be ADDED", Prompts.EditRequest("Family: Valve", "{}", "add a symbol"));
+            Assert.True(v.Ok, v.ToString());
+            string editPrompt = Prompts.EditRequest("Family: Valve", "{}", "add a symbol");
+            Assert.Contains("ANALYSE THE EXISTING FAMILY", editPrompt);
+            Assert.Contains("WHAT THINGS NEED TO UPDATE", editPrompt);
+        }
+
+        [Fact]
+        public void EditExistingSupportsElementDeletionsParameterUpdatesAndVoidCuts()
+        {
+            var sk = new FamilySpec { Name = "Cabinet", Category = "Casework", EditExisting = true };
+            sk.Parameters.Add(new ParamSpec { Name = "Width", Kind = ParamKinds.Length, Value = 1000 });
+            sk.Parameters.Add(new ParamSpec { Name = "Depth", Kind = ParamKinds.Length, Value = 600 });
+            sk.Parameters.Add(new ParamSpec { Name = "Obsolete", Kind = ParamKinds.Text, Value = "old" });
+            sk.Parameters.Add(new ParamSpec { Name = "Finish", Kind = ParamKinds.Material, Value = "Oak" });
+            sk.Materials.Add(new MaterialSpec { Name = "Oak", Color = "#C8A06A" });
+            sk.Planes.Add(new PlaneSpec { Name = "Left", Axis = "x", Offset = "-Width/2" });
+            sk.Planes.Add(new PlaneSpec { Name = "Right", Axis = "x", Offset = "Width/2" });
+            sk.Types.Add(new TypeSpec { Name = "1000mm", Values = new Dictionary<string, Newtonsoft.Json.Linq.JToken> { ["Width"] = 1000, ["Depth"] = 600 } });
+            sk.Types.Add(new TypeSpec { Name = "LegacyType", Values = new Dictionary<string, Newtonsoft.Json.Linq.JToken> { ["Width"] = 800, ["Depth"] = 500 } });
+
+            var editJson = @"{
+              ""name"": ""Cabinet"",
+              ""deleteElements"": [4012, 4015, 4012],
+              ""deleteParameters"": [""Obsolete""],
+              ""deleteTypes"": [""LegacyType""],
+              ""workPlaneBased"": true,
+              ""parameters"": [
+                { ""name"": ""Width"", ""kind"": ""length"", ""value"": 1200, ""clearFormula"": true },
+                { ""name"": ""Depth"", ""kind"": ""length"", ""formula"": ""Width / 2"" }
+              ],
+              ""solids"": [
+                { ""id"": ""cable_cutout"", ""kind"": ""cylinder"", ""void"": true, ""axis"": ""z"", ""center"": [0, 0], ""radius"": 30, ""range"": [0, 50] }
+              ],
+              ""types"": [
+                { ""name"": ""1000mm"", ""values"": { ""Width"": 1200 } }
+              ]
+            }";
+            var edit = Newtonsoft.Json.JsonConvert.DeserializeObject<FamilySpec>(editJson);
+            EditMerge.Merge(edit, sk);
+            var v = SpecValidator.Validate(edit);
+            Assert.True(v.Ok, v.ToString());
+            Assert.Equal(new long[] { 4012, 4015 }, edit.DeleteElements.ToArray());
+            Assert.DoesNotContain(edit.Parameters, p => p.Name == "Obsolete");
+            Assert.Single(edit.Types);
+            Assert.Equal("1000mm", edit.Types[0].Name);
+            var w = edit.Parameters.Single(p => p.Name == "Width");
+            Assert.True(w.UpdateExisting);
+            Assert.True(w.ClearFormula);
+            var d = edit.Parameters.Single(p => p.Name == "Depth");
+            Assert.Equal("Width / 2", d.Formula);
+            var checks = SpecChecks.Run(edit, v);
+            Assert.Contains(checks.Passed, p => p.Contains("#4012, #4015"));
+            Assert.Contains(checks.Passed, p => p.Contains("Obsolete"));
+            Assert.Contains(checks.Passed, p => p.Contains("LegacyType"));
+            Assert.DoesNotContain(checks.Notes, n => n.Contains("does not cut any solid"));
         }
 
         [Fact]

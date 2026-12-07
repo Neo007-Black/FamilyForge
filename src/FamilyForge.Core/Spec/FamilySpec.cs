@@ -16,8 +16,18 @@ namespace FamilyForge.Core.Spec
         [JsonProperty("category")] public string Category { get; set; } = "Generic Models";
         /// <summary>"parametric" (reference planes + labelled dimensions) or "complex" (fixed free-form solids).</summary>
         [JsonProperty("mode")] public string Mode { get; set; } = SpecModes.Parametric;
-        /// <summary>Additions to a family that is open in Revit ("Edit existing .rfa"): its parameters and planes are reused, and it may add no solids (a symbol or connector only).</summary>
+        /// <summary>Modifications and additions to a family that is open in Revit ("Edit existing .rfa"): its parameters and planes are reused, existing elements/parameters/types can be updated or deleted, and new elements added.</summary>
         [JsonProperty("editExisting", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool EditExisting { get; set; }
+        /// <summary>Edit existing .rfa: Revit element IDs (solids, voids, connectors, symbolic lines, regions, nested instances, dimensions, planes) to delete before applying updates/replacements.</summary>
+        [JsonProperty("deleteElements", NullValueHandling = NullValueHandling.Ignore)] public List<long> DeleteElements { get; set; }
+        /// <summary>Edit existing .rfa: names of existing family parameters to remove.</summary>
+        [JsonProperty("deleteParameters", NullValueHandling = NullValueHandling.Ignore)] public List<string> DeleteParameters { get; set; }
+        /// <summary>Edit existing .rfa: names of existing family types to delete.</summary>
+        [JsonProperty("deleteTypes", NullValueHandling = NullValueHandling.Ignore)] public List<string> DeleteTypes { get; set; }
+        /// <summary>Optional family hosting/orientation flags (when set, applied to OwnerFamily built-in parameters).</summary>
+        [JsonProperty("workPlaneBased", NullValueHandling = NullValueHandling.Ignore)] public bool? WorkPlaneBased { get; set; }
+        [JsonProperty("alwaysVertical", NullValueHandling = NullValueHandling.Ignore)] public bool? AlwaysVertical { get; set; }
+        [JsonProperty("shared", NullValueHandling = NullValueHandling.Ignore)] public bool? Shared { get; set; }
         [JsonProperty("description")] public string Description { get; set; } = "";
         [JsonProperty("parameters")] public List<ParamSpec> Parameters { get; set; } = new List<ParamSpec>();
         [JsonProperty("materials")] public List<MaterialSpec> Materials { get; set; } = new List<MaterialSpec>();
@@ -111,8 +121,12 @@ namespace FamilyForge.Core.Spec
         [JsonProperty("id")] public string Id { get; set; } = "";
         [JsonProperty("question")] public string Question { get; set; } = "";
         [JsonProperty("options")] public List<string> Options { get; set; } = new List<string>();
-        /// <summary>Which option the current spec assumes.</summary>
+        /// <summary>Which option the current spec assumes (single-select).</summary>
         [JsonProperty("assumed", NullValueHandling = NullValueHandling.Ignore)] public string Assumed { get; set; }
+        /// <summary>True when the user can select multiple options (e.g. choosing main adjustable parameters).</summary>
+        [JsonProperty("multi", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool Multi { get; set; }
+        /// <summary>When multi is true: the default pre-selected options.</summary>
+        [JsonProperty("assumedList", NullValueHandling = NullValueHandling.Ignore)] public List<string> AssumedList { get; set; }
     }
 
     /// <summary>One part read from the reference images: what it is, where it is seen, its size and how sure the reading is.</summary>
@@ -162,6 +176,10 @@ namespace FamilyForge.Core.Spec
         [JsonProperty("instance")] public bool Instance { get; set; }
         /// <summary>Optional Revit formula, e.g. "Width - 2 * Panel Thickness".</summary>
         [JsonProperty("formula", NullValueHandling = NullValueHandling.Ignore)] public string Formula { get; set; }
+        /// <summary>Edit existing .rfa: true to clear an existing Revit formula on this parameter so plain values can be set.</summary>
+        [JsonProperty("clearFormula", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool ClearFormula { get; set; }
+        /// <summary>Set when the AI explicitly specifies this parameter during Edit existing .rfa (allows updating instance/type or formula).</summary>
+        [JsonProperty("updateExisting", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool UpdateExisting { get; set; }
         /// <summary>Safe range (length mm, angle degrees, number): sliders stop here and types outside it are refused.</summary>
         [JsonProperty("min", NullValueHandling = NullValueHandling.Ignore)] public double? Min { get; set; }
         [JsonProperty("max", NullValueHandling = NullValueHandling.Ignore)] public double? Max { get; set; }

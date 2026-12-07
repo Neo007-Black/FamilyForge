@@ -25,6 +25,17 @@ namespace FamilyForge.Revit.RevitOps
             catch { return new Color(158, 158, 158); }
         }
 
+        public static string ToHexColor(Color c) =>
+            c != null && c.IsValid ? $"#{c.Red:X2}{c.Green:X2}{c.Blue:X2}" : "#9E9E9E";
+
+#if REVIT2022 || REVIT2023
+        public static long IdValue(ElementId id) => id == null ? -1L : id.IntegerValue;
+        public static ElementId MakeId(long id) => new ElementId((int)id);
+#else
+        public static long IdValue(ElementId id) => id == null ? -1L : id.Value;
+        public static ElementId MakeId(long id) => new ElementId(id);
+#endif
+
         public static string SafeFileName(string name)
         {
             foreach (char c in Path.GetInvalidFileNameChars()) name = name.Replace(c, '_');

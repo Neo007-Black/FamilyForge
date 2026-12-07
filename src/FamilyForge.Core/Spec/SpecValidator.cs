@@ -32,6 +32,21 @@ namespace FamilyForge.Core.Spec
             s.Equalities = s.Equalities ?? new List<List<string>>();
             s.Solids = s.Solids ?? new List<SolidSpec>();
             s.Types = s.Types ?? new List<TypeSpec>();
+            if (s.DeleteElements != null)
+            {
+                s.DeleteElements = s.DeleteElements.Where(id => id > 0).Distinct().ToList();
+                if (s.DeleteElements.Count == 0) s.DeleteElements = null;
+            }
+            if (s.DeleteParameters != null)
+            {
+                s.DeleteParameters = s.DeleteParameters.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (s.DeleteParameters.Count == 0) s.DeleteParameters = null;
+            }
+            if (s.DeleteTypes != null)
+            {
+                s.DeleteTypes = s.DeleteTypes.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (s.DeleteTypes.Count == 0) s.DeleteTypes = null;
+            }
             NormalizeFidelity(s);
             Visibility.Normalize(s);
             Angles.Normalize(s);
@@ -75,8 +90,11 @@ namespace FamilyForge.Core.Spec
                 }
             }
 
-            // Materials used by solids but not declared get a neutral grey.
-            foreach (var mat in s.Solids.Select(x => x.Material).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToList())
+            // Materials used by solids or material parameter defaults/types but not declared get a neutral grey.
+            var usedMats = s.Solids.Select(x => x.Material)
+                .Concat(s.Parameters.Where(p => p.Kind == ParamKinds.Material && p.Value?.Type == JTokenType.String).Select(p => p.Value.Value<string>()))
+                .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var mat in usedMats)
             {
                 if (!s.Materials.Any(m => Eq(m.Name, mat)))
                 {
@@ -111,7 +129,9 @@ namespace FamilyForge.Core.Spec
                 {
                     n++;
                     if (string.IsNullOrWhiteSpace(q.Id)) q.Id = "q" + n;
-                    q.Options = (q.Options ?? new List<string>()).Where(o => !string.IsNullOrWhiteSpace(o)).Select(o => o.Trim()).Distinct().Take(4).ToList();
+                    q.Options = (q.Options ?? new List<string>()).Where(o => !string.IsNullOrWhiteSpace(o)).Select(o => o.Trim()).Distinct().Take(q.Multi ? 10 : 4).ToList();
+                    if (q.Multi && q.AssumedList != null)
+                        q.AssumedList = q.AssumedList.Where(a => !string.IsNullOrWhiteSpace(a)).Select(a => a.Trim()).Where(a => q.Options.Contains(a)).Distinct().ToList();
                 }
                 if (s.Questions.Count == 0) s.Questions = null;
             }
@@ -146,7 +166,7 @@ namespace FamilyForge.Core.Spec
             if (s.Mode != SpecModes.Parametric && s.Mode != SpecModes.Complex) r.Errors.Add("'mode' must be 'parametric' or 'complex'.");
             if (s.Solids.Count == 0 && !TwoD.Is2D(s) && !LineArrays.IsArrayFamily(s) && !s.EditExisting) r.Errors.Add("At least one solid is required.");
             if (s.Solids.Count > MaxSolids) r.Errors.Add($"Too many solids ({s.Solids.Count}); the limit is {MaxSolids}. Merge small details.");
-            if (s.Solids.All(x => x.IsVoid) && s.Solids.Count > 0) r.Errors.Add("All solids are voids; add at least one solid.");
+            if (s.Solids.All(x => x.IsVoid) && s.Solids.Count > 0 && !s.EditExisting) r.Errors.Add("All solids are voids; add at least one solid.");
 
             Dupes(s.Parameters.Select(p => p.Name), "parameter", r);
             Dupes(s.Materials.Select(p => p.Name), "material", r);

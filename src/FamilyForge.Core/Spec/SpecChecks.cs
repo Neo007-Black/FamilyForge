@@ -46,9 +46,12 @@ namespace FamilyForge.Core.Spec
                 for (int i = 0; i < 3; i++) { min[i] = real.Min(s => s.Min[i]); max[i] = real.Max(s => s.Max[i]); }
                 rep.OverallSize = new[] { Math.Round(max[0] - min[0]), Math.Round(max[1] - min[1]), Math.Round(max[2] - min[2]) };
                 rep.Passed.Add($"Overall size {rep.OverallSize[0]} x {rep.OverallSize[1]} x {rep.OverallSize[2]} mm (W x D x H).");
-                if (Math.Abs(min[2]) > 1) rep.Notes.Add($"The lowest solid starts at Z = {min[2]:0} mm, not on the Ref. Level.");
-                double cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2;
-                if (Math.Abs(cx) > 5 || Math.Abs(cy) > 5) rep.Notes.Add($"The footprint centre is at ({cx:0}, {cy:0}) mm, not on the insertion point.");
+                if (!spec.EditExisting)
+                {
+                    if (Math.Abs(min[2]) > 1) rep.Notes.Add($"The lowest solid starts at Z = {min[2]:0} mm, not on the Ref. Level.");
+                    double cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2;
+                    if (Math.Abs(cx) > 5 || Math.Abs(cy) > 5) rep.Notes.Add($"The footprint centre is at ({cx:0}, {cy:0}) mm, not on the insertion point.");
+                }
             }
 
             // Disconnected parts: union-find on touching bounding boxes (1 mm tolerance).
@@ -67,8 +70,15 @@ namespace FamilyForge.Core.Spec
             }
             else if (real.Count > 0) rep.Passed.Add("All parts connect.");
 
-            foreach (var v in solids.Where(s => s.IsVoid))
-                if (!real.Any(s => Touch(s, v, 0))) rep.Notes.Add($"Void '{v.Id}' does not cut any solid.");
+            if (!spec.EditExisting)
+                foreach (var v in solids.Where(s => s.IsVoid))
+                    if (!real.Any(s => Touch(s, v, 0))) rep.Notes.Add($"Void '{v.Id}' does not cut any solid.");
+            if (spec.EditExisting)
+            {
+                if (spec.DeleteElements?.Count > 0) rep.Passed.Add($"Deletes {spec.DeleteElements.Count} existing element(s): #" + string.Join(", #", spec.DeleteElements) + ".");
+                if (spec.DeleteParameters?.Count > 0) rep.Passed.Add("Deletes parameter(s): " + string.Join(", ", spec.DeleteParameters) + ".");
+                if (spec.DeleteTypes?.Count > 0) rep.Passed.Add("Deletes type(s): " + string.Join(", ", spec.DeleteTypes) + ".");
+            }
 
             if (spec.Mode == SpecModes.Parametric)
             {

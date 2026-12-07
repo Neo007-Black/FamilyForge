@@ -67,25 +67,30 @@ namespace FamilyForge.Core.Generation
         public Task<GenerationResult> GenerateAsync(GenerationRequest req, CancellationToken ct)
         {
             string system = Prompts.DesignSystem(req.Mode, req.Units, _standards.PromptSection());
-            string user = Prompts.DesignUser(req.Description, req.Category, req.References.Count, Examples.For(req.Category, req.Mode),
-                req.OwnExamples?.Select(e => (e.Name, e.Spec.ToString(Newtonsoft.Json.Formatting.None))).ToList());
+            string user = req.BaseSpec != null
+                ? Prompts.DesignUser(req.Description, null, req.References.Count)
+                : Prompts.DesignUser(req.Description, req.Category, req.References.Count, Examples.For(req.Category, req.Mode),
+                    req.OwnExamples?.Select(e => (e.Name, e.Spec.ToString(Newtonsoft.Json.Formatting.None))).ToList());
             Action<FamilySpec> prepare = null;
             if (req.BaseSpec != null) prepare = spec => EditMerge.Merge(spec, req.BaseSpec);
             return RunLoopAsync(system, user, req.References, req.Mode, req.Model, "design", ct, prepare);
         }
 
         /// <summary>
-        /// Before the one design attempt: the critical questions the request leaves open (usually none).
-        /// Tidied like the spec's questions: at most 3, ids filled in, 2-4 distinct options, the best guess first in line.
+        /// Before the one design attempt: the critical questions the request leaves open (plus parameter control in Parametric 'ask' mode).
+        /// Tidied like the spec's questions: at most 3, ids filled in, distinct options, best guesses preselected.
         /// </summary>
-        public async Task<List<QuestionSpec>> QuestionsAsync(string description, string category, List<AiImage> references, string model, CancellationToken ct)
+        public async Task<List<QuestionSpec>> QuestionsAsync(string description, string category, List<AiImage> references, string model, CancellationToken ct,
+            string mode = null, string paramScope = null)
         {
-            Progress?.Invoke("Checking whether anything critical is unclear…");
+            Progress?.Invoke(mode == SpecModes.Parametric && (string.IsNullOrEmpty(paramScope) || paramScope == "ask")
+                ? "Checking parametric options and any critical questions…"
+                : "Checking whether anything critical is unclear…");
             var req = new AiRequest
             {
-                System = Prompts.QuestionsSystem,
+                System = Prompts.BuildQuestionsSystem(mode, paramScope),
                 Prompt = Prompts.DesignUser(description, category, references?.Count ?? 0),
-                Images = references ?? new List<AiImage>(), Model = model, Timeout = _timeout, MaxOutputTokens = 1500, Purpose = "questions",
+                Images = references ?? new List<AiImage>(), Model = model, Timeout = _timeout, MaxOutputTokens = 1800, Purpose = "questions",
             };
             AiResponse reply;
             try { reply = await _ai.CompleteAsync(req, ct).ConfigureAwait(false); }
@@ -93,12 +98,12 @@ namespace FamilyForge.Core.Generation
             {
                 // Questions are a courtesy: if the call fails, design with best guesses.
                 ActivityLog.Write("questions", _ai.Kind, model, TimeSpan.Zero, false, e.Message, req.System.Length + req.Prompt.Length, 0, req.Images.Count);
-                return new List<QuestionSpec>();
+                return FallbackParametricQuestions(mode, paramScope);
             }
             ActivityLog.Write("questions", reply.Provider, reply.Model, reply.Elapsed, true, null, req.System.Length + req.Prompt.Length, reply.Text.Length, req.Images.Count);
             List<QuestionSpec> qs;
             try { qs = (JsonExtract.FirstObject(reply.Text)["questions"] as JArray)?.ToObject<List<QuestionSpec>>() ?? new List<QuestionSpec>(); }
-            catch (Exception e) when (e is FormatException || e is JsonException) { return new List<QuestionSpec>(); }
+            catch (Exception e) when (e is FormatException || e is JsonException) { return FallbackParametricQuestions(mode, paramScope); }
             int n = 0;
             qs = qs.Where(q => q != null && !string.IsNullOrWhiteSpace(q.Question)).Take(3).ToList();
             foreach (var q in qs)
@@ -106,10 +111,43 @@ namespace FamilyForge.Core.Generation
                 n++;
                 if (string.IsNullOrWhiteSpace(q.Id)) q.Id = "q" + n;
                 q.Question = q.Question.Trim();
-                q.Options = (q.Options ?? new List<string>()).Where(o => !string.IsNullOrWhiteSpace(o)).Select(o => o.Trim()).Distinct().Take(4).ToList();
-                if (q.Assumed != null && !q.Options.Contains(q.Assumed.Trim())) q.Assumed = q.Options.FirstOrDefault();
+                int cap = q.Multi || q.Id == "param_scope" ? 10 : 4;
+                if (q.Id == "param_scope") q.Multi = true;
+                q.Options = (q.Options ?? new List<string>()).Where(o => !string.IsNullOrWhiteSpace(o)).Select(o => o.Trim()).Distinct().Take(cap).ToList();
+                if (q.Multi)
+                {
+                    if (!q.Options.Any(o => string.Equals(o, Prompts.AllManualOption, StringComparison.OrdinalIgnoreCase)))
+                        q.Options.Insert(0, Prompts.AllManualOption);
+                    q.AssumedList = (q.AssumedList ?? new List<string>())
+                        .Where(a => !string.IsNullOrWhiteSpace(a))
+                        .Select(a => a.Trim())
+                        .Where(a => q.Options.Contains(a) && !string.Equals(a, Prompts.AllManualOption, StringComparison.OrdinalIgnoreCase))
+                        .Distinct().ToList();
+                    if (q.AssumedList.Count == 0)
+                        q.AssumedList = q.Options.Where(o => !string.Equals(o, Prompts.AllManualOption, StringComparison.OrdinalIgnoreCase)).Take(3).ToList();
+                }
+                else if (q.Assumed != null && !q.Options.Contains(q.Assumed.Trim())) q.Assumed = q.Options.FirstOrDefault();
             }
-            return qs.Where(q => q.Options.Count >= 2).ToList();
+            var valid = qs.Where(q => q.Options.Count >= 2).ToList();
+            if (valid.Count == 0) return FallbackParametricQuestions(mode, paramScope);
+            return valid;
+        }
+
+        private static List<QuestionSpec> FallbackParametricQuestions(string mode, string paramScope)
+        {
+            if (mode != SpecModes.Parametric || (!string.IsNullOrEmpty(paramScope) && paramScope != "ask"))
+                return new List<QuestionSpec>();
+            return new List<QuestionSpec>
+            {
+                new QuestionSpec
+                {
+                    Id = "param_scope",
+                    Multi = true,
+                    Question = "Which parameters should be main for Parametric mode, or should all parameters be manually adjustable?",
+                    Options = new List<string> { Prompts.AllManualOption, "Width", "Depth", "Height" },
+                    AssumedList = new List<string> { "Width", "Depth", "Height" },
+                }
+            };
         }
 
         /// <summary>
@@ -155,7 +193,8 @@ namespace FamilyForge.Core.Generation
         {
             string system = Prompts.DesignSystem(current.Mode, units, _standards.PromptSection());
             string user = Prompts.Change(current.ToJson(), request, reviewNotes);
-            return RunLoopAsync(system, user, references ?? new List<AiImage>(), current.Mode, model, "change", ct);
+            Action<FamilySpec> prepare = current.EditExisting ? (Action<FamilySpec>)(s => s.EditExisting = true) : null;
+            return RunLoopAsync(system, user, references ?? new List<AiImage>(), current.Mode, model, "change", ct, prepare);
         }
 
         private async Task<GenerationResult> RunLoopAsync(string system, string user, List<AiImage> images, string mode, string model, string purpose, CancellationToken ct, Action<FamilySpec> prepare = null)

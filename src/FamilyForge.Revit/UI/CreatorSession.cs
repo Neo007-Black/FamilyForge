@@ -89,6 +89,7 @@ namespace FamilyForge.Revit.UI
                     case "update": await RunAsync(() => UpdateAsync(m)); break;
                     case "refine": await RunAsync(() => RefineAsync()); break;
                     case "editExisting": await RunAsync(() => EditExistingAsync(m)); break;
+                    case "analyzeExisting": await RunAsync(() => AnalyzeExistingAsync((bool?)m["auto"] ?? false)); break;
                     case "pickRfa": await RunAsync(() => PickRfaAsync()); break;
                     case "refineFix": await RunAsync(() => RefineFixAsync(m)); break;
                     case "create": await RunAsync(() => CreateAsync(m)); break;
@@ -275,23 +276,27 @@ namespace FamilyForge.Revit.UI
             var table = TypeTable.Parse((string)m["typeTable"]);
             if (!table.IsEmpty) request = request.TrimEnd() + "\n" + table.ToPrompt();
 
-            // Critical questions come before the one design attempt: answered, skipped, or none needed.
-            var answers = (m["answers"] as JArray)?.OfType<JObject>()
-                .Select(a => new { q = ((string)a["question"] ?? "").Trim(), a = ((string)a["answer"] ?? "").Trim() })
-                .Where(a => a.q.Length > 0 && a.a.Length > 0).ToList();
+            string paramScope = ((string)m["paramScope"] ?? "ask").Trim().ToLowerInvariant();
+            string mainParams = ((string)m["mainParams"] ?? "").Trim();
+
+            // Critical questions (and parametric control when paramScope == 'ask') come before the one design attempt.
+            var answers = ParseAnswers(m);
             bool skip = (bool?)m["skipQuestions"] ?? false;
             if (answers == null && !skip)
             {
-                var questions = await gen.QuestionsAsync(request, _category, _references.Concat(_symbolRefs).ToList(), settings.Model, _cts.Token);
+                var questions = await gen.QuestionsAsync(request, _category, _references.Concat(_symbolRefs).ToList(), settings.Model, _cts.Token, _mode, paramScope);
                 if (questions.Count > 0)
                 {
                     Send("preQuestions", new { questions });
-                    Step($"{questions.Count} question{(questions.Count > 1 ? "s" : "")} before building · answer them, or skip to use the best guesses.", "done");
+                    Step($"{questions.Count} question{(questions.Count > 1 ? "s" : "")} before building · choose your parameter control or skip to use best guesses.", "done");
                     return;
                 }
             }
-            if (answers != null && answers.Count > 0)
-                request = request.TrimEnd() + "\nAnswers to the critical questions (build to match):\n" + string.Join("\n", answers.Select(a => $"- {a.q} → {a.a}"));
+            string paramRule = BuildParametricSection(_mode, paramScope, mainParams, answers);
+            if (!string.IsNullOrEmpty(paramRule)) request = request.TrimEnd() + "\n" + paramRule;
+            var otherAnswers = answers?.Where(a => !string.Equals(a.id, "param_scope", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (otherAnswers != null && otherAnswers.Count > 0)
+                request = request.TrimEnd() + "\nAnswers to the critical questions (build to match):\n" + string.Join("\n", otherAnswers.Select(a => $"- {a.q} → {a.a}"));
             else if (skip)
                 request = request.TrimEnd() + "\nWhere something is unclear, use your best guess.";
 
@@ -409,7 +414,7 @@ namespace FamilyForge.Revit.UI
             Step(bad == 0 ? "Size check in Revit: width, depth and height match the preview." : $"Size check in Revit: {bad} size(s) differ from the preview (see Size check).", bad == 0 ? "done" : "error");
         }
 
-        /// <summary>Edit existing .rfa, step 0: pick a family file and open it in Revit as the active document.</summary>
+        /// <summary>Edit existing .rfa, step 0: pick a family file, open it in Revit, analyse it and ask what to update.</summary>
         private async Task PickRfaAsync()
         {
             string path = null;
@@ -419,30 +424,79 @@ namespace FamilyForge.Revit.UI
             Step($"Opening {Path.GetFileName(path)} in Revit…");
             string title = await App.Dispatcher.InvokeAsync(app => app.OpenAndActivateDocument(path)?.Document?.Title);
             Send("rfaOpened", new { title });
-            Step($"{title} is open. Describe what to add or change, then press Edit family.", "done");
+            await AnalyzeExistingAsync(silentIfNone: false);
+        }
+
+        /// <summary>Edit existing .rfa, step 1: inspect the active family's geometry, parameters and behaviour, then prompt for updates.</summary>
+        private async Task AnalyzeExistingAsync(bool silentIfNone)
+        {
+            var check = await App.Dispatcher.InvokeAsync(app =>
+            {
+                var doc = app.ActiveUIDocument?.Document;
+                if (doc == null || !doc.IsFamilyDocument) return null;
+                return FamilyReader.Read(doc);
+            });
+            if (check == null)
+            {
+                Send("familyAnalyzed", new { analysis = (JObject)null });
+                if (!silentIfNone) throw new InvalidOperationException("Open a family (.rfa) in Revit first, and make it the active window.");
+                return;
+            }
+            Send("familyAnalyzed", new { analysis = check.Details });
+            int solids = (int?)check.Details["counts"]?["solids"] ?? 0;
+            int voids = (int?)check.Details["counts"]?["voids"] ?? 0;
+            int prms = (int?)check.Details["counts"]?["params"] ?? 0;
+            int types = (int?)check.Details["counts"]?["types"] ?? 0;
+            Step($"Analysed {check.Title}: {solids} solid(s), {voids} void(s), {prms} parameter(s), {types} type(s). What things need to update?", "done");
         }
 
         /// <summary>
-        /// Edit existing .rfa: read the family open in Revit, let the AI design only the additions, merged with the
-        /// family's own parameters, planes and types. Create family then builds them into that family and saves it.
+        /// Edit existing .rfa, step 2: read the open family's full geometry/parameter/behaviour analysis, let the AI design
+        /// the requested updates/additions/deletions, and merge them with the family's existing parameters, planes and types.
         /// </summary>
         private async Task EditExistingAsync(JObject m)
         {
             string change = ((string)m["description"] ?? "").Trim();
             _units = (string)m["units"] == "imperial" ? "imperial" : "metric";
             _mode = (string)m["mode"] == SpecModes.Complex ? SpecModes.Complex : SpecModes.Parametric;
+            string paramScope = ((string)m["paramScope"] ?? "ask").Trim().ToLowerInvariant();
+            string mainParams = ((string)m["mainParams"] ?? "").Trim();
             _references = ParseImages(m["references"] as JArray);
             _symbolRefs = new List<AiImage>();
-            if (change.Length == 0 && _references.Count == 0) throw new InvalidOperationException("Describe what to add or change first.");
-            Step("Reading the family open in Revit…");
+            if (change.Length == 0 && _references.Count == 0) throw new InvalidOperationException("Tell FamilyForge what things need to update first.");
+            Step("Analysing the open family's geometry, parameters and behaviour…");
             var info = await App.Dispatcher.InvokeAsync(app => FamilyReader.Read(app.ActiveUIDocument?.Document));
-            Step($"Read {info.Title}: {info.Skeleton.Parameters.Count} parameter(s), {info.Skeleton.Planes.Count} named plane(s), {info.Skeleton.Types.Count} type(s).", "done");
+            Send("familyAnalyzed", new { analysis = info.Details });
+            Step($"Analysed {info.Title}: {info.Details["counts"]?["solids"]} solid(s), {info.Skeleton.Parameters.Count} parameter(s), {info.Skeleton.Planes.Count} named plane(s), {info.Skeleton.Types.Count} type(s).", "done");
 
             var gen = NewGenerator(out var settings, out _);
+            var answers = ParseAnswers(m);
+            bool skip = (bool?)m["skipQuestions"] ?? false;
+            if (_mode == SpecModes.Parametric && paramScope == "ask" && answers == null && !skip)
+            {
+                string qContext = $"Editing existing family '{info.Title}' ({info.Category}).\nExisting parameters: " +
+                                  string.Join(", ", info.Skeleton.Parameters.Select(p => p.Name)) +
+                                  $"\nRequested updates:\n{change}";
+                var questions = await gen.QuestionsAsync(qContext, info.Category, _references, settings.Model, _cts.Token, _mode, paramScope);
+                if (questions.Count > 0)
+                {
+                    Send("preQuestions", new { questions });
+                    Step($"{questions.Count} question{(questions.Count > 1 ? "s" : "")} before editing · choose your parameter control or skip to use best guesses.", "done");
+                    return;
+                }
+            }
+
+            string effectiveChange = change;
+            string paramRule = BuildParametricSection(_mode, paramScope, mainParams, answers);
+            if (!string.IsNullOrEmpty(paramRule)) effectiveChange = effectiveChange.TrimEnd() + "\n" + paramRule;
+            var otherAnswers = answers?.Where(a => !string.Equals(a.id, "param_scope", StringComparison.OrdinalIgnoreCase)).ToList();
+            if (otherAnswers != null && otherAnswers.Count > 0)
+                effectiveChange = effectiveChange.TrimEnd() + "\nAnswers to the critical questions:\n" + string.Join("\n", otherAnswers.Select(a => $"- {a.q} → {a.a}"));
+
             string skeleton = JObject.FromObject(info.Skeleton, JsonSerializer.Create(new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore })).ToString(Formatting.None);
             var r = await gen.GenerateAsync(new GenerationRequest
             {
-                Description = Prompts.EditRequest(info.Summary, skeleton, change), Mode = _mode, Units = _units, Category = info.Category,
+                Description = Prompts.EditRequest(info.Summary, skeleton, effectiveChange), Mode = _mode, Units = _units, Category = info.Category,
                 References = _references, Model = settings.Model, BaseSpec = info.Skeleton,
             }, _cts.Token);
             r.Spec.Name = info.Skeleton.Name;
@@ -453,7 +507,26 @@ namespace FamilyForge.Revit.UI
             _current = NewDraft(r.Spec, r.Attempts);
             SendResult(_current);
             Send("editMode", new { title = _editTitle });
-            Step($"Additions for {_editTitle} are ready. The preview shows only what will be added. Create family adds them to the open family and saves it.", "done");
+            Step($"Updates for {_editTitle} are ready. Apply updates to modify the open family and save it.", "done");
+        }
+
+        private static List<(string id, string q, string a)> ParseAnswers(JObject m) =>
+            (m["answers"] as JArray)?.OfType<JObject>()
+                .Select(a => (id: ((string)a["id"] ?? "").Trim(), q: ((string)a["question"] ?? "").Trim(), a: ((string)a["answer"] ?? "").Trim()))
+                .Where(a => a.q.Length > 0 && a.a.Length > 0).ToList();
+
+        private static string BuildParametricSection(string mode, string paramScope, string mainParams, List<(string id, string q, string a)> answers)
+        {
+            if (mode != SpecModes.Parametric) return "";
+            string scope = (paramScope ?? "ask").Trim().ToLowerInvariant();
+            if (scope == "all") return Prompts.ParametricControlInstruction("all", null);
+            if (scope == "main") return Prompts.ParametricControlInstruction("main", mainParams);
+            if (answers != null)
+            {
+                var hit = answers.FirstOrDefault(x => string.Equals(x.id, "param_scope", StringComparison.OrdinalIgnoreCase));
+                if (!string.IsNullOrWhiteSpace(hit.a)) return Prompts.ParametricControlInstruction("main", hit.a);
+            }
+            return Prompts.ParametricControlInstruction("main", null);
         }
 
         /// <summary>"Looks right, learn from this": keep the current family as an approved example for similar requests.</summary>
@@ -681,7 +754,7 @@ namespace FamilyForge.Revit.UI
             {
                 var activeTitle = await App.Dispatcher.InvokeAsync(app => app.ActiveUIDocument?.Document?.Title);
                 if (!string.Equals(activeTitle, _editTitle, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException($"Make {_editTitle} the active window in Revit first: the additions go into it.");
+                    throw new InvalidOperationException($"Make {_editTitle} the active window in Revit first: the updates are applied directly to it.");
                 if (!string.IsNullOrEmpty(_editPath)) { folder = Path.GetDirectoryName(_editPath); name = Path.GetFileNameWithoutExtension(_editPath); }
             }
             string templatePath = intoActive ? null : ((string)m["templatePath"] ?? "").Trim();

@@ -168,7 +168,6 @@ namespace FamilyForge.Revit.RevitOps
             try
             {
                 _fm = _doc.FamilyManager;
-                FindViews();
 
                 using (var t = new Transaction(_doc, "FamilyForge build"))
                 {
@@ -176,9 +175,20 @@ namespace FamilyForge.Revit.RevitOps
                     t.Start();
                     try
                     {
-                        if (_opt.KeepTemplateCategory || TwoD.Is2D(_spec)) _rep.Passed.Add($"Kept the template's category ({_doc.OwnerFamily.FamilyCategory?.Name}).");
+                        if (_spec.EditExisting)
+                        {
+                            DeleteExistingElements();
+                            DeleteExistingTypes();
+                            DeleteExistingParameters();
+                        }
+                        FindViews();
+                        bool explicitCatChange = _spec.EditExisting && !string.IsNullOrWhiteSpace(_spec.Category)
+                            && !string.Equals(_spec.Category, _doc.OwnerFamily.FamilyCategory?.Name, StringComparison.OrdinalIgnoreCase);
+                        if ((_opt.KeepTemplateCategory || TwoD.Is2D(_spec)) && !explicitCatChange)
+                            _rep.Passed.Add($"Kept the template's category ({_doc.OwnerFamily.FamilyCategory?.Name}).");
                         else SetCategory();
                         SetPartType();
+                        SetFamilyBehavior();
                         CreateMaterials();
                         CreateParameters();
                         ImportLookups();
@@ -748,6 +758,93 @@ namespace FamilyForge.Revit.RevitOps
             catch (Exception e) { _rep.Warnings.Add($"Part Type '{_spec.PartType}' was not set: {e.Message}"); }
         }
 
+        private void SetFamilyBehavior()
+        {
+            void SetFlag(bool? flag, BuiltInParameter bip, string label)
+            {
+                if (!flag.HasValue || _doc.OwnerFamily == null) return;
+                try
+                {
+                    var p = _doc.OwnerFamily.get_Parameter(bip);
+                    if (p == null || p.IsReadOnly) { _rep.Warnings.Add($"{label} cannot be changed on this family."); return; }
+                    p.Set(flag.Value ? 1 : 0);
+                    _rep.Passed.Add($"{label}: {(flag.Value ? "enabled" : "disabled")}.");
+                }
+                catch (Exception e) { _rep.Warnings.Add($"Could not set {label}: {e.Message}"); }
+            }
+            SetFlag(_spec.WorkPlaneBased, BuiltInParameter.FAMILY_WORK_PLANE_BASED, "Work-plane based");
+            SetFlag(_spec.AlwaysVertical, BuiltInParameter.FAMILY_ALWAYS_VERTICAL, "Always vertical");
+            SetFlag(_spec.Shared, BuiltInParameter.FAMILY_SHARED, "Shared family");
+        }
+
+        private void DeleteExistingElements()
+        {
+            if (_spec.DeleteElements == null || _spec.DeleteElements.Count == 0) return;
+            int deleted = 0;
+            foreach (long rawId in _spec.DeleteElements)
+            {
+                try
+                {
+                    var eid = U.MakeId(rawId);
+                    var el = _doc.GetElement(eid);
+                    if (el == null) { _rep.Warnings.Add($"Element #{rawId} was already removed or not found."); continue; }
+                    if (el is View || el is Level || el is Family)
+                    {
+                        _rep.Warnings.Add($"Skipped deleting protected system element #{rawId} ({el.GetType().Name}).");
+                        continue;
+                    }
+                    if (el is ReferencePlane rp && (rp.Name == BuiltInPlanes.CenterLR || rp.Name == BuiltInPlanes.CenterFB || rp.Name == BuiltInPlanes.RefLevel))
+                    {
+                        _rep.Warnings.Add($"Skipped deleting built-in origin plane '{rp.Name}' (#{rawId}).");
+                        continue;
+                    }
+                    _doc.Delete(eid);
+                    deleted++;
+                }
+                catch (Exception e) { _rep.Warnings.Add($"Could not delete element #{rawId}: {e.Message}"); }
+            }
+            if (deleted > 0)
+            {
+                _doc.Regenerate();
+                _rep.Passed.Add($"Deleted {deleted} existing element(s) from the family.");
+            }
+        }
+
+        private void DeleteExistingTypes()
+        {
+            if (_spec.DeleteTypes == null || _spec.DeleteTypes.Count == 0) return;
+            if (_spec.Types.Count > 0)
+            {
+                string keepName = _spec.Types[0].Name;
+                var keep = _fm.Types.Cast<FamilyType>().FirstOrDefault(x => string.Equals(x.Name, keepName, StringComparison.OrdinalIgnoreCase));
+                if (keep == null) _fm.NewType(keepName);
+            }
+            int removed = 0;
+            foreach (string name in _spec.DeleteTypes)
+            {
+                var target = _fm.Types.Cast<FamilyType>().FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+                if (target == null) continue;
+                if (_fm.Types.Size <= 1) { _rep.Warnings.Add($"Could not delete type '{name}': at least one type must remain."); continue; }
+                try { _fm.CurrentType = target; _fm.DeleteCurrentType(); removed++; }
+                catch (Exception e) { _rep.Warnings.Add($"Could not delete type '{name}': {e.Message}"); }
+            }
+            if (removed > 0) _rep.Passed.Add($"Deleted {removed} existing type(s).");
+        }
+
+        private void DeleteExistingParameters()
+        {
+            if (_spec.DeleteParameters == null || _spec.DeleteParameters.Count == 0) return;
+            int removed = 0;
+            foreach (string name in _spec.DeleteParameters)
+            {
+                var fp = _fm.get_Parameter(name);
+                if (fp == null) continue;
+                try { _fm.RemoveParameter(fp); removed++; }
+                catch (Exception e) { _rep.Warnings.Add($"Could not delete parameter '{name}': {e.Message}"); }
+            }
+            if (removed > 0) _rep.Passed.Add($"Deleted {removed} existing parameter(s).");
+        }
+
         private void CreateMaterials()
         {
             var existing = new FilteredElementCollector(_doc).OfClass(typeof(Material)).Cast<Material>().ToDictionary(m => m.Name, m => m, StringComparer.OrdinalIgnoreCase);
@@ -784,6 +881,11 @@ namespace FamilyForge.Revit.RevitOps
                     }
                     fp = _fm.AddParameter(p.Name, group, spec, p.Instance);
                 }
+                else if (p.UpdateExisting && fp.IsInstance != p.Instance)
+                {
+                    try { if (p.Instance) _fm.MakeInstance(fp); else _fm.MakeType(fp); }
+                    catch (Exception e) { _rep.Warnings.Add($"Parameter '{p.Name}' could not switch between type and instance: {e.Message}"); }
+                }
                 _params[p.Name] = fp;
             }
             // Revit sets formulas on the current type, so the family needs one first.
@@ -791,6 +893,15 @@ namespace FamilyForge.Revit.RevitOps
             {
                 var same = _fm.Types.Cast<FamilyType>().FirstOrDefault(x => x.Name == _spec.Types[0].Name);
                 if (same != null) _fm.CurrentType = same; else _fm.NewType(_spec.Types[0].Name);
+            }
+            foreach (var p in _spec.Parameters.Where(x => x.ClearFormula && string.IsNullOrWhiteSpace(x.Formula)))
+            {
+                var fp = _params[p.Name];
+                if (!string.IsNullOrWhiteSpace(fp.Formula))
+                {
+                    try { _fm.SetFormula(fp, null); }
+                    catch (Exception e) { _rep.Warnings.Add($"Could not clear formula on '{p.Name}': {e.Message}"); }
+                }
             }
             foreach (var p in _spec.Parameters.Where(x => !string.IsNullOrWhiteSpace(x.Formula)))
             {
@@ -1926,6 +2037,13 @@ namespace FamilyForge.Revit.RevitOps
         {
             var voids = _forms.Where(f => f.spec.IsVoid).ToList();
             var solids = _forms.Where(f => !f.spec.IsVoid).ToList();
+            if ((_spec.EditExisting || _opt.TargetDocument != null) && voids.Count > 0)
+            {
+                var knownIds = new HashSet<long>(_forms.Select(f => U.IdValue(f.form.Id)));
+                foreach (var ef in new FilteredElementCollector(_doc).OfClass(typeof(GenericForm)).Cast<GenericForm>().Where(f => f.IsSolid))
+                    if (!knownIds.Contains(U.IdValue(ef.Id)))
+                        solids.Add((new SolidSpec { Id = $"existing#{U.IdValue(ef.Id)}" }, ef));
+            }
             if (!_opt.CutVoids)
             {
                 // Left for the user: Revit's own Cut Geometry, one void at a time, so a bad cut never rolls back or unjoins the build.
@@ -2174,7 +2292,14 @@ namespace FamilyForge.Revit.RevitOps
                 {
                     var at = U.P(c.At[0], c.At[1], c.At[2]);
                     var dir = new XYZ(c.Dir[0], c.Dir[1], c.Dir[2]);
-                    var face = ConnectorFace(at, dir, opt, _forms.Where(f => !f.spec.IsVoid).Select(f => (Element)f.form));
+                    var candidateElems = _forms.Where(f => !f.spec.IsVoid).Select(f => (Element)f.form).ToList();
+                    if (_spec.EditExisting || _opt.TargetDocument != null)
+                    {
+                        var knownIds = new HashSet<long>(candidateElems.Select(e => U.IdValue(e.Id)));
+                        foreach (var ef in new FilteredElementCollector(_doc).OfClass(typeof(GenericForm)).Cast<GenericForm>().Where(f => f.IsSolid))
+                            if (!knownIds.Contains(U.IdValue(ef.Id))) candidateElems.Add(ef);
+                    }
+                    var face = ConnectorFace(at, dir, opt, candidateElems);
                     bool collar = false;
                     if (face == null)
                     {

@@ -54,6 +54,13 @@ namespace FamilyForge.Core.Spec
                     r.Warnings.Add($"'partType' {s.PartType} is only used by fittings and accessories; the category is {s.Category}.");
                 return;
             }
+            if (s.EditExisting)
+            {
+                if (fitting && s.Connectors != null)
+                    foreach (var c in s.Connectors.Where(c => (c.Domain == "duct" || c.Domain == "pipe") && !string.Equals(c.System, "Fitting", StringComparison.OrdinalIgnoreCase)))
+                        r.Warnings.Add($"Connector '{c.Id}': fittings normally use the Fitting system (it is {c.System}).");
+                return;
+            }
             if (s.PartType == null)
             {
                 r.Errors.Add($"A {s.Category} family needs a 'partType' (e.g. {(fitting ? "Elbow, Tee, Transition, Cap or Union" : "ValveNormal, Damper or InlineSensor")}).");

@@ -184,4 +184,8 @@ FamilyForge stays a plain Revit plugin: it calls the AI directly (CLIs or APIs).
 9. **2D families (built 16 Nov, awaiting a Revit test; see 6g):** detail items (lines, filled regions, text; reference planes and labelled dimensions so they flex) and generic annotation symbols (limited flexing: the API can't add reference planes to annotation families); 2D (SVG) preview.
 10. **Distribution:** per-user installer for Revit 2022–2027, code signing, auto-update, licensing (decisions needed).
 
-Not doing: title blocks (decided 14 Nov 2026). Ideas not scheduled: edit an existing .rfa with the AI, clearance zones, type catalogs, batch create from Excel, offline (bundled) Three.js, automatic Revit test of all samples.
+Not doing: title blocks (decided 14 Nov 2026).
+
+## 6h. Edit existing .rfa (full analysis + element modification)
+- **Step 1 (instant analysis):** selecting or opening an `.rfa` (`PickRfaAsync` / `AnalyzeExistingAsync`) runs `FamilyReader.Read(Document)` to inspect every 3D solid/void (`#elementId`, form kind, bounding box, subcategory, material, visibility), all parameters/formulas/types/lookup tables, reference planes, reference lines, labelled dimensions, EQ constraints, parametric arrays, MEP connectors, nested family instances, 2D symbolic/detail items, and family behaviour flags (`WorkPlaneBased`, `AlwaysVertical`, `Shared`, `PartType`), displaying a structured **Family Analysis** card and asking **"What things need to update?"**.
+- **Step 2 (AI edit & Revit apply):** `Prompts.EditRequest` sends the complete analysis and skeleton spec to the AI. `FamilySpec` supports `deleteElements` (by `#elementId`), `deleteParameters`, `deleteTypes`, `clearFormula`, parameter type/instance switching, family behaviour flags, void cuts against existing solids, and connectors placed on existing solid faces.

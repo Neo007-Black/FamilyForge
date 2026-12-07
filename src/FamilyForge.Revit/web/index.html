@@ -53,16 +53,37 @@
       </div>
       <div class="seg mode-tabs" id="modeTabs">
         <button class="on" data-mode="new">New family</button>
-        <button data-mode="edit" title="Add to a family you already have: a 2D symbol, a connector, parameters, parts">Edit existing .rfa</button>
+        <button data-mode="edit" title="Analyse an existing .rfa (geometry, parameters and behaviour), then update, replace, add or remove elements">Edit existing .rfa</button>
       </div>
       <div class="panel edit-bar hidden" id="editBar">
         <span>Family to edit: <b id="editTarget">none open</b></span>
         <span class="grow"></span>
         <button class="ghost-btn sm" id="btnPickRfa">Open .rfa…</button>
-        <button class="link-btn" id="btnEditRefresh">Use the active family</button>
+        <button class="link-btn" id="btnEditRefresh">Analyse active family</button>
       </div>
+      <details class="panel analysis-card hidden" id="editAnalysisCard" open>
+        <summary class="analysis-head">
+          <span class="analysis-title"><span class="eyebrow">Family analysis</span> <b id="analysisName"></b> <span class="hint" id="analysisSub"></span></span>
+          <span class="analysis-tags" id="analysisTags"></span>
+        </summary>
+        <div class="analysis-stats" id="analysisStats"></div>
+        <div class="analysis-grid">
+          <div class="analysis-col">
+            <div class="label">Geometry forms</div>
+            <ul class="analysis-list" id="analysisGeom"></ul>
+          </div>
+          <div class="analysis-col">
+            <div class="label">Parameters &amp; types</div>
+            <ul class="analysis-list" id="analysisParams"></ul>
+          </div>
+          <div class="analysis-col">
+            <div class="label">Behaviour, constraints &amp; MEP</div>
+            <ul class="analysis-list" id="analysisBehavior"></ul>
+          </div>
+        </div>
+      </details>
       <h1 class="serif" id="describeTitle">What should we build?</h1>
-      <p class="lead">Describe the object, its sizes and materials, and what users should be able to change. Photos, drawings and sketches make the result far better.</p>
+      <p class="lead" id="describeLead">Describe the object, its sizes and materials, and what users should be able to change. Photos, drawings and sketches make the result far better.</p>
 
       <div class="panel prompt" id="dropZone">
         <textarea id="description" rows="5" placeholder="A 2030 × 850 × 1335 mm diesel generator with a yellow acoustic canopy, black base frame with forklift pockets, two access doors, a control panel window and an end louvre bank."></textarea>
@@ -94,7 +115,16 @@
             <label><input type="radio" name="mode" value="parametric" checked><span>Parametric</span></label>
             <label><input type="radio" name="mode" value="complex"><span>Complex 3D</span></label>
           </div>
-          <div class="hint" id="modeHint">Reference planes and size parameters. Every type flexes.</div>
+          <div class="param-scope" id="paramScopeBox">
+            <div class="label sub">Adjustable parameters</div>
+            <div class="seg sm">
+              <label title="Before building, AI asks which parameters are main vs all manually adjustable"><input type="radio" name="paramScope" value="ask" checked><span>Ask me</span></label>
+              <label title="Only main dimensions get manual sliders; secondary parts scale via formulas"><input type="radio" name="paramScope" value="main"><span>Main only</span></label>
+              <label title="Every meaningful part size, thickness, offset, angle and count is manually adjustable"><input type="radio" name="paramScope" value="all"><span>All manual</span></label>
+            </div>
+            <input id="mainParamsInput" class="gap hidden" placeholder="Main parameters, e.g. Width, Depth, Height (optional)">
+          </div>
+          <div class="hint" id="modeHint">AI will ask which parameters are main vs all manually adjustable before building.</div>
         </div>
         <div class="panel opt" id="symbolBox">
           <div class="label">2D symbol</div>
@@ -401,7 +431,7 @@
     </ol>
     <h3>Other ways to start</h3>
     <ul>
-      <li><b>Edit existing .rfa</b>: open a family, then describe what to add (a symbol, a connector, parameters, parts).</li>
+      <li><b>Edit existing .rfa</b>: select or open a family to analyse its geometry, parameters and behaviour first, then answer "What things need to update?" to modify, replace, delete or add elements.</li>
       <li><b>Types from Excel</b>: paste a size table; each row becomes a type.</li>
       <li><b>Batch from list</b>: one family per line; review and create each afterwards.</li>
     </ul>

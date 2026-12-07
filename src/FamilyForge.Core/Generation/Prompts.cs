@@ -205,17 +205,32 @@ Before you answer, check your spec silently and fix anything that fails:
             return sb.ToString();
         }
 
-        /// <summary>Edit existing .rfa: what the family has now, and the change the user wants (additions only).</summary>
+        /// <summary>Edit existing .rfa: full analysis of the open family's geometry, parameters and behaviour, plus the user's requested updates.</summary>
         public static string EditRequest(string summary, string skeletonJson, string change) =>
-            "EDIT AN EXISTING FAMILY that is open in Revit. Do not rebuild it: return a spec with ONLY what must be ADDED to it.\n" +
-            "Rules:\n" +
-            "- Set \"editExisting\": true. Keep its category. Do not redraw existing solids, voids, symbols or connectors.\n" +
-            "- Reuse the family's parameters and named reference planes by their exact names; list the ones you use in parameters/planes with their current values (they are reused, not created again). No formulas on existing parameters.\n" +
-            "- Add dimensions and equalities only for NEW reference planes. Never dimension two existing planes again.\n" +
-            "- types: the existing type names (same order), with values for any parameter you add.\n" +
-            "- solids may be empty when the change is only a 2D symbol, a connector or parameters.\n\n" +
-            "The family now:\n" + summary + "\nIts parameters, planes and types as spec JSON (reuse these names):\n" + skeletonJson +
-            "\n\nThe change the user wants:\n" + (string.IsNullOrWhiteSpace(change) ? "(see the references)" : change.Trim());
+            "EDIT AN EXISTING REVIT FAMILY that is open in Revit.\n" +
+            "STEP 1 — ANALYSE THE EXISTING FAMILY:\n" +
+            "Carefully review the complete analysis below (every geometry form and its #elementId, bounding box, material, subcategory and visibility; " +
+            "all parameters, formulas, instance/type behaviour and family types; reference planes, reference lines, labelled dimensions, EQ constraints, " +
+            "parametric arrays, lookup tables, MEP connectors, nested families, 2D symbols and family hosting/orientation behaviour) before planning any change.\n\n" +
+            "STEP 2 — APPLY ONLY THE REQUESTED UPDATES:\n" +
+            "- Set \"editExisting\": true. Keep the family's category unless the user explicitly asks to change it.\n" +
+            "- UNCHANGED ELEMENTS: Do NOT redraw existing solids, voids, symbols, nested instances or connectors that stay as they are; Revit keeps them.\n" +
+            "- DELETE OR REPLACE EXISTING ELEMENTS BY ID: Each existing element in the analysis has a Revit element ID (#id). " +
+            "To delete existing solids, voids, connectors, 2D symbolic lines/regions, nested instances, dimensions or reference planes, put their numeric IDs in \"deleteElements\": [12345, ...]. " +
+            "To modify or reshape an existing solid, connector or 2D symbol, include its #id in \"deleteElements\" and add the updated replacement in \"solids\", \"connectors\" or \"symbols\" (aligned/locked to the family's reference planes so it flexes with all types).\n" +
+            "- UPDATE, ADD OR DELETE PARAMETERS & TYPES:\n" +
+            "  • Reuse existing parameters and named reference planes by their exact names.\n" +
+            "  • To update an existing parameter's value, formula, or type/instance flag, include it in \"parameters\" with the new \"value\", \"formula\", or \"instance\". " +
+            "Set \"clearFormula\": true on a parameter when removing an existing Revit formula so plain values can be assigned.\n" +
+            "  • Remove unwanted parameters with \"deleteParameters\": [\"Param Name\"] and unwanted types with \"deleteTypes\": [\"Type Name\"].\n" +
+            "  • \"types\": keep existing remaining type names (same order), with updated or new parameter values, plus any newly requested types.\n" +
+            "- PLANES, DIMENSIONS, VOIDS & CONNECTORS:\n" +
+            "  • Add \"dimensions\" and \"equalities\" ONLY for NEW reference planes (unless you deleted an old dimension's #id in \"deleteElements\"). Never dimension two already-constrained existing planes twice.\n" +
+            "  • \"solids\" may be empty (when only updating parameters/types/symbols/connectors or deleting elements) or contain only voids (new voids cut existing solids in the open family).\n" +
+            "- FAMILY BEHAVIOUR FLAGS (set only if requested): \"partType\", \"workPlaneBased\": true|false, \"alwaysVertical\": true|false, \"shared\": true|false.\n\n" +
+            "=== EXISTING FAMILY ANALYSIS ===\n" + summary +
+            "\n=== EXISTING SKELETON SPEC JSON (parameters, materials, planes, types) ===\n" + skeletonJson +
+            "\n\n=== WHAT THINGS NEED TO UPDATE (USER REQUEST) ===\n" + (string.IsNullOrWhiteSpace(change) ? "(see the attached reference images)" : change.Trim());
 
         public static string Repair(string previousJson, IEnumerable<string> errors) =>
             "Your previous spec failed validation. Fix every error and return the complete corrected JSON object.\n\nErrors:\n" +
@@ -248,6 +263,58 @@ Minor undimensioned details are estimated later, never asked. Most requests need
 Answer with ONE JSON object only:
 { ""questions"": [ { ""id"": ""q1"", ""question"": ""Is the round feature on the right panel a hole or a raised cap?"", ""options"": [""Hole through the panel"", ""Raised cap, 10 mm""], ""assumed"": ""Hole through the panel"" } ] }
 At most 3 questions, 2-4 short options each; ""assumed"" is your best guess and one of the options. Use { ""questions"": [] } when nothing critical is unclear.";
+
+        public const string AllManualOption = "All parameters adjustable manually";
+
+        /// <summary>System prompt for pre-build questions; in Parametric 'ask' mode, always asks which parameters are main vs all manual.</summary>
+        public static string BuildQuestionsSystem(string mode, string paramScope)
+        {
+            if (mode != SpecModes.Parametric || (!string.IsNullOrEmpty(paramScope) && paramScope != "ask"))
+                return QuestionsSystem;
+
+            return QuestionsSystem + @"
+
+PARAMETRIC MODE — ALWAYS ASK PARAMETER CONTROL:
+Because the user selected Parametric mode, you MUST include a first question with ""id"": ""param_scope"" and ""multi"": true asking whether ONLY specific main parameters should be adjustable or ALL parameters should be manually adjustable:
+{
+  ""id"": ""param_scope"",
+  ""multi"": true,
+  ""question"": ""Which parameters should be main for Parametric mode, or should all parameters be manually adjustable?"",
+  ""options"": [""All parameters adjustable manually"", ""Width"", ""Depth"", ""Height"", ""Base Height"", ""Door Thickness""],
+  ""assumedList"": [""Width"", ""Depth"", ""Height""]
+}
+Rules for ""param_scope"":
+- Always put ""All parameters adjustable manually"" as the FIRST item in ""options"".
+- Follow it with 3 to 7 concrete parameter names tailored to this specific object (or to the requested updates if editing an existing family), covering both its primary overall sizes and its likely sub-part parameters (thicknesses, offsets, angles, counts, diameters).
+- Set ""assumedList"" to the 2 to 4 primary MAIN parameters you recommend as the best default.
+- You may include at most 2 additional single-choice questions (""multi"": false, 2-4 options, ""assumed"" set) ONLY if critical geometry facts are unclear.";
+        }
+
+        /// <summary>Instructions telling the AI how to structure parameters when Parametric mode is active.</summary>
+        public static string ParametricControlInstruction(string paramScope, string mainParams)
+        {
+            string scope = (paramScope ?? "").Trim().ToLowerInvariant();
+            string cleanedMain = (mainParams ?? "").Trim();
+            if (scope == "all" || cleanedMain.IndexOf(AllManualOption, System.StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return "\nPARAMETRIC PARAMETER CONTROL — ALL PARAMETERS MANUALLY ADJUSTABLE:\n" +
+                       "- The user chose ALL parameters to be manually adjustable by hand.\n" +
+                       "- Declare independent, manually editable parameters (without formulas locking them) for EVERY meaningful dimension and feature: " +
+                       "overall envelope (Width, Depth, Height) AND sub-component dimensions (frame/panel/wall thicknesses, plinth/base heights, clearances, offsets, collar/hole diameters, spacings, angles, counts), with realistic defaults and safe \"min\"/\"max\" bounds where appropriate.\n" +
+                       "- Do NOT hardcode sub-component sizes as plain numbers when a user could reasonably adjust them, and use formulas only where strictly needed to keep geometry valid.\n" +
+                       "- Avoid over-constraining Revit planes: use primary reference planes + dimensions/equalities for the main envelope, and position sub-parts with parameter expressions (e.g. \"-Width/2 + Frame Width\", \"Base Height\", \"Height - Top Rail\") so FamilyForge generates clean driven planes without double-dimensioning plane chains.";
+            }
+            if (!string.IsNullOrWhiteSpace(cleanedMain))
+            {
+                return $"\nPARAMETRIC PARAMETER CONTROL — MAIN PARAMETERS ONLY ({cleanedMain}):\n" +
+                       $"- The user selected ONLY these main adjustable parameters: {cleanedMain} (plus material parameters and any required MEP connector parameters).\n" +
+                       "- Do NOT create extra manual size sliders beyond these chosen main parameters.\n" +
+                       "- Drive secondary parts that should scale or move with the family automatically via formulas referencing these main parameters, and keep fixed manufacture details (sheet thickness, small fillets, standard clearances) as plain numbers.";
+            }
+            return "\nPARAMETRIC PARAMETER CONTROL — MAIN PARAMETERS ONLY:\n" +
+                   "- Keep manual size parameters strictly to the primary overall/controlling dimensions of this object (typically 2-4 main parameters such as Width, Depth, Height, or Nominal Diameter / Angle for fittings, plus material parameters).\n" +
+                   "- Drive secondary sub-parts automatically via formulas from the main parameters, and keep minor fixed details as plain numbers rather than adding manual sliders for every small part.";
+        }
 
         /// <summary>Ready-made 2D symbols for a family, on request.</summary>
         public const string SymbolSuggestSystem = @"You suggest ready-made 2D plan symbols for a Revit family, the way they appear on drawings and in office legends.
