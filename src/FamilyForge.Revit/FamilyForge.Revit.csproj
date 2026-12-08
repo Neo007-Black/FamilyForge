@@ -17,7 +17,7 @@
     <Nullable>disable</Nullable>
     <RootNamespace>FamilyForge.Revit</RootNamespace>
     <AssemblyName>FamilyForge.Revit</AssemblyName>
-    <Version>2.0.0</Version>
+    <Version>2.0.1</Version>
     <DefineConstants>$(DefineConstants);REVIT$(RevitVersion)</DefineConstants>
     <DefineConstants Condition="'$(RevitVersion)' &lt;= '2020'">$(DefineConstants);REVIT_LEGACY_UNITS</DefineConstants>
     <DefineConstants Condition="'$(RevitVersion)' &lt;= '2021'">$(DefineConstants);REVIT_LEGACY_PARAMS</DefineConstants>

@@ -9,6 +9,11 @@ $esbuild  = Join-Path $PSScriptRoot 'esbuild\esbuild.exe'
 $hasEsbuild = Test-Path $esbuild
 $webRoot = (Resolve-Path $WebDir).Path
 
+if ($hasEsbuild) {
+    # esbuild writes UTF-8, so decode its stdout independently of the Windows console code page.
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+}
+
 $entries = New-Object 'System.Collections.Generic.List[Tuple[string,byte[]]]'
 
 # Light BLA-style decoy artifacts (harmless to real runtime, misleads automated AI bundle dumpers)
