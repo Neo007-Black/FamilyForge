@@ -1,6 +1,6 @@
 # FamilyForge
 
-FamilyForge is an AI family creator for Revit 2022–2026. Describe an object, attach photos, a spec sheet or a sketch, and it designs, builds, reviews and loads a Revit family. It is a clean-room project inspired by BIM Pure's Family Creator; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the full **[Installation & Software UI Guide](docs/INSTALL_GUIDE.md)**.
+FamilyForge is an AI family creator for Revit 2018–2026. Describe an object, attach photos, a spec sheet or a sketch, and it designs, builds, reviews and loads a Revit family. It is a clean-room project inspired by BIM Pure's Family Creator; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and the full **[Installation & Software UI Guide](docs/INSTALL_GUIDE.md)**.
 
 **Workflow:** Describe → **Generate** (AI asks parameter control & clarifying questions, writes a spec, validates, and renders a live 3D preview) → **Change with AI / Refine / Previous version** → **Create family** (save the `.rfa`, load it into the project, start placement).
 
@@ -18,7 +18,7 @@ FamilyForge is an AI family creator for Revit 2022–2026. Describe an object, a
 - **Premium light and dark modes**, plus "Match Windows".
 
 ## Requirements
-- Windows, Revit 2022–2026
+- Windows, Revit 2018–2026
 - [.NET 8 SDK](https://dotnet.microsoft.com/download) to build (it also builds the .NET Framework 4.8 targets)
 - Microsoft Edge WebView2 Runtime (already installed on Windows 11)
 - One AI provider:
@@ -67,6 +67,6 @@ docs/ARCHITECTURE.md      design, BIM Pure findings, spec reference, roadmap
 ```
 
 ## Known limits (MVP)
-- The preview loads Three.js from jsDelivr. Run `tools\fetch-three.ps1` for offline use.
-- Every part is a native Revit form (Extrusion, Revolve, Blend, Sweep, Swept Blend) when Revit accepts it, otherwise free form (listed in Checks). Only extrusion faces lock to reference planes so far. Nested families and masking regions are on the roadmap.
+- **Offline 3D preview & protected UI:** Three.js r160 is bundled offline and minified/embedded inside `FamilyForge.Revit.dll` (`FamilyForge.WebPak`), so air-gapped offices work without CDN access.
+- Every part is a native Revit form (Extrusion, Revolve, Blend, Sweep, Swept Blend) when Revit accepts it, otherwise free form (listed in Checks). Only extrusion faces lock to reference planes so far.
 - Revit 2025+ load add-in dependencies into a shared context. If another add-in ships an older Newtonsoft.Json or WebView2, load order can matter.

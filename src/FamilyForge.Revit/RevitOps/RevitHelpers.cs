@@ -9,9 +9,24 @@ namespace FamilyForge.Revit.RevitOps
 {
     internal static class U
     {
-        public static double Mm(double mm) => UnitUtils.ConvertToInternalUnits(mm, UnitTypeId.Millimeters);
-        public static double ToMm(double ft) => UnitUtils.ConvertFromInternalUnits(ft, UnitTypeId.Millimeters);
-        public static double Deg(double deg) => UnitUtils.ConvertToInternalUnits(deg, UnitTypeId.Degrees);
+        public static double Mm(double mm) =>
+#if REVIT_LEGACY_UNITS
+            UnitUtils.ConvertToInternalUnits(mm, DisplayUnitType.DUT_MILLIMETERS);
+#else
+            UnitUtils.ConvertToInternalUnits(mm, UnitTypeId.Millimeters);
+#endif
+        public static double ToMm(double ft) =>
+#if REVIT_LEGACY_UNITS
+            UnitUtils.ConvertFromInternalUnits(ft, DisplayUnitType.DUT_MILLIMETERS);
+#else
+            UnitUtils.ConvertFromInternalUnits(ft, UnitTypeId.Millimeters);
+#endif
+        public static double Deg(double deg) =>
+#if REVIT_LEGACY_UNITS
+            UnitUtils.ConvertToInternalUnits(deg, DisplayUnitType.DUT_DECIMAL_DEGREES);
+#else
+            UnitUtils.ConvertToInternalUnits(deg, UnitTypeId.Degrees);
+#endif
         public static XYZ P(double xMm, double yMm, double zMm) => new XYZ(Mm(xMm), Mm(yMm), Mm(zMm));
         public static XYZ Axis(int i) => i == 0 ? XYZ.BasisX : i == 1 ? XYZ.BasisY : XYZ.BasisZ;
 
@@ -28,13 +43,47 @@ namespace FamilyForge.Revit.RevitOps
         public static string ToHexColor(Color c) =>
             c != null && c.IsValid ? $"#{c.Red:X2}{c.Green:X2}{c.Blue:X2}" : "#9E9E9E";
 
-#if REVIT2022 || REVIT2023
+#if REVIT_LEGACY_ID
         public static long IdValue(ElementId id) => id == null ? -1L : id.IntegerValue;
         public static ElementId MakeId(long id) => new ElementId((int)id);
 #else
         public static long IdValue(ElementId id) => id == null ? -1L : id.Value;
         public static ElementId MakeId(long id) => new ElementId(id);
 #endif
+
+        public static FamilyParameter AddParam(FamilyManager fm, string name, string kind, bool instance, bool constraintsGroup = false)
+        {
+#if REVIT_LEGACY_PARAMS
+            ParameterType pt;
+            BuiltInParameterGroup grp;
+            switch (kind)
+            {
+                case "angle": pt = ParameterType.Angle; grp = BuiltInParameterGroup.PG_GEOMETRY; break;
+                case "number": pt = ParameterType.Number; grp = BuiltInParameterGroup.PG_DATA; break;
+                case "integer": pt = ParameterType.Integer; grp = BuiltInParameterGroup.PG_DATA; break;
+                case "yesno": pt = ParameterType.YesNo; grp = BuiltInParameterGroup.PG_VISIBILITY; break;
+                case "text": pt = ParameterType.Text; grp = BuiltInParameterGroup.PG_TEXT; break;
+                case "material": pt = ParameterType.Material; grp = BuiltInParameterGroup.PG_MATERIALS; break;
+                default: pt = ParameterType.Length; grp = BuiltInParameterGroup.PG_GEOMETRY; break;
+            }
+            if (constraintsGroup) grp = BuiltInParameterGroup.PG_CONSTRAINTS;
+            return fm.AddParameter(name, grp, pt, instance);
+#else
+            ForgeTypeId spec, group;
+            switch (kind)
+            {
+                case "angle": spec = SpecTypeId.Angle; group = GroupTypeId.Geometry; break;
+                case "number": spec = SpecTypeId.Number; group = GroupTypeId.Data; break;
+                case "integer": spec = SpecTypeId.Int.Integer; group = GroupTypeId.Data; break;
+                case "yesno": spec = SpecTypeId.Boolean.YesNo; group = GroupTypeId.Visibility; break;
+                case "text": spec = SpecTypeId.String.Text; group = GroupTypeId.Text; break;
+                case "material": spec = SpecTypeId.Reference.Material; group = GroupTypeId.Materials; break;
+                default: spec = SpecTypeId.Length; group = GroupTypeId.Geometry; break;
+            }
+            if (constraintsGroup) group = GroupTypeId.Constraints;
+            return fm.AddParameter(name, group, spec, instance);
+#endif
+        }
 
         public static string SafeFileName(string name)
         {

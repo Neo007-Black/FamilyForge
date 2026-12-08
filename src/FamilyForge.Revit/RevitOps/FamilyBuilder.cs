@@ -652,9 +652,8 @@ namespace FamilyForge.Revit.RevitOps
                         // An expression: a host parameter with that formula drives the component.
                         string name = LineArrays.IsArrayFamily(sub) && _fm.get_Parameter(sp.Name) == null
                             ? sp.Name : UniqueParamName($"{n.Id} {sp.Name}");
-                        var spec = sp.Kind == ParamKinds.Angle ? SpecTypeId.Angle : sp.Kind == ParamKinds.Number ? SpecTypeId.Number
-                            : sp.Kind == ParamKinds.Integer ? SpecTypeId.Int.Integer : SpecTypeId.Length;
-                        host = _fm.AddParameter(name, GroupTypeId.Geometry, spec, false);
+                        string k = sp.Kind == ParamKinds.Angle || sp.Kind == ParamKinds.Number || sp.Kind == ParamKinds.Integer ? sp.Kind : ParamKinds.Length;
+                        host = U.AddParam(_fm, name, k, false);
                         try { _fm.SetFormula(host, text); }
                         catch (Exception e) { _rep.Warnings.Add($"Nested '{n.Id}': formula '{text}' for {sp.Name} was not accepted: {e.Message}"); }
                         hostParams[kv.Key] = host;
@@ -867,20 +866,7 @@ namespace FamilyForge.Revit.RevitOps
             {
                 var fp = _fm.get_Parameter(p.Name);
                 if (fp == null)
-                {
-                    ForgeTypeId spec, group;
-                    switch (p.Kind)
-                    {
-                        case ParamKinds.Angle: spec = SpecTypeId.Angle; group = GroupTypeId.Geometry; break;
-                        case ParamKinds.Number: spec = SpecTypeId.Number; group = GroupTypeId.Data; break;
-                        case ParamKinds.Integer: spec = SpecTypeId.Int.Integer; group = GroupTypeId.Data; break;
-                        case ParamKinds.YesNo: spec = SpecTypeId.Boolean.YesNo; group = GroupTypeId.Visibility; break;
-                        case ParamKinds.Text: spec = SpecTypeId.String.Text; group = GroupTypeId.Text; break;
-                        case ParamKinds.Material: spec = SpecTypeId.Reference.Material; group = GroupTypeId.Materials; break;
-                        default: spec = SpecTypeId.Length; group = GroupTypeId.Geometry; break;
-                    }
-                    fp = _fm.AddParameter(p.Name, group, spec, p.Instance);
-                }
+                    fp = U.AddParam(_fm, p.Name, p.Kind, p.Instance);
                 else if (p.UpdateExisting && fp.IsInstance != p.Instance)
                 {
                     try { if (p.Instance) _fm.MakeInstance(fp); else _fm.MakeType(fp); }
@@ -1490,7 +1476,7 @@ namespace FamilyForge.Revit.RevitOps
         {
             string formula = FormulaUnits.ToRevit(expr, n =>
                 _spec.Parameters.FirstOrDefault(p => string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase))?.Kind == ParamKinds.Length ? 1 : 0, 1);
-            var fp = _fm.AddParameter(UniqueParamName(name), GroupTypeId.Constraints, SpecTypeId.Length, UsesInstance(expr));
+            var fp = U.AddParam(_fm, UniqueParamName(name), ParamKinds.Length, UsesInstance(expr), constraintsGroup: true);
             _fm.SetFormula(fp, formula);
             _params[fp.Definition.Name] = fp;
             return fp;
@@ -2180,8 +2166,8 @@ namespace FamilyForge.Revit.RevitOps
                     if (y.Kind == "filled" || y.Kind == "mask")
                     {
                         var loop = new List<CurveLoop> { RegionLoop(y) };
-#if REVIT2022 || REVIT2023
-                        // Revit 2022-2023 have no CreateMaskingRegion: use a normal filled region instead.
+#if REVIT_LEGACY_ID
+                        // Revit 2018-2023 have no CreateMaskingRegion: use a normal filled region instead.
                         if (y.Kind == "mask") _rep.Warnings.Add($"Region {label}: masking regions need Revit 2024 or later, so a filled region was used.");
                         FilledRegion region = FilledRegion.Create(_doc, (fill ?? throw new InvalidOperationException("the template has no filled region type")).Id, view.Id, loop);
 #else
@@ -2515,7 +2501,7 @@ namespace FamilyForge.Revit.RevitOps
             string text = s.Rotate.Angle.ToString().Trim();
             var named = _spec.Parameters.FirstOrDefault(p => string.Equals(p.Name, text, StringComparison.OrdinalIgnoreCase) && p.Kind == ParamKinds.Angle);
             if (direct && named != null && _params.TryGetValue(named.Name, out var fp)) return fp;
-            var helper = _fm.AddParameter(UniqueParamName($"FF {s.Id} Turn"), GroupTypeId.Constraints, SpecTypeId.Angle, false);
+            var helper = U.AddParam(_fm, UniqueParamName($"FF {s.Id} Turn"), ParamKinds.Angle, false, constraintsGroup: true);
             _fm.SetFormula(helper, direct ? text : $"90° - ({text})");
             _params[helper.Definition.Name] = helper;
             return helper;
@@ -2596,7 +2582,7 @@ namespace FamilyForge.Revit.RevitOps
             }
             string formula = FormulaUnits.ToRevit(text, n =>
                 _spec.Parameters.FirstOrDefault(p => string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase))?.Kind == ParamKinds.Length ? 1 : 0, 0);
-            var fp = _fm.AddParameter(UniqueParamName($"{id} Count"), GroupTypeId.Constraints, SpecTypeId.Int.Integer, UsesInstance(text));
+            var fp = U.AddParam(_fm, UniqueParamName($"{id} Count"), ParamKinds.Integer, UsesInstance(text), constraintsGroup: true);
             _fm.SetFormula(fp, formula);
             _params[fp.Definition.Name] = fp;
             return fp;
@@ -2698,7 +2684,7 @@ namespace FamilyForge.Revit.RevitOps
                     }
                     if (y.Kind == "mask")
                     {
-#if REVIT2022 || REVIT2023
+#if REVIT_LEGACY_ID
                         _rep.Warnings.Add($"{label}: masking regions need Revit 2024 or later; skipped.");
                         continue;
 #else
@@ -2764,7 +2750,7 @@ namespace FamilyForge.Revit.RevitOps
         /// </summary>
         private void AddPlanMask(double x0, double x1, double y0, double y1)
         {
-#if REVIT2022 || REVIT2023
+#if REVIT_LEGACY_ID
             _rep.Warnings.Add("Plan masking region skipped: Revit 2024 or later is needed to add one automatically.");
 #else
             try

@@ -1101,10 +1101,13 @@ namespace FamilyForge.Revit.UI
             Directory.CreateDirectory(dir);
             // One self-contained file: browsers refuse local ES-module imports from file:// pages.
             var data = new JObject { ["scene"] = PreviewScene.Build(_current.Spec), ["type"] = typeName };
+            string previewCode = WebAssets.GetBytes("viewer-preview.js") != null
+                ? WebAssets.GetText("viewer-preview.js")
+                : WebAssets.GetText("preview.js");
             string html = WebAssets.GetText("viewer.html")
                 .Replace("/*__STYLES__*/", WebAssets.GetText("styles.css"))
                 .Replace("//__GEOM__", WebAssets.GetText("geom.js"))
-                .Replace("//__PREVIEW__", WebAssets.GetText("preview.js"))
+                .Replace("//__PREVIEW__", previewCode)
                 .Replace("//__DATA__", "window.FF_DATA = " + data.ToString(Formatting.None).Replace("</", "<\\/") + ";");
             string file = Path.Combine(dir, "preview.html");
             File.WriteAllText(file, html);

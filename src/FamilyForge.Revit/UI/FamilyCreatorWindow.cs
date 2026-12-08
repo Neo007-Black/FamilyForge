@@ -23,7 +23,11 @@ namespace FamilyForge.Revit.UI
             Width = 1320; Height = 860; MinWidth = 980; MinHeight = 640;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Content = _web;
+#if REVIT2018
+            new WindowInteropHelper(this).Owner = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
+#else
             new WindowInteropHelper(this).Owner = uiapp.MainWindowHandle;
+#endif
             _session = new CreatorSession(uiapp, this, PostJson);
             Loaded += async (s, e) =>
             {

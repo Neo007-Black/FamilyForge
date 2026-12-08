@@ -6,7 +6,7 @@
   .\build.ps1 -Versions 2025,2026
 #>
 param(
-    [int[]]$Versions = @(2022, 2023, 2024, 2025, 2026),
+    [int[]]$Versions = @(2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026),
     [switch]$SkipTests
 )
 $ErrorActionPreference = 'Stop'

@@ -15,7 +15,7 @@ namespace FamilyForge.Setup
     /// <summary>Installs and removes the add-in per Revit year, from the payload embedded in this exe.</summary>
     public static class SetupCore
     {
-        public static readonly string[] SupportedYears = { "2022", "2023", "2024", "2025", "2026" };
+        public static readonly string[] SupportedYears = { "2018", "2019", "2020", "2021", "2022", "2023", "2024", "2025", "2026" };
 
         /// <summary>Zip entry names may use '\' (zips made by Windows PowerShell 5.1): treat both separators the same.</summary>
         public static string Norm(string name) => name.Replace('\\', '/');

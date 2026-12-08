@@ -8,17 +8,20 @@
   -->
   <PropertyGroup>
     <RevitVersion Condition="'$(RevitVersion)' == ''">2025</RevitVersion>
-    <TargetFramework Condition="'$(RevitVersion)' &lt; '2025'">net48</TargetFramework>
+    <TargetFramework Condition="'$(RevitVersion)' &lt; '2021'">net47</TargetFramework>
+    <TargetFramework Condition="'$(RevitVersion)' &gt;= '2021' And '$(RevitVersion)' &lt; '2025'">net48</TargetFramework>
     <TargetFramework Condition="'$(RevitVersion)' &gt;= '2025'">net8.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <LangVersion>latest</LangVersion>
     <Nullable>disable</Nullable>
-    <PlatformTarget>x64</PlatformTarget>
     <RootNamespace>FamilyForge.Revit</RootNamespace>
     <AssemblyName>FamilyForge.Revit</AssemblyName>
     <Version>2.0.0</Version>
     <DefineConstants>$(DefineConstants);REVIT$(RevitVersion)</DefineConstants>
+    <DefineConstants Condition="'$(RevitVersion)' &lt;= '2020'">$(DefineConstants);REVIT_LEGACY_UNITS</DefineConstants>
+    <DefineConstants Condition="'$(RevitVersion)' &lt;= '2021'">$(DefineConstants);REVIT_LEGACY_PARAMS</DefineConstants>
+    <DefineConstants Condition="'$(RevitVersion)' &lt;= '2023'">$(DefineConstants);REVIT_LEGACY_ID</DefineConstants>
     <OutputPath>..\..\dist\$(RevitVersion)\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>

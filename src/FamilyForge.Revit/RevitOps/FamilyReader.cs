@@ -578,6 +578,21 @@ namespace FamilyForge.Revit.RevitOps
 
         private static string Kind(FamilyParameter fp)
         {
+#if REVIT_LEGACY_PARAMS
+            ParameterType pt;
+            try { pt = fp.Definition.ParameterType; } catch { return null; }
+            switch (pt)
+            {
+                case ParameterType.Length: return ParamKinds.Length;
+                case ParameterType.Angle: return ParamKinds.Angle;
+                case ParameterType.Number: return ParamKinds.Number;
+                case ParameterType.Integer: return ParamKinds.Integer;
+                case ParameterType.YesNo: return ParamKinds.YesNo;
+                case ParameterType.Text: return ParamKinds.Text;
+                case ParameterType.Material: return ParamKinds.Material;
+                default: return null;
+            }
+#else
             ForgeTypeId dt;
             try { dt = fp.Definition.GetDataType(); } catch { return null; }
             if (dt == SpecTypeId.Length) return ParamKinds.Length;
@@ -588,14 +603,19 @@ namespace FamilyForge.Revit.RevitOps
             if (dt == SpecTypeId.String.Text) return ParamKinds.Text;
             if (dt == SpecTypeId.Reference.Material) return ParamKinds.Material;
             return null;
+#endif
         }
 
         private static string DataTypeLabel(FamilyParameter fp)
         {
             try
             {
+#if REVIT_LEGACY_PARAMS
+                return LabelUtils.GetLabelFor(fp.Definition.ParameterType);
+#else
                 var dt = fp.Definition.GetDataType();
                 return LabelUtils.GetLabelForSpec(dt);
+#endif
             }
             catch { return fp.StorageType.ToString(); }
         }

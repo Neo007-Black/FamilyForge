@@ -25,7 +25,8 @@
 //__PREVIEW__
 
 const data = window.FF_DATA;
-const preview = createPreview(document.getElementById('preview3d'));
+const _createPreview = (typeof FFPreview !== 'undefined' && FFPreview.createPreview) ? FFPreview.createPreview : createPreview;
+const preview = _createPreview(document.getElementById('preview3d'));
 const sel = document.getElementById('typeSelect');
 for (const t of data.scene.types) sel.add(new Option('Type: ' + t, t));
 sel.value = data.type && data.scene.scenes[data.type] ? data.type : data.scene.types[0];

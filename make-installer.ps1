@@ -8,7 +8,7 @@
   .\make-installer.ps1 -Versions 2024,2025
 #>
 param(
-    [int[]]$Versions = @(2022, 2023, 2024, 2025, 2026),
+    [int[]]$Versions = @(2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026),
     [switch]$SkipBuild,
     [switch]$SkipObfuscate,
     [string]$AuthEndpoint = ""
@@ -71,7 +71,8 @@ foreach ($v in $Versions) {
         $uiRef  = Get-ChildItem "$env:USERPROFILE\.nuget\packages\nice3point.revit.api.revitapiui\$v.*\ref\*" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
         $netCoreRef = if ($v -ge 2025) { Get-ChildItem "C:\Program Files\dotnet\packs\Microsoft.NETCore.App.Ref\8.*\ref\net8.0" -Directory -ErrorAction SilentlyContinue | Select-Object -Last 1 -ExpandProperty FullName } else { $null }
         $winDeskRef = if ($v -ge 2025) { Get-ChildItem "C:\Program Files\dotnet\packs\Microsoft.WindowsDesktop.App.Ref\8.*\ref\net8.0" -Directory -ErrorAction SilentlyContinue | Select-Object -Last 1 -ExpandProperty FullName } else { $null }
-        $searchPaths = @($dst, $apiRef, $uiRef, $netCoreRef, $winDeskRef) | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { "  <AssemblySearchPath path=`"$_`" />" }
+        $net47Ref = if ($v -le 2020) { Join-Path "$env:USERPROFILE\.nuget\packages" "microsoft.netframework.referenceassemblies.net47\1.0.3\build\.NETFramework\v4.7" } else { $null }
+        $searchPaths = @($dst, $apiRef, $uiRef, $netCoreRef, $winDeskRef, $net47Ref) | Where-Object { $_ -and (Test-Path $_) } | ForEach-Object { "  <AssemblySearchPath path=`"$_`" />" }
         $cfg = @"
 <?xml version='1.0'?>
 <Obfuscator>

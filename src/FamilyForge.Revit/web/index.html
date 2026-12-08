@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>FamilyForge</title>
   <link rel="stylesheet" href="styles.css">
-  <!-- Three.js r160 from jsDelivr. For offline use run tools/fetch-three.ps1 and switch these to ./vendor/… -->
+  <!-- Three.js r160 bundled offline via tools/fetch-three.ps1 into FamilyForge.WebPak -->
   <script type="importmap">
   { "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      "three": "./vendor/three.module.js",
+      "three/addons/": "./vendor/addons/"
   } }
   </script>
   <script src="geom.js"></script>

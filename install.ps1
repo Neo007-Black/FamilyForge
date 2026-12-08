@@ -14,7 +14,7 @@ if (Get-Process Revit -ErrorAction SilentlyContinue) {
     Write-Warning "Revit is running. Close it first so the add-in files can be replaced."
 }
 
-$versions = if ($Uninstall) { 2022..2027 } else { Get-ChildItem $dist -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d{4}$' } | ForEach-Object { [int]$_.Name } }
+$versions = if ($Uninstall) { 2018..2027 } else { Get-ChildItem $dist -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d{4}$' } | ForEach-Object { [int]$_.Name } }
 if (-not $versions) { throw "Nothing to install. Run .\build.ps1 first." }
 
 foreach ($v in $versions) {

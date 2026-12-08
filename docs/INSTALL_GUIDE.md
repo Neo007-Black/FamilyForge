@@ -1,6 +1,6 @@
 # FamilyForge v2.0.0 — Installation & Software UI Guide
 
-This guide walks you through installing **FamilyForge** with `FamilyForge-Setup.exe` and using every part of the **Software UI** inside Autodesk Revit (2022–2026).
+This guide walks you through installing **FamilyForge** with `FamilyForge-Setup.exe` and using every part of the **Software UI** inside Autodesk Revit (2018–2026).
 
 ---
 
@@ -29,7 +29,7 @@ Double-click `FamilyForge-Setup.exe`.
 > **Windows SmartScreen:** If Windows shows *"Windows protected your PC"*, click **More info** → **Run anyway**.
 
 1. **Step 1 — Revit**
-   - FamilyForge auto-detects installed Revit versions (**2022, 2023, 2024, 2025, 2026**) and ticks them automatically.
+   - FamilyForge auto-detects installed Revit versions (**2018–2026**) and ticks them automatically.
    - Confirm the versions you want to install for, then click **Next**.
 
 2. **Step 2 — AI provider**

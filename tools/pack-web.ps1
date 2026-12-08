@@ -23,7 +23,7 @@ foreach ($f in $files) {
     $ext = $f.Extension.ToLowerInvariant()
     $inVendor = $rel.StartsWith('vendor/', [System.StringComparison]::OrdinalIgnoreCase)
 
-    if ($hasEsbuild -and (-not $inVendor) -and ($ext -eq '.js' -or $ext -eq '.mjs')) {
+    if ($hasEsbuild -and ($ext -eq '.js' -or $ext -eq '.mjs')) {
         $minLines = & $esbuild $f.FullName --minify --keep-names --charset=utf8 --log-level=silent
         if ($LASTEXITCODE -ne 0) { throw "esbuild failed on $rel" }
         $text = ($minLines -join "`n")
@@ -45,6 +45,17 @@ foreach ($f in $files) {
         $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
     }
     $entries.Add([Tuple]::Create($rel, $bytes))
+}
+
+# Offline self-contained bundle for viewer.html ("Open in browser") when Three.js vendor files exist
+$vendorThree = Join-Path $webRoot 'vendor\three.module.js'
+$vendorAddons = Join-Path $webRoot 'vendor\addons'
+$previewJs = Join-Path $webRoot 'preview.js'
+if ($hasEsbuild -and (Test-Path $vendorThree) -and (Test-Path $previewJs)) {
+    $bundled = & $esbuild $previewJs --bundle --format=iife --global-name=FFPreview --minify --keep-names --charset=utf8 --log-level=silent "--alias:three=$vendorThree" "--alias:three/addons=$vendorAddons"
+    if ($LASTEXITCODE -eq 0 -and $bundled) {
+        $entries.Add([Tuple]::Create('viewer-preview.js', [System.Text.Encoding]::UTF8.GetBytes(($bundled -join "`n"))))
+    }
 }
 
 # Serialize archive -> GZip -> rolling XOR mask
