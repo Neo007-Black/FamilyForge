@@ -36,8 +36,14 @@ namespace FamilyForge.Revit.UI
                     var env = await CoreWebView2Environment.CreateAsync(null, data);
                     await _web.EnsureCoreWebView2Async(env);
                     var core = _web.CoreWebView2;
-                    core.SetVirtualHostNameToFolderMapping(Host, Path.Combine(App.AssemblyFolder, "web"), CoreWebView2HostResourceAccessKind.Allow);
+                    core.AddWebResourceRequestedFilter($"https://{Host}/*", CoreWebView2WebResourceContext.All);
+                    core.WebResourceRequested += (o, a) => WebAssets.Serve(env, a);
+#if DEBUG
                     core.Settings.AreDevToolsEnabled = true;
+#else
+                    core.Settings.AreDevToolsEnabled = false;
+                    core.Settings.AreDefaultContextMenusEnabled = false;
+#endif
                     core.Settings.IsStatusBarEnabled = false;
                     core.WebMessageReceived += (o, a) => _session.OnMessage(a.WebMessageAsJson);
                     _web.Source = new Uri($"https://{Host}/index.html");

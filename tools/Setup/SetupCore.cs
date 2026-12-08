@@ -53,6 +53,8 @@ namespace FamilyForge.Setup
         {
             var addins = AddinsFolder(year);
             var target = Path.Combine(addins, "FamilyForge");
+            var oldWeb = Path.Combine(target, "web");
+            if (Directory.Exists(oldWeb)) { try { Directory.Delete(oldWeb, true); } catch { } }
             var root = Path.GetFullPath(target) + Path.DirectorySeparatorChar;
             Directory.CreateDirectory(target);
             string manifest = null;

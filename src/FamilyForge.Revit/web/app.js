@@ -1511,7 +1511,7 @@ function wire() {
   $('btnPickRfa').onclick = () => send('pickRfa');
   $('btnHelp').onclick = () => $('helpDrawer').classList.remove('hidden');
   $('helpDrawer').addEventListener('click', e => { if (e.target === $('helpDrawer')) $('helpDrawer').classList.add('hidden'); });
-  $('btnHelpReleases').onclick = () => send('openUrl', { url: 'https://github.com/Neo007-Black/FamilyForge/releases' });
+  $('btnHelpReleases').onclick = () => send('openUrl', { url: 'https://github.com/Neo007-Black/FamilyForge-Download/releases' });
   $('btnUpdateGet').onclick = () => { send('openUrl', { url: state.update?.download || state.update?.page }); $('updateBanner').classList.add('hidden'); };
   $('btnUpdateLater').onclick = () => { send('skipUpdate', { version: state.update?.version }); $('updateBanner').classList.add('hidden'); };
   $('btnEditRefresh').onclick = () => { send('templateInfo'); if (!state.busy) send('analyzeExisting', { auto: false }); };

@@ -30,6 +30,7 @@ foreach ($v in $versions) {
     }
 
     New-Item -ItemType Directory -Force -Path $target | Out-Null
+    if (Test-Path (Join-Path $target 'web')) { Remove-Item (Join-Path $target 'web') -Recurse -Force -ErrorAction SilentlyContinue }
     Copy-Item (Join-Path $dist "$v\*") $target -Recurse -Force
     Remove-Item (Join-Path $target 'FamilyForge.addin') -ErrorAction SilentlyContinue
 

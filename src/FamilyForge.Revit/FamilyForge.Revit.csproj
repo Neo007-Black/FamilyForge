@@ -40,8 +40,16 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Content Include="web\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="$(BaseIntermediateOutputPath)web.pak" LogicalName="FamilyForge.WebPak" />
     <None Include="FamilyForge.addin" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <Target Name="PackWebAssets" BeforeTargets="BeforeResolveReferences;PrepareResources">
+    <Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildThisFileDirectory)..\..\tools\pack-web.ps1&quot; -WebDir &quot;$(MSBuildThisFileDirectory)web&quot; -OutFile &quot;$(MSBuildThisFileDirectory)$(BaseIntermediateOutputPath)web.pak&quot;" />
+  </Target>
+
+  <Target Name="RemoveLooseWebFolder" AfterTargets="Build">
+    <RemoveDir Directories="$(OutputPath)web" Condition="Exists('$(OutputPath)web')" />
+  </Target>
 
 </Project>

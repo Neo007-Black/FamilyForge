@@ -8,5 +8,7 @@ src/FamilyForge.Revit/web/vendor/
 
 # Code signing certificate and password: never commit
 signing/
-# Installer output
+# Installer output & downloaded build binaries
 release/
+tools/obfuscar/
+tools/esbuild/

@@ -9,7 +9,7 @@ namespace FamilyForge.Core.Settings
     /// <summary>Asks GitHub for the newest FamilyForge release, at most once a day. Never sends anything about the user.</summary>
     public static class UpdateCheck
     {
-        public const string Repo = "Neo007-Black/FamilyForge";
+        public const string Repo = "Neo007-Black/FamilyForge-Download";
         public static string ReleasesPage => $"https://github.com/{Repo}/releases/latest";
 
         public sealed class Release { public string Version, Page, Download, Notes; }

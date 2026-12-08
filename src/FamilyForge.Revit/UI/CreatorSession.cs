@@ -1099,13 +1099,12 @@ namespace FamilyForge.Revit.UI
             if (_current == null) return;
             string dir = Path.Combine(Path.GetTempPath(), "FamilyForge", "previews", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
-            string web = Path.Combine(App.AssemblyFolder, "web");
             // One self-contained file: browsers refuse local ES-module imports from file:// pages.
             var data = new JObject { ["scene"] = PreviewScene.Build(_current.Spec), ["type"] = typeName };
-            string html = File.ReadAllText(Path.Combine(web, "viewer.html"))
-                .Replace("/*__STYLES__*/", File.ReadAllText(Path.Combine(web, "styles.css")))
-                .Replace("//__GEOM__", File.ReadAllText(Path.Combine(web, "geom.js")))
-                .Replace("//__PREVIEW__", File.ReadAllText(Path.Combine(web, "preview.js")))
+            string html = WebAssets.GetText("viewer.html")
+                .Replace("/*__STYLES__*/", WebAssets.GetText("styles.css"))
+                .Replace("//__GEOM__", WebAssets.GetText("geom.js"))
+                .Replace("//__PREVIEW__", WebAssets.GetText("preview.js"))
                 .Replace("//__DATA__", "window.FF_DATA = " + data.ToString(Formatting.None).Replace("</", "<\\/") + ";");
             string file = Path.Combine(dir, "preview.html");
             File.WriteAllText(file, html);
