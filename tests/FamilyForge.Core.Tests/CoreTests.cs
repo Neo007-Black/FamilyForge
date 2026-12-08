@@ -1350,6 +1350,27 @@ namespace FamilyForge.Core.Tests
             Assert.Null(Curves.CheckProfile(pts));
         }
 
+        [Theory]
+        [InlineData(127.0, true)]
+        [InlineData(128.0, true)]
+        [InlineData(127.999, false)]
+        public void RoundedProfileChecksRemainingEdgeWithinNumericalTolerance(double height, bool fits)
+        {
+            double[][] profile =
+            {
+                new[] { 0.0, 0.0, 63.5 },
+                new[] { 450.0, 0.0, 63.5 },
+                new[] { 450.0, height, 63.5 },
+                new[] { 0.0, height, 63.5 },
+            };
+
+            string error = Curves.CheckProfile(profile);
+            if (fits)
+                Assert.Null(error);
+            else
+                Assert.Contains($"{height - 127.0:0.######} mm sliver", error);
+        }
+
         [Fact]
         public void OversizedFilletIsReported()
         {

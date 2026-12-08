@@ -19,6 +19,7 @@ namespace FamilyForge.Core.Spec
     public static class Curves
     {
         private const double Eps = 1e-6;
+        private const double MinRoundedEdgeMm = 1.0;
 
         /// <summary>Closed polygon of [u, v] or [u, v, r] points → lines and corner arcs (r = fillet radius at that corner).</summary>
         public static List<Seg> Fillet2D(IList<double[]> pts)
@@ -163,12 +164,13 @@ namespace FamilyForge.Core.Spec
             {
                 int j = (i + 1) % n;
                 double len = Dist(pos[i], pos[j]);
-                if (len < 1e-6) return $"points {i + 1} and {j + 1} are the same";
-                if (tan[i] + tan[j] > len + 1e-6)
-                    return $"the rounding at points {i + 1} and {j + 1} needs {tan[i] + tan[j]:0.#} mm but that edge is only {len:0.#} mm long";
+                if (len < Eps) return $"points {i + 1} and {j + 1} are the same";
                 double left = len - tan[i] - tan[j];
-                if ((tan[i] > 0 || tan[j] > 0) && left > 1e-4 && left < 1.0)
-                    return $"the rounding leaves a {left:0.##} mm sliver between points {i + 1} and {j + 1} (Revit needs at least 1 mm, or exactly 0)";
+                if (left < -Eps)
+                    return $"the rounding at points {i + 1} and {j + 1} needs {tan[i] + tan[j]:0.#} mm but that edge is only {len:0.#} mm long";
+                // Tangent calculations can leave an exact 1 mm edge a fraction below the limit.
+                if ((tan[i] > 0 || tan[j] > 0) && left > Eps && left < MinRoundedEdgeMm - Eps)
+                    return $"the rounding leaves a {left:0.######} mm sliver between points {i + 1} and {j + 1} (leave at least {MinRoundedEdgeMm} mm, or make the tangents meet)";
             }
             return null;
         }
