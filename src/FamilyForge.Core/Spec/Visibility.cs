@@ -204,6 +204,8 @@ namespace FamilyForge.Core.Spec
                         o.A0 = res.Eval(y.Angle[0], false); o.A1 = res.Eval(y.Angle[1], false);
                         if (o.A1 <= o.A0) o.A1 += 360;
                         if (o.A1 - o.A0 < 0.5 || o.A1 - o.A0 > 360) throw new FormatException($"{label}: the arc must sweep between 0.5° and 360°.");
+                        if (o.A1 - o.A0 < 180 && 2 * o.Radius * Math.Sin((o.A1 - o.A0) * Math.PI / 360.0) < Curves.MinCurveMm - 1e-6)
+                            throw new FormatException($"{label}: the arc chord is shorter than {Curves.MinCurveMm:0.#} mm.");
                     }
                     break;
             }

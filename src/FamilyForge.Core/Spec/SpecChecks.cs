@@ -55,7 +55,13 @@ namespace FamilyForge.Core.Spec
                         if (Math.Abs(min[2]) > 1)
                             rep.Notes.Add($"The lowest solid starts at Z = {min[2]:0} mm, not on the Ref. Level.");
                         double cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2;
-                        if (Math.Abs(cx) > 5 || Math.Abs(cy) > 5) rep.Notes.Add($"The footprint centre is at ({cx:0}, {cy:0}) mm, not on the insertion point.");
+                        if (string.Equals(spec.TemplateKind, "wall based", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (Math.Abs(cx) > 5) rep.Notes.Add($"The X centre is at {cx:0} mm, not on Center (Left/Right).");
+                            if (min[1] > 1 || max[1] < -1) rep.Notes.Add($"Wall-based family does not meet Placement Side (Y = 0); Y spans {min[1]:0} to {max[1]:0} mm.");
+                        }
+                        else if (Math.Abs(cx) > 5 || Math.Abs(cy) > 5)
+                            rep.Notes.Add($"The footprint centre is at ({cx:0}, {cy:0}) mm, not on the insertion point.");
                     }
                 }
             }

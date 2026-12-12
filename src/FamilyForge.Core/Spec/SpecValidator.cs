@@ -314,7 +314,15 @@ namespace FamilyForge.Core.Spec
                         if (so.Kind == SolidKinds.Cylinder && rs.Radius <= 0) r.Errors.Add($"Solid '{so.Id}': radius must be > 0.");
                         if (so.Kind == SolidKinds.Box && rs.Fillet > 0 && rs.Fillet * 2 > Math.Min(size[0], size[1]) - 0.5)
                             r.Errors.Add($"Type '{t.Name}': solid '{so.Id}' fillet {rs.Fillet:0.#} mm is too big for a {size[0]:0.#} x {size[1]:0.#} mm box.");
+                        if (so.Kind == SolidKinds.Box && rs.Fillet > 0 && rs.Fillet * Math.Sqrt(2) < Curves.MinCurveMm - 1e-6)
+                            r.Errors.Add($"Type '{t.Name}': solid '{so.Id}' fillet {rs.Fillet:0.##} mm creates an arc shorter than {Curves.MinCurveMm:0.#} mm; use at least 1 mm or 0.");
                         if (so.Kind == SolidKinds.Box && rs.Fillet < 0) r.Errors.Add($"Solid '{so.Id}': fillet must be >= 0.");
+                        if (so.Kind == SolidKinds.Polygon)
+                        {
+                            double sideLen = 2 * rs.Radius * Math.Sin(Math.PI / Math.Max(3, rs.Sides));
+                            if (sideLen < Curves.MinCurveMm - 1e-6)
+                                r.Errors.Add($"Type '{t.Name}': solid '{so.Id}' polygon side is {sideLen:0.##} mm (Revit needs at least {Curves.MinCurveMm:0.#} mm; reduce 'sides' or increase size).");
+                        }
                         if (so.Kind == SolidKinds.Extrude)
                         {
                             string why = Curves.CheckProfile(rs.Points);
@@ -332,6 +340,11 @@ namespace FamilyForge.Core.Spec
                             if (why != null) r.Errors.Add($"Type '{t.Name}': solid '{so.Id}' path: {why}. Lower 'bend' or lengthen the segments.");
                         }
                         if (so.Kind == SolidKinds.Revolve && rs.Points.Any(p => p[0] < 0)) r.Errors.Add($"Solid '{so.Id}': revolve radii must be >= 0.");
+                        if (so.Kind == SolidKinds.Revolve && !(so.Radius != null && so.Bend != null))
+                        {
+                            string rWhy = Curves.CheckSimpleLoop(rs.Points, closed: true);
+                            if (rWhy != null) r.Errors.Add($"Type '{t.Name}': solid '{so.Id}' revolve profile: {rWhy}.");
+                        }
                         if (so.Kind == SolidKinds.Extrude || so.Kind == SolidKinds.Revolve)
                         {
                             if (Math.Abs(PolygonArea(rs.Points)) < 1) r.Errors.Add($"Solid '{so.Id}': profile has no area.");
@@ -431,9 +444,18 @@ namespace FamilyForge.Core.Spec
                     break;
                 case SolidKinds.SweptBlend:
                     foreach (var sec in rs.Sections) CheckSection(so, sec, r);
+                    for (int i = 0; i < rs.Path.Count - 1; i++)
+                    {
+                        double segLen = Math.Sqrt(Enumerable.Range(0, 3).Sum(k => Math.Pow(rs.Path[i + 1][k] - rs.Path[i][k], 2)));
+                        if (segLen < Curves.MinCurveMm - 1e-6)
+                            r.Errors.Add($"Solid '{so.Id}': path segment {i + 1} is {segLen:0.##} mm (Revit needs at least {Curves.MinCurveMm:0.#} mm).");
+                    }
                     if (rs.Path.Count == 3)
                     {
                         var a = rs.Path[0]; var b = rs.Path[1]; var c = rs.Path[2];
+                        double span = Math.Sqrt(Enumerable.Range(0, 3).Sum(k => Math.Pow(c[k] - a[k], 2)));
+                        if (span < Curves.MinCurveMm - 1e-6)
+                            r.Errors.Add($"Solid '{so.Id}': arc path endpoints are {span:0.##} mm apart (Revit needs at least {Curves.MinCurveMm:0.#} mm).");
                         double cx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1]);
                         double cy = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2]);
                         double cz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);

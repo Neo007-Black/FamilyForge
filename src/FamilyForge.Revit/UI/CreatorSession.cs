@@ -325,9 +325,26 @@ namespace FamilyForge.Revit.UI
             // Critical questions (and parametric control when paramScope == 'ask') come before the one design attempt.
             var answers = ParseAnswers(m);
             bool skip = (bool?)m["skipQuestions"] ?? false;
+            string preTemplate = FamilyTemplates.FromRequest(_description);
+            bool askWallMount = string.Equals(preTemplate, "wall based", StringComparison.OrdinalIgnoreCase)
+                && FamilyTemplates.WallMountFromRequest(_description) == null;
             if (answers == null && !skip)
             {
                 var questions = await gen.QuestionsAsync(request, _category, _references.Concat(_symbolRefs).ToList(), settings.Model, _cts.Token, _mode, paramScope);
+                if (askWallMount && !questions.Any(q => string.Equals(q.Id, "wall_mount", StringComparison.OrdinalIgnoreCase)))
+                {
+                    questions.Insert(0, new QuestionSpec
+                    {
+                        Id = "wall_mount",
+                        Question = "How should this wall-based family mount on the Placement Side?",
+                        Options = new List<string>
+                        {
+                            "On wall (surface-mounted on Placement Side)",
+                            "Recessed (into wall from Placement Side)",
+                        },
+                        Assumed = "On wall (surface-mounted on Placement Side)",
+                    });
+                }
                 if (questions.Count > 0)
                 {
                     Send("preQuestions", new { questions });
@@ -346,7 +363,20 @@ namespace FamilyForge.Revit.UI
             string templateKind = FamilyTemplates.FromRequest(_description)
                 ?? FamilyTemplates.FromRequest(string.Join("\n", otherAnswers?.Select(a => a.a) ?? Enumerable.Empty<string>()));
             if (templateKind != null)
+            {
                 request += $"\nUse {templateKind} family placement. FamilyForge will select the Revit template separately from the category.";
+                if (string.Equals(templateKind, "wall based", StringComparison.OrdinalIgnoreCase))
+                {
+                    string wallMountAnswer = otherAnswers?
+                        .FirstOrDefault(a => string.Equals(a.id, "wall_mount", StringComparison.OrdinalIgnoreCase)).a;
+                    string wallMount = FamilyTemplates.WallMountFromRequest(wallMountAnswer)
+                        ?? FamilyTemplates.WallMountFromRequest(_description)
+                        ?? FamilyTemplates.WallOnSurface;
+                    request += wallMount == FamilyTemplates.WallRecessed
+                        ? "\nWall mounting: RECESSED into the wall from \"Placement Side\" (Y = 0). Keep the front bezel/flange at Y = 0 (or -Y) and extend the recessed housing into +Y (and include a matching recess void into +Y if it cuts the wall)."
+                        : "\nWall mounting: ON WALL (surface-mounted on \"Placement Side\" at Y = 0). Place the back face at Y = 0 (\"Placement Side\") and build all geometry outward on the Placement Side (Y <= 0, projecting toward -Y).";
+                }
+            }
 
             var own = ExampleLibrary.Matches(_description, _category, _mode);
             if (own.Count > 0) Step("Using your approved example" + (own.Count > 1 ? "s" : "") + ": " + string.Join(", ", own.Select(e => e.Name)), "done");

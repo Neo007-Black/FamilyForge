@@ -20,6 +20,7 @@ namespace FamilyForge.Core.Spec
     {
         private const double Eps = 1e-6;
         private const double MinRoundedEdgeMm = 1.0;
+        public const double MinCurveMm = 1.0;
 
         /// <summary>Closed polygon of [u, v] or [u, v, r] points → lines and corner arcs (r = fillet radius at that corner).</summary>
         public static List<Seg> Fillet2D(IList<double[]> pts)
@@ -120,6 +121,20 @@ namespace FamilyForge.Core.Spec
             return outline;
         }
 
+        public static string CheckSimpleLoop(IList<double[]> pts, bool closed = true)
+        {
+            if (pts == null) return null;
+            int n = pts.Count, edges = closed ? n : n - 1;
+            for (int i = 0; i < edges; i++)
+            {
+                int j = (i + 1) % n;
+                double len = Dist(pts[i], pts[j]);
+                if (len < MinCurveMm - Eps)
+                    return $"edge between points {i + 1} and {j + 1} is {len:0.##} mm (Revit needs at least {MinCurveMm:0.#} mm)";
+            }
+            return null;
+        }
+
         public static string CheckProfile(IList<double[]> pts) => CheckFit(Positions2D(pts), Radii(pts), closed: true);
 
         public static string CheckPath(IList<double[]> path, double bend)
@@ -157,6 +172,11 @@ namespace FamilyForge.Core.Spec
                 double theta = Angle(Sub(a, p), Sub(b, p));
                 if (theta < 1e-3) return $"corner {i + 1} folds back on itself";
                 if (Math.PI - theta < 1e-4) continue; // straight: nothing to round
+                double sweep = Math.PI - theta;
+                double chord = 2 * r * Math.Sin(sweep / 2);
+                double arcLen = r * sweep;
+                if (chord < MinCurveMm - Eps || arcLen < MinCurveMm - Eps)
+                    return $"rounding arc at point {i + 1} is {chord:0.##} mm across (Revit needs at least {MinCurveMm:0.#} mm; increase corner radius or remove tiny fillet)";
                 tan[i] = r / Math.Tan(theta / 2);
             }
             int edges = closed ? n : n - 1;
@@ -164,7 +184,8 @@ namespace FamilyForge.Core.Spec
             {
                 int j = (i + 1) % n;
                 double len = Dist(pos[i], pos[j]);
-                if (len < Eps) return $"points {i + 1} and {j + 1} are the same";
+                if (len < MinCurveMm - Eps)
+                    return $"edge between points {i + 1} and {j + 1} is {len:0.##} mm (Revit needs at least {MinCurveMm:0.#} mm)";
                 double left = len - tan[i] - tan[j];
                 if (left < -Eps)
                     return $"the rounding at points {i + 1} and {j + 1} needs {tan[i] + tan[j]:0.#} mm but that edge is only {len:0.#} mm long";

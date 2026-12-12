@@ -1914,5 +1914,80 @@ namespace FamilyForge.Core.Tests
             shifted.Connectors[1].At[1] = 12;
             Assert.Contains(SpecChecks.Run(shifted).Notes, n => n.Contains("plan view") && n.Contains("(0, 12)"));
         }
+
+        [Fact]
+        public void WallMountDetectionAndPlacementSidePlane()
+        {
+            Assert.Equal("on wall", FamilyTemplates.WallMountFromRequest("wall based sconce mounted on wall"));
+            Assert.Equal("on wall", FamilyTemplates.WallMountFromRequest("surface-mounted wall cabinet"));
+            Assert.Equal("recessed", FamilyTemplates.WallMountFromRequest("recessed wall distribution board"));
+            Assert.Equal("recessed", FamilyTemplates.WallMountFromRequest("in-wall electrical panel"));
+            Assert.Null(FamilyTemplates.WallMountFromRequest("wall based electrical panel"));
+
+            Assert.True(BuiltInPlanes.TryGet(BuiltInPlanes.PlacementSide, out var axis));
+            Assert.Equal("y", axis);
+
+            var onWall = new FamilySpec
+            {
+                Name = "Wall Switch", Category = "Electrical Fixtures", Mode = SpecModes.Complex, TemplateKind = "wall based",
+                Solids = { new SolidSpec { Id = "body", Kind = SolidKinds.Box, X = new() { -45, 45 }, Y = new() { -25, 0 }, Z = new() { 0, 90 } } },
+            };
+            var ok = SpecChecks.Run(onWall);
+            Assert.DoesNotContain(ok.Notes, n => n.Contains("insertion point") || n.Contains("Placement Side"));
+
+            var floating = new FamilySpec
+            {
+                Name = "Floating Switch", Category = "Electrical Fixtures", Mode = SpecModes.Complex, TemplateKind = "wall based",
+                Solids = { new SolidSpec { Id = "body", Kind = SolidKinds.Box, X = new() { -45, 45 }, Y = new() { -80, -30 }, Z = new() { 0, 90 } } },
+            };
+            var warn = SpecChecks.Run(floating);
+            Assert.Contains(warn.Notes, n => n.Contains("Placement Side"));
+        }
+
+        [Fact]
+        public void ShortCurveValidationRejectsSubMillimeterCurves()
+        {
+            FamilySpec ComplexOf(SolidSpec s) => new() { Name = "ShortTest", Category = "Generic Models", Mode = SpecModes.Complex, Solids = { s } };
+
+            var shortEdge = ComplexOf(new SolidSpec
+            {
+                Id = "bevel", Kind = SolidKinds.Extrude, Plane = "xy", Range = new() { 0, 10 },
+                Profile = new() { new() { 0, 0 }, new() { 20, 0 }, new() { 20, 0.4 }, new() { 20, 20 }, new() { 0, 20 } },
+            });
+            Assert.False(SpecValidator.Validate(shortEdge).Ok);
+
+            var tinyArc = ComplexOf(new SolidSpec
+            {
+                Id = "filletArc", Kind = SolidKinds.Extrude, Plane = "xy", Range = new() { 0, 10 },
+                Profile = new() { new() { 0, 0, 0.3 }, new() { 20, 0, 0.3 }, new() { 20, 20, 0.3 }, new() { 0, 20, 0.3 } },
+            });
+            Assert.False(SpecValidator.Validate(tinyArc).Ok);
+
+            var shortRevolve = ComplexOf(new SolidSpec
+            {
+                Id = "rev", Kind = SolidKinds.Revolve, Center = new() { 0, 0 },
+                Profile = new() { new() { 10, 0 }, new() { 10.4, 0 }, new() { 20, 10 }, new() { 10, 10 } },
+            });
+            Assert.False(SpecValidator.Validate(shortRevolve).Ok);
+
+            var tinyPoly = ComplexOf(new SolidSpec
+            {
+                Id = "poly", Kind = SolidKinds.Polygon, Axis = "z", Center = new() { 0, 0 }, Sides = 60, Radius = 5, Range = new() { 0, 10 },
+            });
+            Assert.False(SpecValidator.Validate(tinyPoly).Ok);
+
+            var tinyBoxFillet = ComplexOf(new SolidSpec
+            {
+                Id = "box", Kind = SolidKinds.Box, Fillet = 0.5, X = new() { -10, 10 }, Y = new() { -10, 10 }, Z = new() { 0, 10 },
+            });
+            Assert.False(SpecValidator.Validate(tinyBoxFillet).Ok);
+
+            var validExtrude = ComplexOf(new SolidSpec
+            {
+                Id = "plate", Kind = SolidKinds.Extrude, Plane = "xy", Range = new() { 0, 10 },
+                Profile = new() { new() { 0, 0, 3 }, new() { 20, 0, 3 }, new() { 20, 20, 3 }, new() { 0, 20, 3 } },
+            });
+            Assert.True(SpecValidator.Validate(validExtrude).Ok, string.Join("; ", SpecValidator.Validate(validExtrude).Errors));
+        }
 }
 }

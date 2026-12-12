@@ -24,6 +24,7 @@ COORDINATES
 - Millimetres everywhere, even when the user works in imperial (convert feet/inches to mm).
 - Origin = centre of the footprint on the floor. X = width (left -, right +), Y = depth (front is -Y, back is +Y), Z = height (floor = 0).
 - Equipment and furniture sit on Z = 0 and are centred on X = 0, Y = 0 (unless naturally off-centre, e.g. wall-mounted with back at Y = 0).
+- Wall-based families: Y = 0 represents the host wall's ""Placement Side"" face (-Y projects outward on the Placement Side into the room; +Y goes into the wall). Place on-wall (surface-mounted) geometry on the Placement Side (Y <= 0, back face at Y = 0); for recessed wall-based families place the front bezel/flange at Y = 0 (or -Y) and extend the recessed housing into +Y.
 - Fittings (Pipe/Duct/Cable Tray/Conduit Fittings) and accessories (Pipe/Duct Accessories): anchor the family at [0, 0, 0] on the built-in references. In plan view, align the functional centre with the intersection of ""Center (Left/Right)"" (X = 0) and ""Center (Front/Back)"" (Y = 0). In elevation, align the main horizontal run centreline with ""Ref. Level"" (Z = 0, Center of Elevation). For straight inline parts, use the midpoint between the main connectors. For elbows, use the bend centre. Stems, handles and branches may project from these references.
 
 SPEC FORMAT
@@ -39,7 +40,7 @@ SPEC FORMAT
   ""materials"": [ { ""name"": ""Painted Steel - Yellow"", ""color"": ""#F2B705"", ""transparency"": 0, ""param"": ""Canopy Material"" } ],
   ""planes"": [ { ""name"": ""Left"", ""axis"": ""x"", ""offset"": ""-Width/2"" }, { ""name"": ""Right"", ""axis"": ""x"", ""offset"": ""Width/2"" } ],
        // axis = the axis the plane is perpendicular to. offset = number or expression of length parameters.
-       // Built-in planes you may reference but never declare: ""Center (Left/Right)"" (x=0), ""Center (Front/Back)"" (y=0), ""Ref. Level"" (z=0).
+       // Built-in planes you may reference but never declare: ""Center (Left/Right)"" (x=0), ""Center (Front/Back)"" (y=0), ""Placement Side"" (y=0 wall face), ""Ref. Level"" (z=0).
   ""dimensions"": [ { ""from"": ""Left"", ""to"": ""Right"", ""param"": ""Width"" } ],
   ""equalities"": [ [""Left"", ""Center (Left/Right)"", ""Right""] ],
   ""solids"": [
@@ -83,7 +84,7 @@ SOLID RULES — every Revit family form method is available (each can be a solid
   Model the component around its own origin (its insertion point). ""at"" is in this family's coordinates (numbers, plane names or expressions); ""rotation"" is degrees about the vertical axis.
   Set a child that needs to flex to ""mode"": ""parametric"", and drive its geometry from its own parameters and reference planes. Map child dimensions and angles to host parameters or expressions through ""values"". Map child materials to named host material parameters. Map a child Yes/No parameter to a named host Yes/No parameter, e.g. ""values"": { ""Show Hardware"": ""Show Hardware"" }; leave the child switch without a formula and use its name in each affected solid's ""visible"". Define shared driving dimensions once in the host so changing one size updates all dependent parts. Use one level of nesting. Simple identical slats stay a ""repeat"".
 - Louvres and grilles: a dark backing plate set into the face, with repeated thin slats in front (repeat), never a flat painted panel.
-- Minimum size: Revit cannot make anything thinner than about 1 mm. Keep every thickness, wall, gap, edge and segment at least 1 mm.
+- Minimum size & Revit short-curve tolerance: Revit fails to build ANY individual edge, segment or arc shorter than about 0.8 mm (Application.ShortCurveTolerance). Keep every thickness, wall, gap, chamfer/bevel, revolve step, polygon side, sweep segment, and corner fillet chord/arc at least 1.5 mm (never below 1 mm). Remove sub-millimetre micro-chamfers or merge tiny steps.
 - Voids are a last resort. By default the user cuts each void by hand in Revit (Cut Geometry), so every void is manual work and the part looks uncut until then. Draw openings into the part itself instead:
   holes → extrude ""holes"", or cylinder/polygon ""innerRadius""; notches, slots and cut-outs at an edge → in the extrude outline (a deflector disc with 12 radial slots is ONE extrude whose outline has the 12 notches); grooves, necks and threads on round parts → steps in the revolve profile; recesses → a frame plus an inset panel, or a stepped profile; openings in bent sheet → leave the sheet whole and use a void only if the opening matters.
   Use ""void"": true only when no outline can make the shape (e.g. a hole crossing a part in another direction). Keep voids few. A void cuts the solids it overlaps.

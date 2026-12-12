@@ -44,6 +44,19 @@ namespace FamilyForge.Core.Spec
             return found.Count == 1 ? found[0] : null;
         }
 
+        public const string WallOnSurface = "on wall";
+        public const string WallRecessed = "recessed";
+
+        public static string WallMountFromRequest(string request)
+        {
+            if (string.IsNullOrWhiteSpace(request)) return null;
+            bool hasOnWall = Regex.IsMatch(request, @"\b(?:on[\s-]+wall|surface[\s-]+mounted|surface[\s-]+mount)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            bool hasRecessed = Regex.IsMatch(request, @"\b(?:recessed|in[\s-]+wall|flush[\s-]+in[\s-]+wall|embedded[\s-]+in[\s-]+wall)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (hasOnWall && !hasRecessed) return WallOnSurface;
+            if (hasRecessed && !hasOnWall) return WallRecessed;
+            return null;
+        }
+
         public static string Normalize(string kind) =>
             Kinds.FirstOrDefault(x => string.Equals(x.Name, kind?.Trim(), StringComparison.OrdinalIgnoreCase)).Name;
     }

@@ -421,6 +421,7 @@ namespace FamilyForge.Core.Spec
     {
         public const string CenterLR = "Center (Left/Right)"; // x = 0
         public const string CenterFB = "Center (Front/Back)"; // y = 0
+        public const string PlacementSide = "Placement Side"; // y = 0 (mapped to wall Placement Side)
         public const string RefLevel = "Ref. Level";          // z = 0
 
         public static bool TryGet(string name, out string axis)
@@ -429,6 +430,7 @@ namespace FamilyForge.Core.Spec
             {
                 case CenterLR: axis = "x"; return true;
                 case CenterFB: axis = "y"; return true;
+                case PlacementSide: axis = "y"; return true;
                 case RefLevel: axis = "z"; return true;
                 default: axis = null; return false;
             }

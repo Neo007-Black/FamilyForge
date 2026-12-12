@@ -76,6 +76,8 @@ namespace FamilyForge.Revit.RevitOps
         private readonly Dictionary<string, List<GenericForm>> _copyForms = new Dictionary<string, List<GenericForm>>(StringComparer.OrdinalIgnoreCase);
         private SpecResolver _res;
         private double[] _extMin = { -500, -500, 0 }, _extMax = { 500, 500, 1000 };
+        private double _wallYShiftMm;
+        private ReferencePlane _placementSidePlane;
         private bool _ownsDoc = true;
         private readonly Dictionary<string, ReferencePlane> _templatePlanes = new Dictionary<string, ReferencePlane>(StringComparer.OrdinalIgnoreCase);
         /// <summary>The ReferencePlane behind each spec plane name (for fresh references after regeneration).</summary>
@@ -89,6 +91,11 @@ namespace FamilyForge.Revit.RevitOps
         private FamilySpec _beforeAutomaticDimensions;
         private bool _retryWithoutAutomaticDimensions;
         private bool _skipAutomaticDimensions;
+
+        private double ShortTolFt => Math.Max(_app != null ? _app.ShortCurveTolerance * 1.15 : 0.00295, U.Mm(0.9));
+
+        private double ShiftedOffset(string planeName, int axis) =>
+            _res.PlaneOffset(planeName) + (axis == 1 ? _wallYShiftMm : 0.0);
 
         public FamilyBuilder(Application app, FamilySpec spec, BuildOptions opt)
         {
@@ -562,9 +569,10 @@ namespace FamilyForge.Revit.RevitOps
                             FamilyInstance firstInst = null;
                             foreach (var (atMm, rotDeg) in asArray ? spots.Take(1) : spots)
                             {
-                            XYZ at = U.P(atMm[0], atMm[1], atMm[2]);
+                            var shiftedMm = new[] { atMm[0], atMm[1] + _wallYShiftMm, atMm[2] };
+                            XYZ at = U.P(shiftedMm[0], shiftedMm[1], shiftedMm[2]);
                             FamilyInstance inst;
-                            if (pl.Along != null) inst = PlaceLineBased(n.Id, pl, atMm, symbol);
+                            if (pl.Along != null) inst = PlaceLineBased(n.Id, pl, shiftedMm, symbol);
                             else try { inst = _doc.FamilyCreate.NewFamilyInstance(at, symbol, Autodesk.Revit.DB.Structure.StructuralType.NonStructural); }
                             catch (Exception)
                             {
@@ -802,6 +810,33 @@ namespace FamilyForge.Revit.RevitOps
             }
             var level = new FilteredElementCollector(_doc).OfClass(typeof(Level)).Cast<Level>().OrderBy(l => Math.Abs(l.Elevation)).FirstOrDefault();
             if (level != null) _planeRefs[BuiltInPlanes.RefLevel] = level.GetPlaneReference();
+
+            if (!_spec.EditExisting && !TwoD.Is2D(_spec))
+            {
+                bool hasWall = new FilteredElementCollector(_doc).OfClass(typeof(Wall)).Any();
+                bool isWallBased = hasWall || string.Equals(_spec.TemplateKind, "wall based", StringComparison.OrdinalIgnoreCase);
+                if (isWallBased)
+                {
+                    _placementSidePlane = _templatePlanes.Values.FirstOrDefault(rp =>
+                        string.Equals(rp.Name?.Trim(), BuiltInPlanes.PlacementSide, StringComparison.OrdinalIgnoreCase))
+                        ?? _templatePlanes.Values
+                            .Where(rp => Math.Abs(Math.Abs(rp.Normal.Y) - 1) < 1e-6 && U.ToMm(rp.BubbleEnd.Y) < -1.0)
+                            .OrderBy(rp => rp.BubbleEnd.Y)
+                            .FirstOrDefault();
+                    if (_placementSidePlane != null)
+                    {
+                        _wallYShiftMm = U.ToMm(_placementSidePlane.BubbleEnd.Y);
+                        _extMin[1] += _wallYShiftMm;
+                        _extMax[1] += _wallYShiftMm;
+                        var psRef = _placementSidePlane.GetReference();
+                        _planeRefs[BuiltInPlanes.PlacementSide] = psRef;
+                        _planeElems[BuiltInPlanes.PlacementSide] = _placementSidePlane;
+                        _planeRefs[BuiltInPlanes.CenterFB] = psRef;
+                        _planeElems[BuiltInPlanes.CenterFB] = _placementSidePlane;
+                        _rep.Passed.Add($"Wall-based family anchored to '{_placementSidePlane.Name}' (Y = {_wallYShiftMm:0.#} mm).");
+                    }
+                }
+            }
         }
 
         private void SetCategory()
@@ -1024,8 +1059,8 @@ namespace FamilyForge.Revit.RevitOps
             EnsureCenterPlane(BuiltInPlanes.CenterFB, 1, len);
             foreach (var p in _spec.Planes)
             {
-                double o = _res.PlaneOffset(p.Name);
                 int axis = SpecResolver.AxisIndex(p.Axis);
+                double o = ShiftedOffset(p.Name, axis);
                 // The template already has a plane with this name: reuse it when it matches, otherwise make our own beside it.
                 string revitName = p.Name;
                 if (_templatePlanes.TryGetValue(p.Name, out var existing))
@@ -1103,7 +1138,8 @@ namespace FamilyForge.Revit.RevitOps
                 string axis = SpecValidator.PlaneAxisOf(_spec, d.From);
                 try
                 {
-                    double from = _res.PlaneOffset(d.From), to = _res.PlaneOffset(d.To);
+                    int axIdx = SpecResolver.AxisIndex(axis);
+                    double from = ShiftedOffset(d.From, axIdx), to = ShiftedOffset(d.To, axIdx);
                     var line = DimLine(axis, from, to, 350 + 250 * (k++ % 4));
                     if (_automaticDimensions.Contains(d.Param))
                         _fm.Set(_params[d.Param], U.Mm(Math.Abs(to - from)));
@@ -1121,7 +1157,8 @@ namespace FamilyForge.Revit.RevitOps
             foreach (var eq in _spec.Equalities)
             {
                 string axis = SpecValidator.PlaneAxisOf(_spec, eq[0]);
-                double a = _res.PlaneOffset(eq[0]), b = _res.PlaneOffset(eq[2]);
+                int axIdx = SpecResolver.AxisIndex(axis);
+                double a = ShiftedOffset(eq[0], axIdx), b = ShiftedOffset(eq[2], axIdx);
                 try
                 {
                     var dim = NewPlaneDimension(axis, DimLine(axis, a, b, 150), eq.ToArray());
@@ -1229,6 +1266,7 @@ namespace FamilyForge.Revit.RevitOps
                 List<ResolvedSolid> copies;
                 try { copies = _res.ResolveAll(s); }
                 catch (Exception e) { _rep.Warnings.Add($"Solid '{s.Id}' was skipped: {e.Message}"); continue; }
+                if (Math.Abs(_wallYShiftMm) > 1e-6) foreach (var cp in copies) cp.Translate(0, _wallYShiftMm, 0);
                 if (copies.Count > 1 && !s.IsVoid && s.Rotate == null && (s.Kind == SolidKinds.Box || s.Kind == SolidKinds.Cylinder))
                 {
                     var batch = TryNativeCopies(copies);
@@ -1277,7 +1315,7 @@ namespace FamilyForge.Revit.RevitOps
                     catch (Exception e) { why = e.Message.TrimEnd('.'); }
                     try
                     {
-                        var solid = GeometrySolid(r);
+                        var solid = GeometrySolid(r, ShortTolFt);
                         if (turned)
                         {
                             var ax = TurnAxis(r);
@@ -1461,13 +1499,14 @@ namespace FamilyForge.Revit.RevitOps
                 if (r.TubeInner > 0) loops.Add(Circle(r.TubeInner));
                 return _doc.FamilyCreate.NewRevolution(solid, ArrArr(loops), sp, axis, a0, a1);
             }
-            var pts = r.Points.Select(p => origin + a.Multiply(U.Mm(p[1])) + e.Multiply(U.Mm(p[0]))).ToList();
+            var pts = CleanClosedPoints(r.Points.Select(p => origin + a.Multiply(U.Mm(p[1])) + e.Multiply(U.Mm(p[0]))), ShortTolFt);
             var curves = new List<Curve>();
             for (int i = 0; i < pts.Count; i++)
             {
                 XYZ p0 = pts[i], p1 = pts[(i + 1) % pts.Count];
-                if (p0.DistanceTo(p1) > 1e-6) curves.Add(Line.CreateBound(p0, p1));
+                if (p0.DistanceTo(p1) >= ShortTolFt) curves.Add(Line.CreateBound(p0, p1));
             }
+            if (curves.Count < 3) throw new InvalidOperationException("revolve profile has fewer than 3 valid edges above Revit's ShortCurveTolerance");
             return _doc.FamilyCreate.NewRevolution(solid, ArrArr(new[] { curves }), sp, axis, a0, a1);
         }
 
@@ -1655,8 +1694,8 @@ namespace FamilyForge.Revit.RevitOps
             var forms = new List<GenericForm>();
             for (int i = 0; i < r.Sections.Count - 1; i++)
             {
-                var bottom = SectionLoop(r.Sections[i]).ToList();
-                var top = SectionLoop(r.Sections[i + 1]).ToList();
+                var bottom = SectionLoop(r.Sections[i], ShortTolFt).ToList();
+                var top = SectionLoop(r.Sections[i + 1], ShortTolFt).ToList();
                 var sp = SketchPlane.Create(_doc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, U.P(0, 0, r.Sections[i].S[4])));
                 forms.Add(_doc.FamilyCreate.NewBlend(solid, Arr(top), Arr(bottom), sp));
             }
@@ -1669,20 +1708,14 @@ namespace FamilyForge.Revit.RevitOps
         /// </summary>
         private List<GenericForm> NativeSweeps(ResolvedSolid r, bool solid)
         {
-            var segs = new List<Curve>();
-            foreach (var sg in FamilyForge.Core.Spec.Curves.Bend3D(r.Path, r.Bend))
-            {
-                XYZ a = U.P(sg.A[0], sg.A[1], sg.A[2]), b = U.P(sg.B[0], sg.B[1], sg.B[2]);
-                if (a.DistanceTo(b) < 1e-9) continue;
-                segs.Add(sg.IsArc ? (Curve)Arc.Create(a, b, U.P(sg.M[0], sg.M[1], sg.M[2])) : Line.CreateBound(a, b));
-            }
+            var segs = SweepPathCurves(r.Path, r.Bend, ShortTolFt);
             var runs = PlanarRuns(segs);
             var forms = new List<GenericForm>();
             foreach (var (curves, normal) in runs)
             {
                 XYZ start = curves[0].GetEndPoint(0);
                 // Revit wants the sweep profile drawn flat around the origin (in XY); it moves it onto the path itself.
-                var profile = _doc.Application.Create.NewCurveLoopsProfile(ArrArr(FlatSection(r.Radius, r.InnerRadius, r.ProfileSize, r.Points)));
+                var profile = _doc.Application.Create.NewCurveLoopsProfile(ArrArr(FlatSection(r.Radius, r.InnerRadius, r.ProfileSize, r.Points, ShortTolFt)));
                 var sp = SketchPlane.Create(_doc, Plane.CreateByNormalAndOrigin(normal, start));
                 forms.Add(_doc.FamilyCreate.NewSweep(solid, Arr(curves), sp, profile, 0, ProfilePlaneLocation.Start));
             }
@@ -1746,8 +1779,12 @@ namespace FamilyForge.Revit.RevitOps
             if (r.Path.Count == 3)
             {
                 XYZ mid = U.P(r.Path[1][0], r.Path[1][1], r.Path[1][2]);
-                var arc = Arc.Create(p0, pLast, mid);
-                path = arc; normal = arc.Normal;
+                if (mid.DistanceTo(p0) >= ShortTolFt && mid.DistanceTo(pLast) >= ShortTolFt && p0.DistanceTo(pLast) >= ShortTolFt)
+                {
+                    var arc = Arc.Create(p0, pLast, mid);
+                    path = arc; normal = arc.Normal;
+                }
+                else { path = Line.CreateBound(p0, pLast); normal = AnyNormal(path); }
             }
             else { path = Line.CreateBound(p0, pLast); normal = AnyNormal(path); }
             var profiles = new List<SweepProfile>();
@@ -1755,9 +1792,9 @@ namespace FamilyForge.Revit.RevitOps
             {
                 // Flat around the origin, as for a sweep: Revit places each profile at its end of the path.
                 var sec = r.Sections[k];
-                var loops = sec.Poly != null ? FlatSection(0, 0, null, sec.Poly)
-                    : sec.S[5] > 0 ? FlatSection(sec.S[5], 0, null, null)
-                    : FlatSection(0, 0, new[] { sec.S[2], sec.S[3] }, null);
+                var loops = sec.Poly != null ? FlatSection(0, 0, null, sec.Poly, ShortTolFt)
+                    : sec.S[5] > 0 ? FlatSection(sec.S[5], 0, null, null, ShortTolFt)
+                    : FlatSection(0, 0, new[] { sec.S[2], sec.S[3] }, null, ShortTolFt);
                 profiles.Add(_doc.Application.Create.NewCurveLoopsProfile(ArrArr(loops)));
             }
             var sp = SketchPlane.Create(_doc, Plane.CreateByNormalAndOrigin(normal, p0));
@@ -1767,7 +1804,7 @@ namespace FamilyForge.Revit.RevitOps
         /// <summary>Native Revit extrusion (editable in the Family Editor; faces can lock to planes). Inner loops become holes.</summary>
         private GenericForm NativeExtrusion(ResolvedSolid r, bool solid)
         {
-            var e = ExtrusionLoops(r);
+            var e = ExtrusionLoops(r, ShortTolFt);
             if (e == null) return null;
             var profile = new CurveArrArray();
             foreach (var loop in e.Loops)
@@ -1788,14 +1825,14 @@ namespace FamilyForge.Revit.RevitOps
         }
 
         /// <summary>Box, cylinder (ring), polygon (with hole) and extrude (with holes) as planar loops plus a depth.</summary>
-        private static ExtrusionSpec ExtrusionLoops(ResolvedSolid r)
+        private static ExtrusionSpec ExtrusionLoops(ResolvedSolid r, double shortTolFt)
         {
             var e = new ExtrusionSpec();
             switch (r.Kind)
             {
                 case SolidKinds.Box:
                     e.Normal = XYZ.BasisZ; e.Origin = U.P(0, 0, r.Min[2]); e.DepthMm = r.Max[2] - r.Min[2];
-                    e.Loops.Add(BoxOutline(r));
+                    e.Loops.Add(BoxOutline(r, shortTolFt));
                     return e;
                 case SolidKinds.Cylinder:
                 case SolidKinds.Polygon:
@@ -1808,7 +1845,7 @@ namespace FamilyForge.Revit.RevitOps
                     e.Normal = U.Axis(ax); e.Origin = center; e.DepthMm = Math.Abs(r.RangeEnd - r.RangeStart);
                     var frame = Plane.CreateByOriginAndBasis(center, U.Axis(o[0]), U.Axis(o[1]));
                     if (r.Kind == SolidKinds.Cylinder) e.Loops.Add(Circle(frame, r.Radius));
-                    else e.Loops.Add(Outline(r.Points, (u, v) => center + U.Axis(o[0]).Multiply(U.Mm(u)) + U.Axis(o[1]).Multiply(U.Mm(v))));
+                    else e.Loops.Add(Outline(r.Points, (u, v) => center + U.Axis(o[0]).Multiply(U.Mm(u)) + U.Axis(o[1]).Multiply(U.Mm(v)), shortTolFt));
                     if (r.InnerRadius > 0) e.Loops.Add(Circle(frame, r.InnerRadius));
                     return e;
                 }
@@ -1817,8 +1854,8 @@ namespace FamilyForge.Revit.RevitOps
                     int n = SpecResolver.NormalAxis(r.Plane);
                     double start = Math.Min(r.RangeStart, r.RangeEnd);
                     e.Normal = U.Axis(n); e.Origin = U.Axis(n).Multiply(U.Mm(start)); e.DepthMm = Math.Abs(r.RangeEnd - r.RangeStart);
-                    e.Loops.Add(PlaneOutline(r.Plane, r.Points, start));
-                    foreach (var hole in r.Holes ?? new List<List<double[]>>()) e.Loops.Add(PlaneOutline(r.Plane, hole, start));
+                    e.Loops.Add(PlaneOutline(r.Plane, r.Points, start, shortTolFt));
+                    foreach (var hole in r.Holes ?? new List<List<double[]>>()) e.Loops.Add(PlaneOutline(r.Plane, hole, start, shortTolFt));
                     return e;
                 }
                 default: return null;
@@ -1827,31 +1864,151 @@ namespace FamilyForge.Revit.RevitOps
 
         // ---------------------------------------------------------------- outlines (lines + arcs)
 
-        /// <summary>Profile with optional corner radii → Revit lines and arcs, mapped from (u, v) to model space.</summary>
-        private static List<Curve> Outline(List<double[]> uvr, Func<double, double, XYZ> map)
+        private static List<XYZ> CleanClosedPoints(IEnumerable<XYZ> pts, double tolFt)
         {
+            var list = pts.ToList();
+            for (bool changed = true; changed && list.Count > 3;)
+            {
+                changed = false;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    int j = (i + 1) % list.Count;
+                    if (list[i].DistanceTo(list[j]) < tolFt)
+                    {
+                        list.RemoveAt(j == 0 ? list.Count - 1 : j);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            return list;
+        }
+
+        private static List<double[]> CleanPathPoints(IList<double[]> path, double tolFt)
+        {
+            var cur = new List<double[]>();
+            foreach (var p in path)
+            {
+                if (cur.Count == 0 || U.P(cur[cur.Count - 1][0], cur[cur.Count - 1][1], cur[cur.Count - 1][2]).DistanceTo(U.P(p[0], p[1], p[2])) >= tolFt)
+                    cur.Add(p);
+            }
+            return cur.Count >= 2 ? cur : path.ToList();
+        }
+
+        private static List<Curve> SweepPathCurves(IList<double[]> rawPath, double bend, double shortTolFt)
+        {
+            var pathPts = CleanPathPoints(rawPath, shortTolFt);
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                var raw = FamilyForge.Core.Spec.Curves.Bend3D(pathPts, attempt == 0 ? bend : 0);
+                var segs = new List<Curve>();
+                bool tooShort = false;
+                foreach (var sg in raw)
+                {
+                    XYZ a = U.P(sg.A[0], sg.A[1], sg.A[2]), b = U.P(sg.B[0], sg.B[1], sg.B[2]);
+                    if (a.DistanceTo(b) < 1e-9) continue;
+                    if (a.DistanceTo(b) < shortTolFt) { tooShort = true; break; }
+                    if (sg.IsArc)
+                    {
+                        XYZ m = U.P(sg.M[0], sg.M[1], sg.M[2]);
+                        if (a.DistanceTo(m) < shortTolFt * 0.45 || b.DistanceTo(m) < shortTolFt * 0.45) { tooShort = true; break; }
+                        segs.Add(Arc.Create(a, b, m));
+                    }
+                    else segs.Add(Line.CreateBound(a, b));
+                }
+                if (!tooShort && segs.Count > 0) return segs;
+            }
+            throw new InvalidOperationException("sweep path has a segment shorter than Revit's ShortCurveTolerance");
+        }
+
+        /// <summary>Profile with optional corner radii → Revit lines and arcs, mapped from (u, v) to model space.</summary>
+        private static List<Curve> Outline(List<double[]> uvr, Func<double, double, XYZ> map, double shortTolFt)
+        {
+            var cur = uvr.Select(p => (double[])p.Clone()).ToList();
+            for (bool changed = true; changed && cur.Count > 3;)
+            {
+                changed = false;
+                for (int i = 0; i < cur.Count; i++)
+                {
+                    int j = (i + 1) % cur.Count;
+                    if (map(cur[i][0], cur[i][1]).DistanceTo(map(cur[j][0], cur[j][1])) < shortTolFt)
+                    {
+                        cur.RemoveAt(j == 0 ? cur.Count - 1 : j);
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+
+            List<FamilyForge.Core.Spec.Seg> segs = null;
+            for (int pass = 0; pass <= cur.Count; pass++)
+            {
+                segs = FamilyForge.Core.Spec.Curves.Fillet2D(cur);
+                XYZ problemPt = null;
+                foreach (var seg in segs)
+                {
+                    XYZ a = map(seg.A[0], seg.A[1]), b = map(seg.B[0], seg.B[1]);
+                    double d = a.DistanceTo(b);
+                    if (d < 1e-9) continue;
+                    if (seg.IsArc)
+                    {
+                        XYZ m = map(seg.M[0], seg.M[1]);
+                        if (d < shortTolFt || a.DistanceTo(m) < shortTolFt * 0.45 || b.DistanceTo(m) < shortTolFt * 0.45)
+                        { problemPt = m; break; }
+                    }
+                    else if (d < shortTolFt)
+                    {
+                        problemPt = (a + b) * 0.5;
+                        break;
+                    }
+                }
+                if (problemPt == null) break;
+                int dropIdx = Enumerable.Range(0, cur.Count)
+                    .Where(i => cur[i].Length > 2 && cur[i][2] > 0)
+                    .OrderBy(i => map(cur[i][0], cur[i][1]).DistanceTo(problemPt))
+                    .Select(i => (int?)i)
+                    .FirstOrDefault() ?? -1;
+                if (dropIdx >= 0) { cur[dropIdx][2] = 0; continue; }
+                break;
+            }
+
+            bool hasArc = segs != null && segs.Any(s => s.IsArc);
+            if (!hasArc)
+            {
+                var pts = CleanClosedPoints(cur.Select(p => map(p[0], p[1])), shortTolFt);
+                var lines = new List<Curve>();
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    var a = pts[i]; var b = pts[(i + 1) % pts.Count];
+                    if (a.DistanceTo(b) >= shortTolFt) lines.Add(Line.CreateBound(a, b));
+                }
+                return lines;
+            }
+
             var curves = new List<Curve>();
-            foreach (var seg in FamilyForge.Core.Spec.Curves.Fillet2D(uvr))
+            foreach (var seg in segs)
             {
                 XYZ a = map(seg.A[0], seg.A[1]), b = map(seg.B[0], seg.B[1]);
-                if (a.DistanceTo(b) < 1e-9) continue;
+                if (a.DistanceTo(b) < shortTolFt) continue;
                 curves.Add(seg.IsArc ? (Curve)Arc.Create(a, b, map(seg.M[0], seg.M[1])) : Line.CreateBound(a, b));
             }
             return curves;
         }
 
-        private static List<Curve> BoxOutline(ResolvedSolid r)
+        private static List<Curve> BoxOutline(ResolvedSolid r, double shortTolFt)
         {
-            double f = r.Fillet, z = r.Min[2];
+            double f = r.Fillet;
+            if (f > 0 && U.Mm(f * Math.Sqrt(2)) < shortTolFt) f = 0;
+            double z = r.Min[2];
             var pts = new List<double[]>
             {
                 new[] { r.Min[0], r.Min[1], f }, new[] { r.Max[0], r.Min[1], f },
                 new[] { r.Max[0], r.Max[1], f }, new[] { r.Min[0], r.Max[1], f },
             };
-            return Outline(pts, (x, y) => U.P(x, y, z));
+            return Outline(pts, (x, y) => U.P(x, y, z), shortTolFt);
         }
 
-        private static List<Curve> PlaneOutline(string plane, List<double[]> pts, double normalOffset)
+        private static List<Curve> PlaneOutline(string plane, List<double[]> pts, double normalOffset, double shortTolFt)
         {
             int n = SpecResolver.NormalAxis(plane);
             int[] uv = SpecResolver.PlaneAxes(plane);
@@ -1859,7 +2016,7 @@ namespace FamilyForge.Revit.RevitOps
             {
                 var c = new double[3]; c[n] = normalOffset; c[uv[0]] = u; c[uv[1]] = v;
                 return U.P(c[0], c[1], c[2]);
-            });
+            }, shortTolFt);
         }
 
         private static List<Curve> Circle(Plane frame, double radiusMm) => new List<Curve>
@@ -1876,9 +2033,12 @@ namespace FamilyForge.Revit.RevitOps
         }
 
         /// <summary>A filled circle (two half arcs) or pie (arc and the two radii), exact.</summary>
-        private static List<Curve> SectorCurves(FamilyForge.Core.Spec.ResolvedSymbol y)
+        private static CurveLoop RegionLoop(FamilyForge.Core.Spec.ResolvedSymbol y, double shortTolFt = 0.00295, double yShiftMm = 0) =>
+            y.Sector ? CurveLoop.Create(SectorCurves(y, yShiftMm)) : Loop(y.Points.Select(p => U.P(p[0], p[1] + yShiftMm, 0)).ToList(), shortTolFt);
+
+        private static List<Curve> SectorCurves(FamilyForge.Core.Spec.ResolvedSymbol y, double yShiftMm = 0)
         {
-            var c = U.P(y.Center[0], y.Center[1], 0);
+            var c = U.P(y.Center[0], y.Center[1] + yShiftMm, 0);
             double r = U.Mm(y.Radius), a0 = y.A0 * Math.PI / 180, a1 = y.A1 * Math.PI / 180;
             var list = new List<Curve>();
             if (y.A1 - y.A0 >= 359.999)
@@ -1894,18 +2054,14 @@ namespace FamilyForge.Revit.RevitOps
             return list;
         }
 
-        /// <summary>Boundary of a filled or masking region: exact arcs for a circle or pie, otherwise its points.</summary>
-        private static CurveLoop RegionLoop(FamilyForge.Core.Spec.ResolvedSymbol y) =>
-            y.Sector ? CurveLoop.Create(SectorCurves(y)) : Loop(y.Points.Select(p => U.P(p[0], p[1], 0)).ToList());
-
-        private static CurveLoop Loop(IEnumerable<XYZ> pts)
+        private static CurveLoop Loop(IEnumerable<XYZ> pts, double shortTolFt = 0.00295)
         {
-            var list = pts.ToList();
+            var list = CleanClosedPoints(pts, shortTolFt);
             var loop = new CurveLoop();
             for (int i = 0; i < list.Count; i++)
             {
                 var a = list[i]; var b = list[(i + 1) % list.Count];
-                if (a.DistanceTo(b) > 1e-6) loop.Append(Line.CreateBound(a, b));
+                if (a.DistanceTo(b) >= shortTolFt) loop.Append(Line.CreateBound(a, b));
             }
             return loop;
         }
@@ -1925,7 +2081,7 @@ namespace FamilyForge.Revit.RevitOps
         }
 
         /// <summary>Each Revit form method as solid geometry (FreeFormElement in families; voids are subtracted).</summary>
-        private static Solid GeometrySolid(ResolvedSolid r)
+        private static Solid GeometrySolid(ResolvedSolid r, double shortTolFt)
         {
             switch (r.Kind)
             {
@@ -1934,14 +2090,14 @@ namespace FamilyForge.Revit.RevitOps
                 case SolidKinds.Polygon:
                 case SolidKinds.Extrude:
                 {
-                    var e = ExtrusionLoops(r);
+                    var e = ExtrusionLoops(r, shortTolFt);
                     return GeometryCreationUtilities.CreateExtrusionGeometry(Oriented(e.Loops, e.Normal), e.Normal, U.Mm(e.DepthMm));
                 }
                 case SolidKinds.Revolve:
-                    return Revolve(r);
+                    return Revolve(r, shortTolFt);
                 case SolidKinds.Loft:
                 {
-                    var loops = r.Sections.Select(SectionLoop).ToList();
+                    var loops = r.Sections.Select(sec => SectionLoop(sec, shortTolFt)).ToList();
                     try { return GeometryCreationUtilities.CreateLoftGeometry(loops, new SolidOptions(ElementId.InvalidElementId, ElementId.InvalidElementId)); }
                     catch (Exception) when (loops.Count == 2)
                     {
@@ -1950,21 +2106,21 @@ namespace FamilyForge.Revit.RevitOps
                     }
                 }
                 case SolidKinds.Sweep:
-                    return Sweep(r);
+                    return Sweep(r, shortTolFt);
                 case SolidKinds.SweptBlend:
-                    return SweptBlend(r);
+                    return SweptBlend(r, shortTolFt);
                 default: throw new InvalidOperationException($"Unsupported kind '{r.Kind}'");
             }
         }
 
         /// <summary>Profile [r, h] around the axis through center, from AngleStart to AngleEnd (degrees).</summary>
-        private static Solid Revolve(ResolvedSolid r)
+        private static Solid Revolve(ResolvedSolid r, double shortTolFt)
         {
             int ax = SpecResolver.AxisIndex(r.Axis ?? "z");
             int[] o = SpecResolver.OtherAxes(ax);
             var c = new double[3]; c[o[0]] = r.Center[0]; c[o[1]] = r.Center[1];
             XYZ origin = U.P(c[0], c[1], c[2]), a = U.Axis(ax), e = U.Axis(o[0]);
-            var loop = Loop(r.Points.Select(p => origin + a.Multiply(U.Mm(p[1])) + e.Multiply(U.Mm(p[0]))));
+            var loop = Loop(r.Points.Select(p => origin + a.Multiply(U.Mm(p[1])) + e.Multiply(U.Mm(p[0]))), shortTolFt);
             var frame = new Frame(origin, e, a.CrossProduct(e), a);
             return GeometryCreationUtilities.CreateRevolvedGeometry(frame, new List<CurveLoop> { loop }, r.AngleStart * Math.PI / 180, r.AngleEnd * Math.PI / 180);
         }
@@ -1973,10 +2129,10 @@ namespace FamilyForge.Revit.RevitOps
         /// Loft section at its height. Rectangles start at the (-x, -y) corner and run anticlockwise; circles are four quarter
         /// arcs starting at the same angle (-135°), so a round-to-square loft maps edge to edge without twisting.
         /// </summary>
-        private static CurveLoop SectionLoop(ResolvedSection sec)
+        private static CurveLoop SectionLoop(ResolvedSection sec, double shortTolFt)
         {
             var s = sec.S;
-            if (sec.Poly != null) return ToLoop(Outline(sec.Poly, (x, y) => U.P(x, y, s[4])));
+            if (sec.Poly != null) return ToLoop(Outline(sec.Poly, (x, y) => U.P(x, y, s[4]), shortTolFt));
             if (s[5] > 0)
             {
                 var frame = Plane.CreateByOriginAndBasis(U.P(s[0], s[1], s[4]), XYZ.BasisX, XYZ.BasisY);
@@ -1992,7 +2148,7 @@ namespace FamilyForge.Revit.RevitOps
             {
                 U.P(s[0] - s[2] / 2, s[1] - s[3] / 2, s[4]), U.P(s[0] + s[2] / 2, s[1] - s[3] / 2, s[4]),
                 U.P(s[0] + s[2] / 2, s[1] + s[3] / 2, s[4]), U.P(s[0] - s[2] / 2, s[1] + s[3] / 2, s[4]),
-            });
+            }, shortTolFt);
         }
 
         /// <summary>Local frame for a profile perpendicular to a path: u and v span the profile plane.</summary>
@@ -2010,14 +2166,14 @@ namespace FamilyForge.Revit.RevitOps
         }
 
         /// <summary>A sweep / swept-blend profile in the XY plane around the origin (u → X, v → Y).</summary>
-        private static List<List<Curve>> FlatSection(double radius, double inner, double[] size, List<double[]> poly) =>
-            SectionAt(XYZ.Zero, XYZ.BasisX, XYZ.BasisY, radius, inner, size, poly);
+        private static List<List<Curve>> FlatSection(double radius, double inner, double[] size, List<double[]> poly, double shortTolFt) =>
+            SectionAt(XYZ.Zero, XYZ.BasisX, XYZ.BasisY, radius, inner, size, poly, shortTolFt);
 
         /// <summary>Circle (optionally hollow), rectangle or custom polygon section at a point, in the plane (u, v).</summary>
-        private static List<List<Curve>> SectionAt(XYZ at, XYZ u, XYZ v, double radius, double inner, double[] size, List<double[]> poly)
+        private static List<List<Curve>> SectionAt(XYZ at, XYZ u, XYZ v, double radius, double inner, double[] size, List<double[]> poly, double shortTolFt)
         {
             var loops = new List<List<Curve>>();
-            if (poly != null) loops.Add(Outline(poly, (pu, pv) => at + u.Multiply(U.Mm(pu)) + v.Multiply(U.Mm(pv))));
+            if (poly != null) loops.Add(Outline(poly, (pu, pv) => at + u.Multiply(U.Mm(pu)) + v.Multiply(U.Mm(pv)), shortTolFt));
             else if (size != null)
             {
                 XYZ hu = u.Multiply(U.Mm(size[0] / 2)), hv = v.Multiply(U.Mm(size[1] / 2));
@@ -2037,25 +2193,19 @@ namespace FamilyForge.Revit.RevitOps
         }
 
         /// <summary>A circle, rectangle or custom section swept along the path; corners become arcs of the bend radius.</summary>
-        private static Solid Sweep(ResolvedSolid r)
+        private static Solid Sweep(ResolvedSolid r, double shortTolFt)
         {
-            var path = new CurveLoop();
-            foreach (var sg in FamilyForge.Core.Spec.Curves.Bend3D(r.Path, r.Bend))
-            {
-                XYZ a = U.P(sg.A[0], sg.A[1], sg.A[2]), b = U.P(sg.B[0], sg.B[1], sg.B[2]);
-                if (a.DistanceTo(b) < 1e-9) continue;
-                path.Append(sg.IsArc ? (Curve)Arc.Create(a, b, U.P(sg.M[0], sg.M[1], sg.M[2])) : Line.CreateBound(a, b));
-            }
+            var path = ToLoop(SweepPathCurves(r.Path, r.Bend, shortTolFt));
             Curve first = path.First();
             XYZ start = first.GetEndPoint(0);
             XYZ t = (first.GetEndPoint(1) - start).Normalize();
             var (u, v) = ProfileFrame(t);
-            var section = SectionAt(start, u, v, r.Radius, r.InnerRadius, r.ProfileSize, r.Points);
+            var section = SectionAt(start, u, v, r.Radius, r.InnerRadius, r.ProfileSize, r.Points, shortTolFt);
             return GeometryCreationUtilities.CreateSweptGeometry(path, 0, first.GetEndParameter(0), Oriented(section, t));
         }
 
         /// <summary>Revit's swept blend: one section at each end of a straight or arc path.</summary>
-        private static Solid SweptBlend(ResolvedSolid r)
+        private static Solid SweptBlend(ResolvedSolid r, double shortTolFt)
         {
             XYZ p0 = U.P(r.Path[0][0], r.Path[0][1], r.Path[0][2]);
             XYZ pLast = U.P(r.Path[r.Path.Count - 1][0], r.Path[r.Path.Count - 1][1], r.Path[r.Path.Count - 1][2]);
@@ -2064,8 +2214,12 @@ namespace FamilyForge.Revit.RevitOps
             if (r.Path.Count == 3)
             {
                 XYZ mid = U.P(r.Path[1][0], r.Path[1][1], r.Path[1][2]);
-                path = Arc.Create(p0, pLast, mid);
-                planeNormal = (mid - p0).CrossProduct(pLast - p0); // keeps both sections in step around the arc
+                if (mid.DistanceTo(p0) >= shortTolFt && mid.DistanceTo(pLast) >= shortTolFt && p0.DistanceTo(pLast) >= shortTolFt)
+                {
+                    path = Arc.Create(p0, pLast, mid);
+                    planeNormal = (mid - p0).CrossProduct(pLast - p0); // keeps both sections in step around the arc
+                }
+                else path = Line.CreateBound(p0, pLast);
             }
             else path = Line.CreateBound(p0, pLast);
             double t0 = path.GetEndParameter(0), t1 = path.GetEndParameter(1);
@@ -2077,8 +2231,8 @@ namespace FamilyForge.Revit.RevitOps
                 var (u, v) = ProfileFrame(tan, planeNormal);
                 var sec = r.Sections[k];
                 var loopCurves = sec.Poly != null
-                    ? SectionAt(d.Origin, u, v, 0, 0, null, sec.Poly)
-                    : sec.S[5] > 0 ? SectionAt(d.Origin, u, v, sec.S[5], 0, null, null) : SectionAt(d.Origin, u, v, 0, 0, new[] { sec.S[2], sec.S[3] }, null);
+                    ? SectionAt(d.Origin, u, v, 0, 0, null, sec.Poly, shortTolFt)
+                    : sec.S[5] > 0 ? SectionAt(d.Origin, u, v, sec.S[5], 0, null, null, shortTolFt) : SectionAt(d.Origin, u, v, 0, 0, new[] { sec.S[2], sec.S[3] }, null, shortTolFt);
                 loops.Add(Oriented(loopCurves, tan)[0]);
             }
             return GeometryCreationUtilities.CreateSweptBlendGeometry(path, new List<double> { t0, t1 }, loops, null);
@@ -2113,7 +2267,7 @@ namespace FamilyForge.Revit.RevitOps
                     if (bound == null || bound.Type != JTokenType.String) continue;
                     string name = bound.Value<string>().Trim();
                     if (!_res.IsPlane(name)) continue;
-                    double at = U.Mm(_res.PlaneOffset(name));
+                    double at = U.Mm(ShiftedOffset(name, axis));
                     var face = faces.FirstOrDefault(f => Math.Abs(Math.Abs(f.FaceNormal[axis]) - 1) < 1e-6 && Math.Abs(f.Origin[axis] - at) < U.Mm(0.5));
                     if (face?.Reference == null) { _rep.Warnings.Add($"No face of '{s.Id}' lies on plane '{name}' to lock."); continue; }
                     try
@@ -2138,7 +2292,7 @@ namespace FamilyForge.Revit.RevitOps
             var parts = new HashSet<string>();
             foreach (var l in _flexLocks)
             {
-                double at = U.Mm(_res.PlaneOffset(l.Plane));
+                double at = U.Mm(ShiftedOffset(l.Plane, l.Axis));
                 bool done = false;
                 foreach (var (s, form) in _forms.Where(f => f.spec.Id == l.SolidId && (!(f.form is Extrusion) || f.spec.Kind == SolidKinds.Extrude)))
                 {
@@ -2214,10 +2368,32 @@ namespace FamilyForge.Revit.RevitOps
                 return;
             }
             int verified = 0;
+            var hostWalls = new FilteredElementCollector(_doc).OfClass(typeof(Wall)).Cast<Wall>().ToList();
             foreach (var (vs, vf) in voids)
             {
                 var vb = vf.get_BoundingBox(null);
                 bool cutSomething = false;
+                foreach (var wall in hostWalls)
+                {
+                    var wb = wall.get_BoundingBox(null);
+                    if (vb == null || wb == null || !Overlap(vb, wb)) continue;
+                    try
+                    {
+                        if (SolidSolidCutUtils.CanElementCutElement(vf, wall, out _))
+                        {
+                            SolidSolidCutUtils.AddCutBetweenSolids(_doc, wall, vf);
+                            _doc.Regenerate();
+                            cutSomething = true; verified++;
+                        }
+                        else if (InstanceVoidCutUtils.CanBeCutWithVoid(wall) && InstanceVoidCutUtils.IsVoidInstanceCuttingElement(vf))
+                        {
+                            InstanceVoidCutUtils.AddInstanceVoidCut(_doc, wall, vf);
+                            _doc.Regenerate();
+                            cutSomething = true; verified++;
+                        }
+                    }
+                    catch { /* wall cut optional */ }
+                }
                 foreach (var (ss, sf) in solids)
                 {
                     var sb = sf.get_BoundingBox(null);
@@ -2287,7 +2463,7 @@ namespace FamilyForge.Revit.RevitOps
             {
                 var curve = _doc.FamilyCreate.NewSymbolicCurve(line, sp);
                 if (_spec.Mode != SpecModes.Parametric) continue;
-                var plane = _spec.Planes.FirstOrDefault(p => p.Axis == "xyz"[axis].ToString() && Math.Abs(_res.PlaneOffset(p.Name) - at) < 0.5);
+                var plane = _spec.Planes.FirstOrDefault(p => p.Axis == "xyz"[axis].ToString() && Math.Abs(ShiftedOffset(p.Name, axis) - at) < 0.5);
                 if (plane == null) continue;
                 try { _doc.FamilyCreate.NewAlignment(_plan, PlaneRef(plane.Name), curve.GeometryCurve.Reference).IsLocked = true; }
                 catch { /* outline stays fixed; not fatal */ }
@@ -2376,8 +2552,8 @@ namespace FamilyForge.Revit.RevitOps
             int axis = Math.Abs(a.X - b.X) < 1e-6 ? 0 : Math.Abs(a.Y - b.Y) < 1e-6 ? 1 : -1;
             if (axis < 0) return false;
             double at = U.ToMm(axis == 0 ? a.X : a.Y);
-            var plane = _spec.Planes.FirstOrDefault(p => p.Axis == "xyz"[axis].ToString() && Math.Abs(_res.PlaneOffset(p.Name) - at) < 0.5);
-            string name = plane?.Name ?? (Math.Abs(at) < 0.5 ? (axis == 0 ? "Center (Left/Right)" : "Center (Front/Back)") : null);
+            var plane = _spec.Planes.FirstOrDefault(p => p.Axis == "xyz"[axis].ToString() && Math.Abs(ShiftedOffset(p.Name, axis) - at) < 0.5);
+            string name = plane?.Name ?? (Math.Abs(at - (axis == 1 ? _wallYShiftMm : 0)) < 0.5 ? (axis == 0 ? BuiltInPlanes.CenterLR : BuiltInPlanes.CenterFB) : null);
             if (name == null) return false;
             try { _doc.FamilyCreate.NewAlignment(view, PlaneRef(name), dc.GeometryCurve.Reference).IsLocked = true; return true; }
             catch { return false; }
@@ -2438,7 +2614,7 @@ namespace FamilyForge.Revit.RevitOps
                 string label = $"Connector '{c.Id ?? c.Domain}'";
                 try
                 {
-                    var at = U.P(c.At[0], c.At[1], c.At[2]);
+                    var at = U.P(c.At[0], c.At[1] + _wallYShiftMm, c.At[2]);
                     var dir = new XYZ(c.Dir[0], c.Dir[1], c.Dir[2]);
                     var candidateElems = _forms.Where(f => !f.spec.IsVoid).Select(f => (Element)f.form).ToList();
                     if (_spec.EditExisting || _opt.TargetDocument != null)
@@ -2742,7 +2918,7 @@ namespace FamilyForge.Revit.RevitOps
         {
             var (ax, center, stepDeg) = _res.CircularRepeatParams(rep, owner);
             XYZ axisDir = ax == 0 ? XYZ.BasisX : ax == 1 ? XYZ.BasisY : XYZ.BasisZ;
-            XYZ centerPt = U.P(center[0], center[1], center[2]);
+            XYZ centerPt = U.P(center[0], center[1] + _wallYShiftMm, center[2]);
             var axisLine = Line.CreateBound(centerPt, centerPt + axisDir);
             double totalDeg = rep.Angle == null || rep.Angle.Type == JTokenType.Null ? 360.0 : _res.Eval(rep.Angle, false);
             bool fullCircle = Math.Abs(Math.Abs(totalDeg) - 360.0) < 1e-6;
@@ -2882,17 +3058,17 @@ namespace FamilyForge.Revit.RevitOps
                         _rep.Warnings.Add($"{label}: masking regions need Revit 2024 or later; skipped.");
                         continue;
 #else
-                        var region = FilledRegion.CreateMaskingRegion(_doc, sp, new List<CurveLoop> { RegionLoop(y) });
+                        var region = FilledRegion.CreateMaskingRegion(_doc, sp, new List<CurveLoop> { RegionLoop(y, ShortTolFt, _wallYShiftMm) });
                         SymbolVisibility(region, y, label);
                         drawn++;
                         continue;
 #endif
                     }
                     var curves = new List<Curve>();
-                    if (y.Sector) curves.AddRange(SectorCurves(y));   // a filled circle or pie drawn as its outline
+                    if (y.Sector) curves.AddRange(SectorCurves(y, _wallYShiftMm));   // a filled circle or pie drawn as its outline
                     else if (y.Kind == "arc")
                     {
-                        var c = U.P(y.Center[0], y.Center[1], 0);
+                        var c = U.P(y.Center[0], y.Center[1] + _wallYShiftMm, 0);
                         double r = U.Mm(y.Radius), a0 = y.A0 * Math.PI / 180, a1 = y.A1 * Math.PI / 180;
                         if (y.A1 - y.A0 >= 359.999) { curves.Add(Arc.Create(c, r, 0, Math.PI, XYZ.BasisX, XYZ.BasisY)); curves.Add(Arc.Create(c, r, Math.PI, 2 * Math.PI, XYZ.BasisX, XYZ.BasisY)); }
                         else curves.Add(Arc.Create(c, r, a0, a1, XYZ.BasisX, XYZ.BasisY));
@@ -2901,7 +3077,11 @@ namespace FamilyForge.Revit.RevitOps
                     {
                         int n = y.Points.Count;
                         for (int k = 1; k < n + (y.Closed ? 1 : 0); k++)
-                            curves.Add(Line.CreateBound(U.P(y.Points[k - 1][0], y.Points[k - 1][1], 0), U.P(y.Points[k % n][0], y.Points[k % n][1], 0)));
+                        {
+                            XYZ p0 = U.P(y.Points[k - 1][0], y.Points[k - 1][1] + _wallYShiftMm, 0);
+                            XYZ p1 = U.P(y.Points[k % n][0], y.Points[k % n][1] + _wallYShiftMm, 0);
+                            if (p0.DistanceTo(p1) >= ShortTolFt) curves.Add(Line.CreateBound(p0, p1));
+                        }
                     }
                     foreach (var curve in curves)
                     {

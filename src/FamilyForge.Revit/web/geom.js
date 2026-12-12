@@ -398,7 +398,7 @@
     return v;
   }
 
-  const BUILTIN_PLANES = { 'Center (Left/Right)': 'x', 'Center (Front/Back)': 'y', 'Ref. Level': 'z' };
+  const BUILTIN_PLANES = { 'Center (Left/Right)': 'x', 'Center (Front/Back)': 'y', 'Placement Side': 'y', 'Ref. Level': 'z' };
   const NUMERIC = ['length', 'angle', 'number', 'integer'];
   const AXIS = a => (a === 'x' ? 0 : a === 'y' ? 1 : 2);
   const OTHER = ax => (ax === 0 ? [1, 2] : ax === 1 ? [0, 2] : [0, 1]);
