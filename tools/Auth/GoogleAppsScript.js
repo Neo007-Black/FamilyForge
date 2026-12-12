@@ -163,10 +163,19 @@ function registerUser(data) {
 // ------------------------------------------------------------------ Revit Add-in API (POST)
 
 function doPost(e) {
+  let body = {};
+  try {
+    body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+  } catch (parseErr) {
+    return jsonOut({ ok: false, message: 'Invalid request body.' });
+  }
+  if (String(body.action || '').trim() === 'register') {
+    return jsonOut(registerUser(body));
+  }
+
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
-    const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
     if (String(body.appKey || '') !== APP_KEY) return jsonOut({ ok: false, message: 'Unauthorized client.' });
 
     const action = String(body.action || '').trim();
@@ -350,7 +359,7 @@ const REGISTER_HTML = `<!doctype html>
       </svg>
       <div>
         <div class="wordmark">FAMILYFORGE</div>
-        <div class="sub">AI Family Creator for Autodesk Revit 2022–2026</div>
+        <div class="sub">AI Family Creator for Autodesk Revit 2018–2026</div>
       </div>
     </div>
     <h1>Request Access</h1>
@@ -369,6 +378,10 @@ const REGISTER_HTML = `<!doctype html>
 
       <label class="lbl">Revit version(s)</label>
       <div class="chips">
+        <label class="chip"><input type="checkbox" name="revit" value="2018">2018</label>
+        <label class="chip"><input type="checkbox" name="revit" value="2019">2019</label>
+        <label class="chip"><input type="checkbox" name="revit" value="2020">2020</label>
+        <label class="chip"><input type="checkbox" name="revit" value="2021">2021</label>
         <label class="chip"><input type="checkbox" name="revit" value="2022">2022</label>
         <label class="chip"><input type="checkbox" name="revit" value="2023">2023</label>
         <label class="chip"><input type="checkbox" name="revit" value="2024">2024</label>
@@ -383,9 +396,9 @@ const REGISTER_HTML = `<!doctype html>
     </form>
     <div class="msg" id="msg"></div>
     <div class="dl-box" id="dlBox">
-      <a class="dl-btn" id="dlLink" href="#" target="_blank" rel="noopener">Download Latest Installer (FamilyForge-Setup.exe · v2.0.0)</a>
+      <a class="dl-btn" id="dlLink" href="#" target="_blank" rel="noopener">Download Latest Installer (FamilyForge-Setup.exe · v2.0.6)</a>
     </div>
-    <div class="foot">FamilyForge v2.0.0 · One active device per email · Created by TYRO</div>
+    <div class="foot">FamilyForge v2.0.6 · One active device per email · Created by TYRO</div>
   </div>
 
 <script>
