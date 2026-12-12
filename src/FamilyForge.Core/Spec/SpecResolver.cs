@@ -10,6 +10,7 @@ namespace FamilyForge.Core.Spec
     public sealed class SpecResolver
     {
         private readonly FamilySpec _spec;
+        private readonly TypeSpec _type;
         private readonly Dictionary<string, double> _values = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, PlaneSpec> _planes;
         private readonly Dictionary<string, double> _planeCache = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
@@ -21,6 +22,7 @@ namespace FamilyForge.Core.Spec
         public SpecResolver(FamilySpec spec, TypeSpec type = null)
         {
             _spec = spec;
+            _type = type;
             TypeName = type?.Name ?? "(default)";
             _planes = new Dictionary<string, PlaneSpec>(StringComparer.OrdinalIgnoreCase);
             foreach (var p in spec.Planes ?? new List<PlaneSpec>())
@@ -56,6 +58,8 @@ namespace FamilyForge.Core.Spec
             kind == ParamKinds.Length || kind == ParamKinds.Angle || kind == ParamKinds.Number || kind == ParamKinds.Integer;
 
         public double? Lookup(string name) => _values.TryGetValue(name, out double v) ? v : (double?)null;
+
+        internal bool IsVisible(string parameter) => Visibility.IsOn(_spec, _type, parameter);
 
         public bool IsPlane(string name) => name != null && (_planes.ContainsKey(name) || BuiltInPlanes.TryGet(name, out _));
 
@@ -407,6 +411,7 @@ namespace FamilyForge.Core.Spec
 
     public class ResolvedSolid
     {
+        public bool Hidden;
         public string SourceId;
         public string Id, Kind, Material, Group, Axis, Plane;
         public bool IsVoid;

@@ -150,6 +150,7 @@ private static JArray ConnectorsJson(FamilySpec spec, SpecResolver res)
                         // min/max are the placed bounds, lmin/lmax the local box.
                         var o = ToJson(r.Local, mat);
                         o["id"] = r.Id;
+                        if (r.Hidden) o["hidden"] = true;
                         o["lmin"] = o["min"]; o["lmax"] = o["max"];
                         o["min"] = new JArray(r.Min); o["max"] = new JArray(r.Max);
                         o["nest"] = new JObject { ["id"] = n.Id, ["at"] = new JArray(r.NestAt), ["rotation"] = r.NestRotation };

@@ -25,7 +25,7 @@ namespace FamilyForge.Core.Settings
     /// </summary>
     public static class EmailAccess
     {
-        public const string DefaultEndpoint = "https://script.google.com/macros/s/AKfycbzV1n4esTYj2BJcggEUFII2EbHOhiew01ebSTHz105OVPb2JCiBq5a6Pp1iOj7cD7AV/exec";
+        public const string DefaultEndpoint = "https://script.google.com/macros/s/AKfycbwuulHTUNPK1Ado4FCibj15LxyH0yzhshJove-9pXG9WAId0D1ZgRF2d8PTqWq-gZFg/exec";
         public const string AppKey = "FF2_9f8a7c6e4d2b1a0987654321fedcba98";
         public const int OfflineGraceDays = 7;
 

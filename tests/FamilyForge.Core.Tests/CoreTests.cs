@@ -718,6 +718,31 @@ namespace FamilyForge.Core.Tests
         }
 
         [Fact]
+        public void ParentYesNoControlsNestedHardwareInEachType()
+        {
+            var spec = Load();
+            var nested = spec.Nested[0];
+            nested.Id = "pad_fasteners";
+            spec.Parameters.Add(new ParamSpec { Name = "Show Hardware", Kind = ParamKinds.YesNo, Value = true });
+            nested.Spec.Parameters.Add(new ParamSpec { Name = "Show Hardware", Kind = ParamKinds.YesNo, Value = false });
+            nested.Spec.Solids.Single(s => s.Id == "bar").Visible = "Show Hardware";
+            nested.Values["Show Hardware"] = "show hardware";
+            spec.Types[1].Values["Show Hardware"] = false;
+
+            Assert.True(SpecValidator.Validate(spec).Ok);
+            var scenes = PreviewScene.Build(spec)["scenes"];
+            var on = scenes[spec.Types[0].Name]["objects"];
+            var off = scenes[spec.Types[1].Name]["objects"];
+            Assert.All(on.Where(o => (string)o["sourceId"] == "bar"), o => Assert.Null(o["hidden"]));
+            var hidden = off.Where(o => (string)o["sourceId"] == "bar").ToList();
+            Assert.Equal(2, hidden.Count);
+            Assert.All(hidden, o => Assert.True((bool)o["hidden"]));
+
+            nested.Values["Show Hardware"] = "Height";
+            Assert.Contains(SpecValidator.Validate(spec).Errors, e => e.Contains("must name a Yes/No parameter"));
+        }
+
+        [Fact]
         public void RotationTurnsTheBoundsAboutZ()
         {
             Nested.Place(new double[] { 0, -10, 0 }, new double[] { 100, 10, 5 }, new double[] { 50, 0, 20 }, 90, out var min, out var max);

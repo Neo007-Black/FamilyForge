@@ -135,6 +135,7 @@ function registerUser(data) {
       if (adminEmail) {
         MailApp.sendEmail({
           to: adminEmail,
+          name: 'FamilyForge',
           subject: 'FamilyForge registration request: ' + name + ' (' + email + ')',
           body: 'A new user requested access to FamilyForge:\n\n' +
                 'Name: ' + name + '\n' +
@@ -197,6 +198,7 @@ function doPost(e) {
       sh.getRange(row, 11).setValue(0);
       MailApp.sendEmail({
         to: email,
+        name: 'FamilyForge',
         subject: 'FamilyForge verification code: ' + code,
         body: 'Your FamilyForge sign-in code is: ' + code +
               (deviceName ? '\nDevice: ' + deviceName : '') +

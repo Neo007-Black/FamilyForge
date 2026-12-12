@@ -10,7 +10,7 @@ namespace FamilyForge.Core.Spec
     {
         public const int MaxPlacements = 50;
 
-        /// <summary>The component's parameter values for one host type (numbers only; materials are associated in Revit).</summary>
+        /// <summary>The component's numeric and Yes/No values for one host type. Materials are associated in Revit.</summary>
         public static TypeSpec SubType(NestedSpec n, SpecResolver host)
         {
             var t = new TypeSpec { Name = n.Spec?.Types?.FirstOrDefault()?.Name ?? "Default", Values = new Dictionary<string, JToken>() };
@@ -20,8 +20,10 @@ namespace FamilyForge.Core.Spec
             foreach (var kv in n.Values)
             {
                 var p = n.Spec.Parameters.FirstOrDefault(x => string.Equals(x.Name, kv.Key, StringComparison.OrdinalIgnoreCase));
-                if (p == null || !SpecResolver.IsNumericKind(p.Kind)) continue;
-                t.Values[p.Name] = host.Eval(kv.Value, allowPlanes: false);
+                if (p?.Kind == ParamKinds.YesNo && kv.Value?.Type == JTokenType.String)
+                    t.Values[p.Name] = host.IsVisible(kv.Value.Value<string>().Trim());
+                else if (p != null && SpecResolver.IsNumericKind(p.Kind))
+                    t.Values[p.Name] = host.Eval(kv.Value, allowPlanes: false);
             }
             return t;
         }
@@ -51,7 +53,13 @@ namespace FamilyForge.Core.Spec
                 if (n?.Spec == null) continue;
                 var sub = new SpecResolver(n.Spec, SubType(n, hostRes));
                 var parts = new List<ResolvedSolid>();
-                foreach (var s in n.Spec.Solids) parts.AddRange(sub.ResolveAll(s));
+                foreach (var s in n.Spec.Solids)
+                {
+                    bool hidden = !sub.IsVisible(s.Visible);
+                    var copies = sub.ResolveAll(s);
+                    foreach (var part in copies) part.Hidden = hidden;
+                    parts.AddRange(copies);
+                }
                 var spots = Spots(n, hostRes);
                 for (int k = 0; k < spots.Count; k++)
                 {
@@ -159,7 +167,15 @@ namespace FamilyForge.Core.Spec
                         if (!s.Parameters.Any(x => x.Kind == ParamKinds.Material && string.Equals(x.Name, hostParam, StringComparison.OrdinalIgnoreCase)))
                             r.Errors.Add($"{label}: '{kv.Key}' must name a material parameter of this family.");
                     }
-                    else if (!SpecResolver.IsNumericKind(p.Kind)) r.Errors.Add($"{label}: only length, number, angle and material parameters can be driven ('{kv.Key}' is {p.Kind}).");
+                    else if (p.Kind == ParamKinds.YesNo)
+                    {
+                        string hostParam = kv.Value?.Type == JTokenType.String ? kv.Value.Value<string>().Trim() : null;
+                        if (!s.Parameters.Any(x => x.Kind == ParamKinds.YesNo && string.Equals(x.Name, hostParam, StringComparison.OrdinalIgnoreCase)))
+                            r.Errors.Add($"{label}: '{kv.Key}' must name a Yes/No parameter of this family.");
+                        if (!string.IsNullOrWhiteSpace(p.Formula))
+                            r.Errors.Add($"{label}: clear the formula on '{kv.Key}' so the parent family can drive it.");
+                    }
+                    else if (!SpecResolver.IsNumericKind(p.Kind)) r.Errors.Add($"{label}: only length, number, angle, integer, Yes/No and material parameters can be driven ('{kv.Key}' is {p.Kind}).");
                 }
                 if (r.Errors.Count > 0) continue;
                 foreach (var t in s.Types)

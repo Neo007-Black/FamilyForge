@@ -705,10 +705,19 @@ namespace FamilyForge.Revit.RevitOps
             {
                 var sp = sub.Parameters.FirstOrDefault(x => string.Equals(x.Name, kv.Key, StringComparison.OrdinalIgnoreCase));
                 var ip = sp == null ? null : inst.LookupParameter(sp.Name);
-                if (ip == null) continue;
+                if (ip == null)
+                {
+                    if (sp?.Kind == ParamKinds.YesNo)
+                        _rep.Warnings.Add($"Nested '{n.Id}': '{sp.Name}' is unavailable as an instance parameter.");
+                    continue;
+                }
                 string text = kv.Value?.Type == JTokenType.String ? kv.Value.Value<string>().Trim() : null;
                 FamilyParameter host = null;
                 if (sp.Kind == ParamKinds.Material) host = text == null ? null : _fm.get_Parameter(text);
+                else if (sp.Kind == ParamKinds.YesNo)
+                {
+                    if (text != null) _params.TryGetValue(text, out host);
+                }
                 else if (_spec.Mode == SpecModes.Parametric && text != null && !double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
                 {
                     host = _fm.get_Parameter(text);

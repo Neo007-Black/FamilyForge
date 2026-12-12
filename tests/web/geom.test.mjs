@@ -285,6 +285,22 @@ test('nested families are resolved with host values and placed (rotation about z
   assert.ok(rows.every(r => r.ok), JSON.stringify(rows));
 });
 
+test('nested hardware follows parent Yes/No type values and live overrides', () => {
+  const spec = structuredClone(require('../../samples/base-cabinet-handles.spec.json'));
+  const nested = spec.nested[0];
+  spec.parameters.push({ name: 'Show Hardware', kind: 'yesno', value: true });
+  nested.spec.parameters.push({ name: 'Show Hardware', kind: 'yesno', value: false });
+  nested.values['Show Hardware'] = 'show hardware';
+  nested.spec.solids.find(s => s.id === 'bar').visible = 'Show Hardware';
+  spec.types[1].values['Show Hardware'] = false;
+  const hardware = (type, overrides) => G.resolveScene(spec, type.name, overrides).objects.filter(o => o.sourceId === 'bar');
+  const visible = hardware(spec.types[0]);
+  assert.equal(visible.length, 2);
+  assert.ok(visible.every(o => !o.hidden));
+  assert.ok(hardware(spec.types[1]).every(o => o.hidden));
+  assert.ok(hardware(spec.types[0], { 'Show Hardware': false }).every(o => o.hidden));
+});
+
 test('sheet thickness turns a centreline into a bent profile with inner/outer radii (strut channel)', () => {
   const o = G.thicken([[0, 0], [100, 0], [100, 50]], 2, 3);
   assert.equal(o.length, 6);

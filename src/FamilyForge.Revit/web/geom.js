@@ -840,6 +840,7 @@
         for (const [k, v] of Object.entries(n.values || {})) {
           const p = (sub.parameters || []).find(x => x.name.toLowerCase() === k.toLowerCase());
           if (p && NUMERIC.includes(p.kind)) over[p.name] = R.ev(v, false);
+          else if (p?.kind === 'yesno' && typeof v === 'string') over[p.name] = isOn(spec, typeName, v.trim(), overrides);
         }
         const subType = (sub.types || [])[0]?.name;
         const local = resolveScene(sub, subType, over);
