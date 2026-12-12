@@ -20,11 +20,13 @@ namespace FamilyForge.Setup
         // FamilyForge colours
         static readonly Brush Bg = Hex("#0D0E11"), PanelB = Hex("#17181C"), LineB = Hex("#2A2C33"), Text = Hex("#E8E6E1"),
             Muted = Hex("#8B8F98"), Gold = Hex("#C9A96E"), GoldDark = Hex("#1A1A1A"), Good = Hex("#7FC48A"), Bad = Hex("#E07A6A");
-        static readonly string Version = "v" + typeof(SetupWindow).Assembly.GetName().Version.ToString(3);
-        const string Tag = "Created by TYRO";
+        static readonly Version SetupVersion = typeof(SetupWindow).Assembly.GetName().Version;
+        const string CreatorCredit = "Created by TYRO";
 
         int _step = 1;
         readonly List<string> _years;
+        readonly List<string> _upgradeYears;
+        bool IsUpdate => _upgradeYears.Count > 0;
         readonly Dictionary<string, CheckBox> _yearBoxes = new Dictionary<string, CheckBox>();
         readonly Dictionary<string, RadioButton> _radios = new Dictionary<string, RadioButton>();
         readonly Dictionary<string, TextBlock> _status = new Dictionary<string, TextBlock>();
@@ -33,7 +35,7 @@ namespace FamilyForge.Setup
         readonly Border[] _dots = new Border[3];
         readonly TextBlock[] _dotLabels = new TextBlock[3];
         Grid _body;
-        Button _next, _back, _cancel;
+        Button _next, _back, _cancel, _uninstall;
         bool _installed;
 
         public SetupWindow()
@@ -45,6 +47,8 @@ namespace FamilyForge.Setup
             BorderBrush = LineB; BorderThickness = new Thickness(1);
             try { using (var z = SetupCore.OpenPayload()) _years = SetupCore.PayloadYears(z); }
             catch (Exception e) { _years = new List<string>(); Loaded += (s, a) => { MessageBox.Show(this, e.Message, "FamilyForge setup", MessageBoxButton.OK, MessageBoxImage.Error); Close(); }; }
+            _upgradeYears = SetupCore.UpgradeYears(_years, SetupVersion);
+            if (IsUpdate) Title = "FamilyForge update";
             Content = Build();
             ShowStep();
         }
@@ -68,7 +72,7 @@ namespace FamilyForge.Setup
             var close = new Button { Content = "✕", Width = 40, Height = 32, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Style = FlatButton(Brushes.Transparent, Muted, Hex("#2A2C33")) };
             close.Click += (s, e) => Close();
             head.Children.Add(close);
-            head.Children.Add(Stepper());
+            if (!IsUpdate) head.Children.Add(Stepper());
             DockPanel.SetDock(head, Dock.Top);
             root.Children.Add(head);
 
@@ -77,9 +81,15 @@ namespace FamilyForge.Setup
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             foot.ColumnDefinitions.Add(new ColumnDefinition());
             foot.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var tag = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(28, 0, 0, 0) };
-            tag.Children.Add(new TextBlock { Text = Tag, Foreground = Gold, FontWeight = FontWeights.SemiBold, FontSize = 12 });
-            tag.Children.Add(new TextBlock { Text = "   " + Version, Foreground = Muted, FontSize = 12 });
+            _uninstall = Ghost("Uninstall FamilyForge");
+            _uninstall.Margin = new Thickness(28, 0, 0, 0);
+            _uninstall.VerticalAlignment = VerticalAlignment.Center;
+            _uninstall.Click += (s, e) => Uninstall();
+            foot.Children.Add(_uninstall);
+            var tag = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            tag.Children.Add(new TextBlock { Text = CreatorCredit, Foreground = Gold, FontWeight = FontWeights.SemiBold, FontSize = 12 });
+            tag.Children.Add(new TextBlock { Text = "   v" + SetupVersion.ToString(3), Foreground = Muted, FontSize = 12 });
+            Grid.SetColumn(tag, 1);
             foot.Children.Add(tag);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 24, 0), VerticalAlignment = VerticalAlignment.Center };
             _cancel = Ghost("Cancel"); _cancel.Click += (s, e) => Close();
@@ -123,7 +133,7 @@ namespace FamilyForge.Setup
 
         void ShowStep()
         {
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; !IsUpdate && i < 3; i++)
             {
                 bool on = i + 1 == _step, done = i + 1 < _step;
                 _dots[i].Background = on ? Gold : done ? Hex("#3A3424") : Brushes.Transparent;
@@ -132,9 +142,10 @@ namespace FamilyForge.Setup
                 _dotLabels[i].Foreground = on ? Text : Muted;
             }
             _body.Children.Clear();
-            _body.Children.Add(_step == 1 ? RevitPage() : _step == 2 ? AiPage() : InstallPage());
+            _body.Children.Add(IsUpdate || _step == 3 ? InstallPage() : _step == 1 ? RevitPage() : AiPage());
+            _uninstall.Visibility = _step == 1 ? Visibility.Visible : Visibility.Collapsed;
             _back.Visibility = _step > 1 && !_installed ? Visibility.Visible : Visibility.Collapsed;
-            _next.Content = _step == 3 ? (_installed ? "Finish" : "Install") : "Next";
+            _next.Content = _installed ? "Finish" : IsUpdate ? "Update" : _step == 3 ? "Install" : "Next";
             UpdateNext();
         }
 
@@ -144,14 +155,16 @@ namespace FamilyForge.Setup
         {
             var p = new StackPanel();
             p.Children.Add(H("Which Revit versions?"));
-            p.Children.Add(Sub("FamilyForge works with Revit 2022 to 2026. The versions found on this PC are ticked."));
+            p.Children.Add(Sub("The Revit versions found on this PC are ticked."));
             var list = new StackPanel { Margin = new Thickness(0, 14, 0, 0) };
             foreach (var y in _years)
             {
                 bool found = SetupCore.RevitFound(y), has = SetupCore.FamilyForgeInstalled(y);
+                var installed = SetupCore.InstalledVersion(y);
+                bool newer = installed != null && installed > SetupVersion;
                 if (!_yearBoxes.TryGetValue(y, out var cb))
                 {
-                    cb = new CheckBox { IsChecked = found, Style = CheckStyle() };
+                    cb = new CheckBox { IsChecked = found && !newer, IsEnabled = !newer, Style = CheckStyle() };
                     cb.Checked += (s, e) => UpdateNext(); cb.Unchecked += (s, e) => UpdateNext();
                     _yearBoxes[y] = cb;
                 }
@@ -161,18 +174,13 @@ namespace FamilyForge.Setup
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 cb.Content = new TextBlock { Text = "Revit " + y, Foreground = Text, FontSize = 14, Margin = new Thickness(10, 0, 0, 0) };
                 g.Children.Add(cb);
-                var st = new TextBlock { Text = has ? "FamilyForge installed" : found ? "found" : "not found", Foreground = has ? Gold : found ? Good : Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+                var st = new TextBlock { Text = installed != null ? $"FamilyForge v{installed.ToString(3)} installed" : has ? "FamilyForge installed" : found ? "found" : "not found", Foreground = has ? Gold : found ? Good : Muted, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
                 Grid.SetColumn(st, 1); g.Children.Add(st);
                 list.Children.Add(Card(g, new Thickness(14, 10, 14, 10)));
             }
             p.Children.Add(list);
-            if (SetupCore.RevitRunning()) p.Children.Add(Warn("Revit is running. Close it before you install."));
-            var un = new TextBlock { Margin = new Thickness(0, 12, 0, 0) };
-            var link = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("Uninstall FamilyForge")) { Foreground = Muted };
-            link.Click += (s, e) => Uninstall();
-            un.Inlines.Add(link);
-            if (_years.Any(SetupCore.FamilyForgeInstalled)) p.Children.Add(un);
-            return p;
+            if (SetupCore.RevitRunning()) p.Children.Add(Warn("Revit is running. Close it before you install or uninstall."));
+            return new ScrollViewer { Content = p, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         }
 
         // ---------------------------------------------------------------- step 2: AI provider
@@ -255,12 +263,15 @@ namespace FamilyForge.Setup
             var years = SelectedYears();
             if (!_installed)
             {
-                p.Children.Add(H("Ready to install"));
-                p.Children.Add(Sub("Check the summary, then press Install."));
+                p.Children.Add(H(IsUpdate ? "Update FamilyForge" : "Ready to install"));
+                p.Children.Add(Sub(IsUpdate ? $"Update existing add-ins to v{SetupVersion.ToString(3)}. Your AI settings and saved families are kept." : "Check the summary, then press Install."));
                 var sum = new StackPanel();
                 sum.Children.Add(Row("Revit", string.Join(", ", years)));
-                sum.Children.Add(Row("AI provider", ai?.Title ?? "-"));
-                sum.Children.Add(Row("Installs to", @"%APPDATA%\Autodesk\Revit\Addins\<year>\FamilyForge"));
+                if (!IsUpdate)
+                {
+                    sum.Children.Add(Row("AI provider", ai?.Title ?? "-"));
+                    sum.Children.Add(Row("Installs to", @"%APPDATA%\Autodesk\Revit\Addins\<year>\FamilyForge"));
+                }
                 p.Children.Add(Card(sum, new Thickness(14, 10, 14, 10)));
                 if (SetupCore.RevitRunning()) p.Children.Add(Warn("Revit is running. Close it first, or the files can't be replaced."));
             }
@@ -274,9 +285,17 @@ namespace FamilyForge.Setup
         async Task InstallAsync()
         {
             var years = SelectedYears(); var ai = Chosen();
-            if (SetupCore.RevitRunning() && MessageBox.Show(this, "Revit is running. Close it first so FamilyForge can be installed.\n\nInstall anyway?", "FamilyForge setup", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-            _next.IsEnabled = _back.IsEnabled = _cancel.IsEnabled = false;
-            _bar.Visibility = Visibility.Visible; _bar.Maximum = years.Count + 1; _bar.Value = 0;
+            if (SetupCore.RevitRunning())
+            {
+                if (IsUpdate)
+                {
+                    MessageBox.Show(this, "Close Revit before updating FamilyForge.", Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
+                if (MessageBox.Show(this, "Revit is running. Close it first so FamilyForge can be installed.\n\nInstall anyway?", Title, MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            }
+            _next.IsEnabled = _back.IsEnabled = _cancel.IsEnabled = _uninstall.IsEnabled = false;
+            _bar.Visibility = Visibility.Visible; _bar.Maximum = years.Count + (IsUpdate ? 0 : 1); _bar.Value = 0;
             int ok = 0;
             string key = ai != null && ai.IsKey ? _keys[ai.Kind].Password : null;
             string exe = ai != null && _checks.TryGetValue(ai.Kind, out var cr) ? cr.Path : null;
@@ -285,15 +304,16 @@ namespace FamilyForge.Setup
                 using (var zip = SetupCore.OpenPayload())
                     foreach (var y in years)
                     {
-                        try { SetupCore.InstallYear(zip, y); ok++; Log("✓ Installed for Revit " + y, Good); }
+                        try { SetupCore.InstallYear(zip, y); ok++; Log((IsUpdate ? "✓ Updated for Revit " : "✓ Installed for Revit ") + y, Good); }
                         catch (Exception e) { Log("✕ Revit " + y + ": " + e.Message, Bad); }
                         Dispatcher.Invoke(() => _bar.Value++);
                     }
                 try { if (ai != null) { SettingsWriter.Save(ai, exe, key); Log("✓ AI provider set to " + ai.Title, Good); } }
                 catch (Exception e) { Log("✕ Could not save the AI choice: " + e.Message + " (set it in FamilyForge settings)", Bad); }
-                Dispatcher.Invoke(() => _bar.Value++);
+                if (!IsUpdate) Dispatcher.Invoke(() => _bar.Value++);
             });
             _cancel.IsEnabled = true;
+            _uninstall.IsEnabled = true;
             if (ok == 0) { _next.IsEnabled = true; _back.IsEnabled = true; return; }
             _installed = true;
             Log("Done. Start Revit and open the FamilyForge tab.", Text);
@@ -303,10 +323,20 @@ namespace FamilyForge.Setup
 
         void Uninstall()
         {
+            if (SetupCore.RevitRunning())
+            {
+                MessageBox.Show(this, "Close Revit before uninstalling FamilyForge.", "FamilyForge setup", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
             if (MessageBox.Show(this, "Remove FamilyForge from every Revit version?\nYour settings and saved symbols are kept.", "FamilyForge setup", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
             var removed = new List<string>();
             foreach (var y in _years) { try { if (SetupCore.UninstallYear(y)) removed.Add(y); } catch (Exception e) { MessageBox.Show(this, "Revit " + y + ": " + e.Message); } }
             MessageBox.Show(this, removed.Count == 0 ? "FamilyForge was not installed." : "Removed from Revit " + string.Join(", ", removed) + ".", "FamilyForge setup");
+            if (IsUpdate)
+            {
+                _upgradeYears.RemoveAll(y => !SetupCore.FamilyForgeInstalled(y));
+                if (!IsUpdate) { Close(); return; }
+            }
             ShowStep();
         }
 
@@ -314,12 +344,13 @@ namespace FamilyForge.Setup
 
         // ---------------------------------------------------------------- navigation
 
-        List<string> SelectedYears() => _years.Where(y => _yearBoxes.TryGetValue(y, out var cb) && cb.IsChecked == true).ToList();
+        List<string> SelectedYears() => IsUpdate ? _upgradeYears.ToList()
+            : _years.Where(y => _yearBoxes.TryGetValue(y, out var cb) && cb.IsChecked == true).ToList();
 
         void UpdateNext()
         {
             if (_next == null) return;
-            if (_installed) { _next.IsEnabled = true; return; }
+            if (_installed || IsUpdate) { _next.IsEnabled = true; return; }
             switch (_step)
             {
                 case 1: _next.IsEnabled = SelectedYears().Count > 0; break;
@@ -332,8 +363,8 @@ namespace FamilyForge.Setup
 
         async Task NextAsync()
         {
-            if (_step < 3) { _step++; ShowStep(); return; }
             if (_installed) { Close(); return; }
+            if (!IsUpdate && _step < 3) { _step++; ShowStep(); return; }
             await InstallAsync();
         }
 

@@ -505,3 +505,19 @@ test('half circle tool: arc stroke becomes an arc symbol, comes back, and the bu
   const [b] = G.strokesToSymbols([left], m);
   assert.deepEqual(b.angle, [90, 270]);
 });
+test('exploded spacing keeps the largest part fixed and never mutates the assembly', () => {
+  const parts = [
+    { min: [-10, -10, -10], max: [10, 10, 10] },
+    { min: [-3, -3, -3], max: [3, 3, 3] },
+    { min: [-2, -2, -2], max: [2, 2, 2] },
+    { min: [8, -2, -2], max: [12, 2, 2] },
+  ];
+  const original = JSON.stringify(parts);
+  assert.deepEqual(G.explodedOffsets(parts, 0), parts.map(() => [0, 0, 0]));
+  const spread = G.explodedOffsets(parts, 1);
+  assert.deepEqual(spread[0], [0, 0, 0]);
+  assert.notDeepEqual(spread[1], spread[2]);
+  assert.ok(spread[3][0] > 0);
+  assert.deepEqual(G.explodedOffsets(parts, 2), spread.map(offset => offset.map(x => x * 2)));
+  assert.equal(JSON.stringify(parts), original);
+});

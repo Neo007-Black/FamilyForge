@@ -28,6 +28,8 @@ flowchart LR
 Double-click `FamilyForge-Setup.exe`.
 > **Windows SmartScreen:** If Windows shows *"Windows protected your PC"*, click **More info** → **Run anyway**.
 
+If Setup finds an older FamilyForge version, click **Update**. Setup updates the listed Revit versions and keeps your AI settings and saved families. For a first installation, follow the three steps below.
+
 1. **Step 1 — Revit**
    - FamilyForge auto-detects installed Revit versions (**2018–2026**) and ticks them automatically.
    - Confirm the versions you want to install for, then click **Next**.

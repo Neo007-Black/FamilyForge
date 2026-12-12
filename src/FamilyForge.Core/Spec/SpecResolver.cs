@@ -126,6 +126,18 @@ namespace FamilyForge.Core.Spec
             if (s.Repeat == null) return list;
             int count = (int)Math.Round(Eval(s.Repeat.Count));
             if (count < 1 || count > 200) throw new FormatException("'repeat.count' must be 1-200");
+            if (s.Repeat.IsCircular)
+            {
+                var (ax, center, stepDeg) = CircularRepeatParams(s.Repeat, $"Solid '{s.Id}'");
+                for (int k = 1; k < count; k++)
+                {
+                    var copy = Resolve(s);
+                    copy.Id = $"{s.Id}#{k + 1}";
+                    copy.RotateAround(ax, center, stepDeg * k);
+                    list.Add(copy);
+                }
+                return list;
+            }
             var step = new[] { Eval(Req(s.Repeat.Step, 0, "repeat.step")), Eval(Req(s.Repeat.Step, 1, "repeat.step")), Eval(Req(s.Repeat.Step, 2, "repeat.step")) };
             for (int k = 1; k < count; k++)
             {
@@ -135,6 +147,46 @@ namespace FamilyForge.Core.Spec
                 list.Add(copy);
             }
             return list;
+        }
+
+        public (int ax, double[] center, double stepDeg) CircularRepeatParams(RepeatSpec rep, string owner)
+        {
+            string axisName = (rep.Axis ?? "").Trim().ToLowerInvariant();
+            if (axisName != "x" && axisName != "y" && axisName != "z")
+                throw new FormatException($"{owner}: circular 'repeat.axis' must be x, y or z.");
+            int ax = AxisIndex(axisName);
+            double[] center;
+            if (rep.Center == null || rep.Center.Count == 0) center = new[] { 0.0, 0.0, 0.0 };
+            else
+            {
+                if (rep.Center.Count != 3) throw new FormatException($"{owner}: circular 'repeat.center' needs 3 coordinates [x, y, z].");
+                center = new[] { Bound(rep.Center[0]), Bound(rep.Center[1]), Bound(rep.Center[2]) };
+            }
+            int count = (int)Math.Round(Eval(rep.Count, false));
+            double totalDeg = rep.Angle == null || rep.Angle.Type == JTokenType.Null ? 360.0 : Eval(rep.Angle, false);
+            if (Math.Abs(totalDeg) < 1e-6 || Math.Abs(totalDeg) > 360.0 + 1e-6)
+                throw new FormatException($"{owner}: circular 'repeat.angle' must be between -360 and 360 degrees (non-zero).");
+            bool fullCircle = Math.Abs(Math.Abs(totalDeg) - 360.0) < 1e-6;
+            double stepDeg = fullCircle ? totalDeg / count : (count > 1 ? totalDeg / (count - 1) : 0.0);
+            return (ax, center, stepDeg);
+        }
+
+        public static (double u, double v) RotatePlane2D(int ax, double u, double v, double cu, double cv, double deg)
+        {
+            double rad = (ax == 1 ? -deg : deg) * Math.PI / 180.0;
+            double c = Math.Cos(rad), s = Math.Sin(rad);
+            double du = u - cu, dv = v - cv;
+            return (cu + du * c - dv * s, cv + du * s + dv * c);
+        }
+
+        public static double[] RotatePoint3D(double[] pt, int ax, double[] center, double deg)
+        {
+            int[] o = OtherAxes(ax);
+            var (u, v) = RotatePlane2D(ax, pt[o[0]], pt[o[1]], center[o[0]], center[o[1]], deg);
+            var res = new[] { pt[0], pt[1], pt[2] };
+            res[o[0]] = Math.Round(u, 6);
+            res[o[1]] = Math.Round(v, 6);
+            return res;
         }
 
         public ResolvedSolid Resolve(SolidSpec s)
@@ -153,7 +205,7 @@ namespace FamilyForge.Core.Spec
 
         private ResolvedSolid ResolveShape(SolidSpec s)
         {
-            var r = new ResolvedSolid { Id = s.Id, Kind = s.Kind, Material = s.Material, IsVoid = s.IsVoid, Group = s.Group };
+            var r = new ResolvedSolid { Id = s.Id, SourceId = s.Id, Kind = s.Kind, Material = s.Material, IsVoid = s.IsVoid, Group = s.Group };
             switch (s.Kind)
             {
                 case SolidKinds.Box:
@@ -355,6 +407,7 @@ namespace FamilyForge.Core.Spec
 
     public class ResolvedSolid
     {
+        public string SourceId;
         public string Id, Kind, Material, Group, Axis, Plane;
         public bool IsVoid;
         public double[] Min, Max, Center, LoftBottom, LoftTop;
@@ -420,6 +473,47 @@ namespace FamilyForge.Core.Spec
                 case SolidKinds.SweptBlend:
                     Path = Path.Select(p => new[] { p[0] + dx, p[1] + dy, p[2] + dz }).ToList();
                     break;
+            }
+        }
+
+        /// <summary>Rotate a resolved copy around an axis and 3D centre point (used by circular repeat).</summary>
+        public void RotateAround(int ax, double[] center, double deg)
+        {
+            if (Math.Abs(deg) < 1e-9) return;
+            if ((Kind == SolidKinds.Cylinder || Kind == SolidKinds.Polygon) && SpecResolver.AxisIndex(Axis ?? "z") == ax)
+            {
+                int[] o = SpecResolver.OtherAxes(ax);
+                var (nu, nv) = SpecResolver.RotatePlane2D(ax, Center[0], Center[1], center[o[0]], center[o[1]], deg);
+                Center = new[] { Math.Round(nu, 6), Math.Round(nv, 6) };
+                if (Kind == SolidKinds.Polygon)
+                {
+                    Rotation += (ax == 1 ? -deg : deg);
+                    Points = Points.Select(p =>
+                    {
+                        var (pu, pv) = SpecResolver.RotatePlane2D(ax, p[0], p[1], 0, 0, deg);
+                        return new[] { Math.Round(pu, 6), Math.Round(pv, 6), p.Length > 2 ? p[2] : 0 };
+                    }).ToList();
+                }
+                Min[o[0]] = Center[0] - Radius; Max[o[0]] = Center[0] + Radius;
+                Min[o[1]] = Center[1] - Radius; Max[o[1]] = Center[1] + Radius;
+                return;
+            }
+
+            var bmin = new[] { double.MaxValue, double.MaxValue, double.MaxValue };
+            var bmax = new[] { double.MinValue, double.MinValue, double.MinValue };
+            for (int ix = 0; ix < 2; ix++)
+                for (int iy = 0; iy < 2; iy++)
+                    for (int iz = 0; iz < 2; iz++)
+                    {
+                        var p = SpecResolver.RotatePoint3D(new[] { ix == 0 ? Min[0] : Max[0], iy == 0 ? Min[1] : Max[1], iz == 0 ? Min[2] : Max[2] }, ax, center, deg);
+                        for (int i = 0; i < 3; i++) { bmin[i] = Math.Min(bmin[i], p[i]); bmax[i] = Math.Max(bmax[i], p[i]); }
+                    }
+            Min = bmin; Max = bmax;
+            if (RotAxis == ax && RotAbout != null && Math.Abs(RotAbout[0] - center[0]) < 1e-6 && Math.Abs(RotAbout[1] - center[1]) < 1e-6 && Math.Abs(RotAbout[2] - center[2]) < 1e-6)
+                RotDeg += deg;
+            else if (RotAxis < 0)
+            {
+                RotAxis = ax; RotAbout = new[] { center[0], center[1], center[2] }; RotDeg = deg;
             }
         }
     }

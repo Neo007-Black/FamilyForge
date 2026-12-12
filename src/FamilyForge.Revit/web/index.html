@@ -243,6 +243,34 @@
         <input id="familyName" class="serif title-input" title="Family name">
         <div class="meta" id="familyMeta"></div>
 
+        <details class="section fold" id="partsPanel" open>
+          <summary>Parts</summary>
+          <div class="panel small">
+            <div class="seg" id="assemblyModes" aria-label="Assembly view">
+              <button type="button" data-assembly="combined" class="on" aria-pressed="true">Combined</button>
+              <button type="button" data-assembly="exploded" aria-pressed="false">Exploded</button>
+            </div>
+            <label class="explode-spacing hidden" id="explosionControl">Explosion spacing
+              <input type="range" id="explosionSpacing" min="0" max="160" value="100">
+            </label>
+            <select id="partList" class="part-list" size="5" multiple aria-label="Geometry parts"></select>
+            <p class="hint" id="partScope">Select a part here or in the preview.</p>
+            <div id="partRefinePanel" class="hidden">
+              <label class="label" for="partPrompt">Refine selected</label>
+              <textarea id="partPrompt" rows="2" placeholder="Describe the change for the selected parts"></textarea>
+              <div class="prompt-bar"><span class="grow"></span><button id="btnReviewParts" class="ghost-btn sm accent">Review changes</button></div>
+              <div id="partProposal" class="hidden" aria-live="polite">
+                <p id="partProposalNote" class="hint"></p>
+                <ul id="partProposalChanges" class="refine-list"></ul>
+                <div class="prompt-bar hidden" id="partProposalActions">
+                  <button id="btnDiscardParts" class="link-btn">Discard</button><span class="grow"></span>
+                  <button id="btnApplyParts" class="ghost-btn sm accent">Apply changes</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+
         <div class="section">
           <div class="label">Build into</div>
           <div class="seg">
@@ -331,7 +359,7 @@
         <details class="section fold hidden" id="refineBox" open>
           <summary>Refine <span class="badge hidden" id="refineBadge"></span></summary>
           <div class="panel small">
-            <p class="hint" id="refineHint">Checking the preview against your description…</p>
+            <p class="hint" id="refineHint">Checking the current JSON spec…</p>
             <ul class="refine-list" id="refineList"></ul>
             <textarea id="refineNotes" rows="2" placeholder="Your notes (optional): make the socket deeper"></textarea>
             <div class="prompt-bar">
@@ -374,7 +402,7 @@
       <button class="ghost-btn" id="btnBrowser" title="Open the preview in your browser">⤢</button>
       <button class="ghost-btn hidden" id="btnLearn" title="You checked it in Revit and it's right: similar requests will follow this family">Looks right, learn from this</button>
       <button class="ghost-btn hidden" id="btnOpenFamily" title="Open the saved .rfa in the Family Editor">Open family</button>
-      <button class="ghost-btn" id="btnRefine" title="Check the preview against your description once, then fix the mismatches">Refine</button>
+      <button class="ghost-btn" id="btnRefine" title="Review the current JSON spec and select issues to fix">Refine</button>
       <button class="gold-btn" id="btnCreate">Create family</button>
     </div>
   </main>

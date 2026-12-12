@@ -83,6 +83,16 @@ namespace FamilyForge.Core.Spec
                 {
                     count = (int)Math.Round(hostRes.Eval(pl.Repeat.Count, false));
                     if (count < 1 || count > 200) throw new FormatException($"Nested '{n.Id}': placement 'repeat.count' must be 1-200 (it is {count}).");
+                    if (pl.Repeat.IsCircular)
+                    {
+                        var (ax, center, stepDeg) = hostRes.CircularRepeatParams(pl.Repeat, $"Nested '{n.Id}'");
+                        for (int k = 0; k < count; k++)
+                        {
+                            double deg = stepDeg * k;
+                            list.Add((SpecResolver.RotatePoint3D(at, ax, center, deg), ax == 2 ? rot + deg : rot));
+                        }
+                        continue;
+                    }
                     for (int i = 0; i < 3; i++) step[i] = pl.Repeat.Step != null && i < pl.Repeat.Step.Count ? hostRes.Eval(pl.Repeat.Step[i], false) : 0;
                 }
                 for (int k = 0; k < count; k++) list.Add((new[] { at[0] + step[0] * k, at[1] + step[1] * k, at[2] + step[2] * k }, rot));

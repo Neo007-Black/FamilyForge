@@ -189,12 +189,43 @@ namespace FamilyForge.Core.Generation
 
         /// <summary>"Change with AI": edit an existing spec.</summary>
         public Task<GenerationResult> ChangeAsync(FamilySpec current, string request, IEnumerable<string> reviewNotes,
-            List<AiImage> references, string units, string model, CancellationToken ct)
+            List<AiImage> references, string units, string model, CancellationToken ct, bool verifySpec = false)
         {
             string system = Prompts.DesignSystem(current.Mode, units, _standards.PromptSection());
-            string user = Prompts.Change(current.ToJson(), request, reviewNotes);
+            string user = Prompts.Change(current.ToJson(), request, reviewNotes, verifySpec);
             Action<FamilySpec> prepare = current.EditExisting ? (Action<FamilySpec>)(s => s.EditExisting = true) : null;
             return RunLoopAsync(system, user, references ?? new List<AiImage>(), current.Mode, model, "change", ct, prepare);
+        }
+
+        public async Task<(FamilySpec Spec, List<string> Changed, string Note)> RefinePartsAsync(FamilySpec current,
+            List<PartSelection> parts, string instruction, string units, string model, CancellationToken ct)
+        {
+            PartRefinement.CheckSelection(current, parts);
+            Progress?.Invoke("AI is refining the selected geometry…");
+            var request = new AiRequest
+            {
+                System = Prompts.DesignSystem(current.Mode, units, _standards.PromptSection()) + @"
+
+PART REFINEMENT RESPONSE FORMAT
+For this request, return one JSON object containing only an ""edits"" array and an optional ""note"".
+Each edit has ""id"", optional ""nestedId"" (only for a nested component), and ""solid"" (the complete replacement SolidSpec with the same id).
+Edit only selected solids. Read the complete spec to understand the geometry, formulas and existing parameter names.
+You may change expressions on a selected solid using parameters already in its scope. Shared parameters, family types, and placements are outside this scope.
+If the request needs changes outside the selected solids, return an empty edits array and explain the dependency in note.",
+                Prompt = "Selected solids:\n" + JsonConvert.SerializeObject(parts) +
+                    "\n\nRequested change:\n" + instruction + "\n\nCurrent family spec:\n" + current.ToJson(indented: false),
+                Model = model, Timeout = _timeout, Purpose = "part-refine",
+            };
+            var reply = await _ai.CompleteAsync(request, ct).ConfigureAwait(false);
+            ActivityLog.Write(request.Purpose, reply.Provider, reply.Model, reply.Elapsed, true, null,
+                request.System.Length + request.Prompt.Length, reply.Text.Length, 0);
+            var response = JsonExtract.FirstObject(reply.Text);
+            if (!(response["edits"] is JArray edits)) throw new AiException("The AI did not return a part edit list.");
+            var revised = PartRefinement.Apply(current, parts, edits.ToObject<List<PartEdit>>(), out var changed);
+            var check = SpecValidator.Validate(revised, current.Mode);
+            if (!check.Ok)
+                throw new AiException("The proposed part edits failed validation:\n" + string.Join("\n", check.Errors.Take(8)));
+            return (revised, changed, response.Value<string>("note"));
         }
 
         private async Task<GenerationResult> RunLoopAsync(string system, string user, List<AiImage> images, string mode, string model, string purpose, CancellationToken ct, Action<FamilySpec> prepare = null)
@@ -256,6 +287,19 @@ namespace FamilyForge.Core.Generation
             throw new AiException("The AI could not produce a valid family spec:\n" + string.Join("\n", (lastErrors ?? new List<string>()).Take(12).Select(e => "• " + e)));
         }
 
+        public Task<ReviewResult> ReviewSpecAsync(FamilySpec spec, string description, IEnumerable<string> diagnostics,
+            List<AiImage> references, string model, CancellationToken ct)
+        {
+            Progress?.Invoke("AI is checking the current JSON spec…");
+            return RunReviewAsync(new AiRequest
+            {
+                System = Prompts.SpecReviewSystem,
+                Prompt = Prompts.SpecReviewUser(spec.ToJson(indented: false), description, diagnostics),
+                Images = references ?? new List<AiImage>(), Model = model, Timeout = _timeout,
+                MaxOutputTokens = 4000, Purpose = "spec-review",
+            }, ct);
+        }
+
         /// <summary>
         /// Visual review: references + renders of the family (3D, front, side) → score and actionable issues.
         /// After a change request, also checks that the change did what was asked.
@@ -273,8 +317,16 @@ namespace FamilyForge.Core.Generation
                 Prompt = Prompts.ReviewUser(description, Summary(spec), renders.Count, changeRequest, changes?.ToText(), renderCaptions),
                 Images = images, Model = model, Timeout = _timeout, MaxOutputTokens = 4000, Purpose = "review",
             };
+            var result = await RunReviewAsync(req, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(changeRequest)) { result.RequestMet = null; result.RequestNote = null; }
+            result.Views = renders.Count;
+            return result;
+        }
+
+        private async Task<ReviewResult> RunReviewAsync(AiRequest req, CancellationToken ct)
+        {
             var reply = await _ai.CompleteAsync(req, ct).ConfigureAwait(false);
-            ActivityLog.Write("review", reply.Provider, reply.Model, reply.Elapsed, true, null, req.System.Length + req.Prompt.Length, reply.Text.Length, images.Count);
+            ActivityLog.Write(req.Purpose, reply.Provider, reply.Model, reply.Elapsed, true, null, req.System.Length + req.Prompt.Length, reply.Text.Length, req.Images.Count);
             ReviewResult result;
             try { result = JsonExtract.FirstObject(reply.Text).ToObject<ReviewResult>() ?? new ReviewResult(); }
             catch (Exception e) when (e is FormatException || e is JsonException)
@@ -283,8 +335,6 @@ namespace FamilyForge.Core.Generation
             }
             result.Good = result.Good ?? new List<string>();
             result.Issues = result.Issues ?? new List<string>();
-            if (string.IsNullOrWhiteSpace(changeRequest)) { result.RequestMet = null; result.RequestNote = null; }
-            result.Views = renders.Count;
             return result;
         }
 

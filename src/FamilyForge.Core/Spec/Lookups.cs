@@ -150,7 +150,7 @@ namespace FamilyForge.Core.Spec
             var p = Param(s, l.Columns[column]);
             double first = l.Rows.First().Value[column];
             string def = first.ToString("0.######", CultureInfo.InvariantCulture) + (p?.Kind == ParamKinds.Length ? " mm" : p?.Kind == ParamKinds.Angle ? "°" : "");
-            return $"size_lookup({l.Name}, \"{p?.Name ?? l.Columns[column]}\", {def}, {Param(s, l.Key)?.Name ?? l.Key})";
+            return $"size_lookup(\"{l.Name}\", \"{p?.Name ?? l.Columns[column]}\", {def}, {Param(s, l.Key)?.Name ?? l.Key})";
         }
     }
 }

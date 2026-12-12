@@ -47,14 +47,67 @@ namespace FamilyForge.Setup
 
         public static bool FamilyForgeInstalled(string year) => File.Exists(Path.Combine(AddinsFolder(year), "FamilyForge.addin"));
 
+        public static Version InstalledVersion(string year)
+        {
+            if (!FamilyForgeInstalled(year)) return null;
+            var dll = Path.Combine(AddinsFolder(year), "FamilyForge", "FamilyForge.Revit.dll");
+            try { return AssemblyName.GetAssemblyName(dll).Version; }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (BadImageFormatException) { return null; }
+        }
+
+        public static List<string> UpgradeYears(IEnumerable<string> years, Version setupVersion) =>
+            years.Where(year => InstalledVersion(year) is Version installed && installed < setupVersion).ToList();
+
         public static bool RevitRunning() { try { return Process.GetProcessesByName("Revit").Length > 0; } catch { return false; } }
 
         public static void InstallYear(ZipArchive zip, string year)
         {
             var addins = AddinsFolder(year);
             var target = Path.Combine(addins, "FamilyForge");
-            var oldWeb = Path.Combine(target, "web");
-            if (Directory.Exists(oldWeb)) { try { Directory.Delete(oldWeb, true); } catch { } }
+            var manifestPath = Path.Combine(addins, "FamilyForge.addin");
+            var staging = Path.Combine(addins, ".FamilyForge-" + Guid.NewGuid().ToString("N"));
+            var stagedFiles = Path.Combine(staging, "new");
+            var stagedManifest = Path.Combine(staging, "FamilyForge.addin");
+            var backup = Path.Combine(staging, "previous");
+            bool previousMoved = false, newMoved = false, keepBackup = false;
+            try
+            {
+                string manifest = ExtractYear(zip, year, stagedFiles);
+                var dll = Path.Combine(target, "FamilyForge.Revit.dll");
+                string assemblyTag = "<Assembly>" + System.Security.SecurityElement.Escape(dll) + "</Assembly>";
+                File.WriteAllText(stagedManifest, Regex.Replace(manifest, @"<Assembly>.*?</Assembly>", _ => assemblyTag, RegexOptions.Singleline), new UTF8Encoding(false));
+
+                if (Directory.Exists(target))
+                {
+                    Directory.Move(target, backup);
+                    previousMoved = true;
+                }
+                Directory.Move(stagedFiles, target);
+                newMoved = true;
+                if (File.Exists(manifestPath)) File.Replace(stagedManifest, manifestPath, null);
+                else File.Move(stagedManifest, manifestPath);
+            }
+            catch
+            {
+                keepBackup = previousMoved;
+                if (newMoved) Directory.Move(target, stagedFiles);
+                if (previousMoved) Directory.Move(backup, target);
+                keepBackup = false;
+                throw;
+            }
+            finally
+            {
+                if (!keepBackup)
+                    try { if (Directory.Exists(staging)) Directory.Delete(staging, true); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+            }
+        }
+
+        private static string ExtractYear(ZipArchive zip, string year, string target)
+        {
             var root = Path.GetFullPath(target) + Path.DirectorySeparatorChar;
             Directory.CreateDirectory(target);
             string manifest = null;
@@ -70,9 +123,9 @@ namespace FamilyForge.Setup
                 using (var src = e.Open()) using (var dst = File.Create(dest)) src.CopyTo(dst);
             }
             if (manifest == null) throw new InvalidOperationException("the add-in manifest for Revit " + year + " is missing from the installer");
-            var dll = Path.Combine(target, "FamilyForge.Revit.dll");
-            manifest = Regex.Replace(manifest, @"<Assembly>.*?</Assembly>", "<Assembly>" + System.Security.SecurityElement.Escape(dll) + "</Assembly>", RegexOptions.Singleline);
-            File.WriteAllText(Path.Combine(addins, "FamilyForge.addin"), manifest, new UTF8Encoding(false));
+            if (!File.Exists(Path.Combine(target, "FamilyForge.Revit.dll")))
+                throw new InvalidOperationException("the add-in binary for Revit " + year + " is missing from the installer");
+            return manifest;
         }
 
         public static bool UninstallYear(string year)

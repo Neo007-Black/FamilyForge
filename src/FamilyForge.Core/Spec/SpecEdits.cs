@@ -35,7 +35,13 @@ namespace FamilyForge.Core.Spec
                 foreach (var pl in n.Placements ?? new List<PlacementSpec>())
                 {
                     Rewrite(pl.At, oldName, newName); pl.Rotation = ReplaceInToken(pl.Rotation, oldName, newName);
-                    if (pl.Repeat != null) { pl.Repeat.Count = ReplaceInToken(pl.Repeat.Count, oldName, newName); Rewrite(pl.Repeat.Step, oldName, newName); }
+                    if (pl.Repeat != null)
+                    {
+                        pl.Repeat.Count = ReplaceInToken(pl.Repeat.Count, oldName, newName);
+                        Rewrite(pl.Repeat.Step, oldName, newName);
+                        Rewrite(pl.Repeat.Center, oldName, newName);
+                        pl.Repeat.Angle = ReplaceInToken(pl.Repeat.Angle, oldName, newName);
+                    }
                 }
             }
             foreach (var c in s.Connectors ?? new List<ConnectorSpec>())
@@ -74,7 +80,13 @@ namespace FamilyForge.Core.Spec
                 so.AcrossFlats = ReplaceInToken(so.AcrossFlats, oldName, newName);
                 so.Rotation = ReplaceInToken(so.Rotation, oldName, newName);
                 Rewrite(so.Angle, oldName, newName);
-                if (so.Repeat != null) { so.Repeat.Count = ReplaceInToken(so.Repeat.Count, oldName, newName); Rewrite(so.Repeat.Step, oldName, newName); }
+                if (so.Repeat != null)
+                {
+                    so.Repeat.Count = ReplaceInToken(so.Repeat.Count, oldName, newName);
+                    Rewrite(so.Repeat.Step, oldName, newName);
+                    Rewrite(so.Repeat.Center, oldName, newName);
+                    so.Repeat.Angle = ReplaceInToken(so.Repeat.Angle, oldName, newName);
+                }
                 if (so.Rotate != null) { so.Rotate.Angle = ReplaceInToken(so.Rotate.Angle, oldName, newName); Rewrite(so.Rotate.About, oldName, newName); }
                 if (Same(so.Visible, oldName)) so.Visible = newName;
                 var sections = new[] { so.Bottom, so.Top, so.Start, so.End }.Concat(so.Sections ?? new System.Collections.Generic.List<LoftSection>());

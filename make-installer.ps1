@@ -122,6 +122,8 @@ FamilyForge for Revit - how to install          Created by TYRO
 1. Close Revit.
 2. Double-click FamilyForge-Setup.exe. (If Windows says "Windows protected your PC", click "More info",
    then "Run anyway". The installer is not signed yet.)
+   If setup finds an older FamilyForge version, click Update to replace those add-ins and keep your settings.
+   On a first install, continue with the steps below.
 3. Step 1: tick the Revit versions to install for (the ones found on your PC are ticked).
 4. Step 2: choose ONE AI provider and press Check. Next unlocks when the check passes.
    - Claude Code / Codex / Antigravity: install the CLI and sign in once first.
@@ -129,7 +131,7 @@ FamilyForge for Revit - how to install          Created by TYRO
 5. Step 3: press Install, then start Revit and open the FamilyForge tab.
 
 No keys or sign-ins are included in this installer.
-To remove it: run FamilyForge-Setup.exe again and click "Uninstall FamilyForge".
+To remove it: close Revit, run FamilyForge-Setup.exe, and click "Uninstall FamilyForge" at the bottom left of the first screen.
 "@ | Set-Content (Join-Path $PSScriptRoot 'release\README.txt') -Encoding UTF8
 
 Write-Host "Done: $exe" -ForegroundColor Green

@@ -20,6 +20,29 @@
     return { min, max, center, size, radius: Math.hypot(size[0], size[1], size[2]) / 2, empty: false };
   }
 
+  function explodedOffsets(objects, spacing) {
+    const offsets = objects.map(() => [0, 0, 0]);
+    const parts = objects.map((o, index) => ({ o, index })).filter(({ o }) => !o.hidden && !o.void);
+    if (spacing <= 0 || parts.length < 2) return offsets;
+    const centerOf = o => o.min.map((v, i) => (v + o.max[i]) / 2);
+    const volume = o => o.min.reduce((v, lo, i) => v * (o.max[i] - lo), 1);
+    const anchor = parts.reduce((largest, part) => volume(part.o) > volume(largest.o) ? part : largest);
+    const center = centerOf(anchor.o);
+    const radius = Math.max(fitBox(parts.map(p => p.o)).radius, 1);
+    parts.forEach(({ o, index }, order) => {
+      if (index === anchor.index) return;
+      const delta = centerOf(o).map((v, i) => v - center[i]);
+      const distance = Math.hypot(...delta);
+      const z = 1 - 2 * (order + 0.5) / parts.length;
+      const arm = Math.sqrt(1 - z * z);
+      const phi = order * 2.399963229728653;
+      const fallback = [arm * Math.cos(phi), arm * Math.sin(phi), z];
+      const direction = distance > radius * 0.015 ? delta.map(v => v / distance) : fallback;
+      offsets[index] = direction.map(v => v * spacing * (radius * 0.48 + distance * 0.35));
+    });
+    return offsets;
+  }
+
   /** Local (u, v, w=extrusion) axes in world space for an extrude sketch plane. */
   function extrudeBasis(plane) {
     switch (plane) {
@@ -498,6 +521,72 @@
     return r;
   }
 
+  function rotatePlane2D(ax, u, v, cu, cv, deg) {
+    const rad = (ax === 1 ? -deg : deg) * Math.PI / 180;
+    const c = Math.cos(rad), s = Math.sin(rad), du = u - cu, dv = v - cv;
+    return [cu + du * c - dv * s, cv + du * s + dv * c];
+  }
+
+  function rotatePoint3D(pt, ax, center, deg) {
+    const o = OTHER(ax);
+    const [u, v] = rotatePlane2D(ax, pt[o[0]], pt[o[1]], center[o[0]], center[o[1]], deg);
+    const res = [pt[0], pt[1], pt[2]];
+    res[o[0]] = Math.round(u * 1e6) / 1e6;
+    res[o[1]] = Math.round(v * 1e6) / 1e6;
+    return res;
+  }
+
+  /** Rotate a resolved solid around an axis and 3D centre point (mirrors ResolvedSolid.RotateAround). */
+  function rotateAround(r, ax, axisName, center, deg) {
+    if (Math.abs(deg) < 1e-9) return r;
+    if ((r.kind === 'cylinder' || r.kind === 'polygon') && AXIS(r.axis || 'z') === ax) {
+      const o = OTHER(ax);
+      const [nu, nv] = rotatePlane2D(ax, r.center[0], r.center[1], center[o[0]], center[o[1]], deg);
+      r.center = [Math.round(nu * 1e6) / 1e6, Math.round(nv * 1e6) / 1e6];
+      if (r.kind === 'polygon' && r.vertices) {
+        r.vertices = r.vertices.map(p => {
+          const [pu, pv] = rotatePlane2D(ax, p[0], p[1], 0, 0, deg);
+          return [Math.round(pu * 1e6) / 1e6, Math.round(pv * 1e6) / 1e6, p[2] || 0];
+        });
+      }
+      r.min[o[0]] = r.center[0] - r.radius; r.max[o[0]] = r.center[0] + r.radius;
+      r.min[o[1]] = r.center[1] - r.radius; r.max[o[1]] = r.center[1] + r.radius;
+      return r;
+    }
+    const bmin = [Infinity, Infinity, Infinity], bmax = [-Infinity, -Infinity, -Infinity];
+    for (let ix = 0; ix < 2; ix++)
+      for (let iy = 0; iy < 2; iy++)
+        for (let iz = 0; iz < 2; iz++) {
+          const p = rotatePoint3D([ix ? r.max[0] : r.min[0], iy ? r.max[1] : r.min[1], iz ? r.max[2] : r.min[2]], ax, center, deg);
+          for (let i = 0; i < 3; i++) { bmin[i] = Math.min(bmin[i], p[i]); bmax[i] = Math.max(bmax[i], p[i]); }
+        }
+    r.min = bmin; r.max = bmax;
+    if (r.rotate && r.rotate.axis === axisName && r.rotate.about &&
+        Math.abs(r.rotate.about[0] - center[0]) < 1e-6 && Math.abs(r.rotate.about[1] - center[1]) < 1e-6 && Math.abs(r.rotate.about[2] - center[2]) < 1e-6) {
+      r.rotate = { ...r.rotate, deg: r.rotate.deg + deg };
+    } else if (!r.rotate) {
+      r.rotate = { axis: axisName, about: [...center], deg };
+    }
+    return r;
+  }
+
+  function circularParams(rep, ev, bound, count, owner) {
+    const axisName = String(rep.axis || '').trim().toLowerCase();
+    if (!['x', 'y', 'z'].includes(axisName)) throw new Error(`${owner}: circular 'repeat.axis' must be x, y or z`);
+    const ax = AXIS(axisName);
+    let center = [0, 0, 0];
+    if (rep.center && rep.center.length > 0) {
+      if (rep.center.length !== 3) throw new Error(`${owner}: circular 'repeat.center' needs 3 coordinates [x, y, z]`);
+      center = [0, 1, 2].map(i => bound(rep.center[i]));
+    }
+    const totalDeg = rep.angle === undefined || rep.angle === null ? 360 : ev(rep.angle, false);
+    if (Math.abs(totalDeg) < 1e-6 || Math.abs(totalDeg) > 360 + 1e-6)
+      throw new Error(`${owner}: circular 'repeat.angle' must be between -360 and 360 degrees (non-zero)`);
+    const fullCircle = Math.abs(Math.abs(totalDeg) - 360) < 1e-6;
+    const stepDeg = fullCircle ? totalDeg / count : (count > 1 ? totalDeg / (count - 1) : 0);
+    return { ax, axisName, center, stepDeg };
+  }
+
   /** Evaluate a spec for one type, with optional live overrides { paramName: mm }. */
   function resolver(spec, typeName, overrides) {
     const lc = n => String(n).trim().toLowerCase();
@@ -578,7 +667,7 @@
     function solid(s) {
       const kind = KIND_ALIASES[String(s.kind || 'box').toLowerCase()] || s.kind;
       s = { ...s, kind };
-      const r = { id: s.id, kind, void: !!s.void, material: s.material };
+      const r = { id: s.id, sourceId: s.id, kind, void: !!s.void, material: s.material };
       switch (kind) {
         case 'box':
           r.min = ['x', 'y', 'z'].map(a => bound(req(s[a], 0, a)));
@@ -701,6 +790,16 @@
       if (!s.repeat) return [first];
       const count = Math.round(ev(s.repeat.count));
       if (count < 1 || count > 200) throw new Error("'repeat.count' must be 1-200");
+      if (s.repeat.axis) {
+        const { ax, axisName, center, stepDeg } = circularParams(s.repeat, ev, bound, count, `Solid '${s.id}'`);
+        const out = [first];
+        for (let k = 1; k < count; k++) {
+          const c = solidTurned(s); c.id = `${s.id}#${k + 1}`;
+          rotateAround(c, ax, axisName, center, stepDeg * k);
+          out.push(c);
+        }
+        return out;
+      }
       const step = [0, 1, 2].map(i => ev(req(s.repeat.step, i, 'repeat.step')));
       const out = [first];
       for (let k = 1; k < count; k++) {
@@ -753,6 +852,14 @@
           if (pl.repeat) {
             count = Math.round(R.ev(pl.repeat.count, false));
             if (count < 1 || count > 200) throw new Error(`placement 'repeat.count' must be 1-200 (it is ${count})`);
+            if (pl.repeat.axis) {
+              const { ax, center, stepDeg } = circularParams(pl.repeat, R.ev, R.bound, count, `Nested '${n.id}'`);
+              for (let c = 0; c < count; c++) {
+                const deg = stepDeg * c;
+                spots.push({ at: rotatePoint3D(at, ax, center, deg), rot: ax === 2 ? rot + deg : rot });
+              }
+              continue;
+            }
             step = [0, 1, 2].map(i => (pl.repeat.step && pl.repeat.step[i] !== undefined ? R.ev(pl.repeat.step[i], false) : 0));
           }
           for (let c = 0; c < count; c++) spots.push({ at: at.map((v, i) => v + step[i] * c), rot });
@@ -1088,7 +1195,7 @@
     return out;
   }
 
-  const api = { simplifyPath, strokesToSymbols, symbolsToStrokes, sectorOf, fitBox, extrudeBasis, extrudePoint, polygonArea, loftMesh, sectionPoint, fillet2D, bend3D, sampleArc, polyline,
+  const api = { simplifyPath, strokesToSymbols, symbolsToStrokes, sectorOf, fitBox, explodedOffsets, extrudeBasis, extrudePoint, polygonArea, loftMesh, sectionPoint, fillet2D, bend3D, sampleArc, polyline,
     formatLength, formatValue, materialUsage, planeSegment, evalExpr, resolveScene, sliderRange, translate, placeBox, thicken, sizeCheck, ring2D, ringsMesh, sectionsMesh, profileFrame, sweptBlendMesh, isOn, resolveSymbol, resolveConnector };
   root.FFGeom = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

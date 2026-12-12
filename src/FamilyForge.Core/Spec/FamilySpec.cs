@@ -29,6 +29,8 @@ namespace FamilyForge.Core.Spec
         [JsonProperty("alwaysVertical", NullValueHandling = NullValueHandling.Ignore)] public bool? AlwaysVertical { get; set; }
         [JsonProperty("shared", NullValueHandling = NullValueHandling.Ignore)] public bool? Shared { get; set; }
         [JsonProperty("description")] public string Description { get; set; } = "";
+        /// <summary>Revit placement template requested for this 3D family, independent of its category.</summary>
+        [JsonProperty("templateKind", NullValueHandling = NullValueHandling.Ignore)] public string TemplateKind { get; set; }
         [JsonProperty("parameters")] public List<ParamSpec> Parameters { get; set; } = new List<ParamSpec>();
         [JsonProperty("materials")] public List<MaterialSpec> Materials { get; set; } = new List<MaterialSpec>();
         [JsonProperty("planes")] public List<PlaneSpec> Planes { get; set; } = new List<PlaneSpec>();
@@ -386,8 +388,16 @@ namespace FamilyForge.Core.Spec
     public class RepeatSpec
     {
         [JsonProperty("count")] public JToken Count { get; set; }
-        /// <summary>[dx, dy, dz] in mm between copies.</summary>
-        [JsonProperty("step")] public List<JToken> Step { get; set; }
+        /// <summary>Linear array: [dx, dy, dz] in mm between copies.</summary>
+        [JsonProperty("step", NullValueHandling = NullValueHandling.Ignore)] public List<JToken> Step { get; set; }
+        /// <summary>Circular (radial) array axis: "x", "y" or "z".</summary>
+        [JsonProperty("axis", NullValueHandling = NullValueHandling.Ignore)] public string Axis { get; set; }
+        /// <summary>Circular array centre [x, y, z] in mm (default [0, 0, 0]).</summary>
+        [JsonProperty("center", NullValueHandling = NullValueHandling.Ignore)] public List<JToken> Center { get; set; }
+        /// <summary>Circular array sweep angle in degrees (default 360).</summary>
+        [JsonProperty("angle", NullValueHandling = NullValueHandling.Ignore)] public JToken Angle { get; set; }
+
+        [JsonIgnore] public bool IsCircular => !string.IsNullOrWhiteSpace(Axis);
     }
 
     /// <summary>A rectangle (size), circle (radius) or polygon (profile, absolute [x, y, r?]) — at height z for lofts.</summary>

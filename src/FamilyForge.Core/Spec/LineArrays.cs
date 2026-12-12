@@ -30,7 +30,7 @@ namespace FamilyForge.Core.Spec
         {
             made = new List<string>();
             if (input.Mode != SpecModes.Parametric || TwoD.Is2D(input) || IsArrayFamily(input)) return input;
-            var candidates = input.Solids.Where(s => s.Repeat != null && s.Kind == SolidKinds.Box && !s.IsVoid && !IsNumber(s.Repeat.Count)).ToList();
+            var candidates = input.Solids.Where(s => s.Repeat != null && !s.Repeat.IsCircular && s.Kind == SolidKinds.Box && !s.IsVoid && !IsNumber(s.Repeat.Count)).ToList();
             if (candidates.Count == 0) return input;
             var spec = input.Clone();
             var res = new SpecResolver(spec, spec.Types.FirstOrDefault());

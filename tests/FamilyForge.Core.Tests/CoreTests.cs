@@ -253,6 +253,76 @@ namespace FamilyForge.Core.Tests
         }
 
         [Fact]
+        public async Task RefineChecksTheFullSpecBeforeApplyingSelectedFindings()
+        {
+            var spec = JsonConvert.DeserializeObject<FamilySpec>(Valid);
+            var prompts = new List<AiRequest>();
+            const string diagnostic = "Revit reported an invalid offset.";
+            const string finding = "Inspect solid 'b' and correct its Z range.";
+            var ai = new CapturingProvider(request =>
+            {
+                prompts.Add(request);
+                return request.Purpose == "spec-review"
+                    ? JsonConvert.SerializeObject(new ReviewResult { Issues = new List<string> { finding } })
+                    : Valid;
+            });
+            var gen = new FamilyGenerator(ai, null);
+
+            var review = await gen.ReviewSpecAsync(spec, "A 300 mm block", new[] { diagnostic, diagnostic },
+                null, null, CancellationToken.None);
+
+            Assert.Equal(finding, Assert.Single(review.Issues));
+            var reviewRequest = Assert.Single(prompts);
+            Assert.StartsWith("Current family spec JSON:\n" + spec.ToJson(indented: false), reviewRequest.Prompt);
+            Assert.Contains("A 300 mm block", reviewRequest.Prompt);
+            Assert.Equal(2, reviewRequest.Prompt.Split(new[] { diagnostic }, StringSplitOptions.None).Length);
+            Assert.Empty(reviewRequest.Images);
+
+            await gen.ChangeAsync(spec, "", review.Issues, null, "metric", null, CancellationToken.None, verifySpec: true);
+
+            Assert.Contains(spec.ToJson(), prompts[1].Prompt);
+            Assert.Contains(finding, prompts[1].Prompt);
+            Assert.Contains("Verify the selected findings against the current JSON", prompts[1].Prompt);
+        }
+
+        [Fact]
+        public async Task SelectedRefinementUsesNestedSourceIdAndRejectsOtherParts()
+        {
+            var spec = JsonConvert.DeserializeObject<FamilySpec>(Valid);
+            var child = JsonConvert.DeserializeObject<FamilySpec>(Valid);
+            spec.Nested = new List<NestedSpec>
+            {
+                new NestedSpec { Id = "handle", Spec = child, Placements = new List<PlacementSpec>
+                {
+                    new PlacementSpec { At = new List<JToken> { 250, 0, 0 },
+                        Repeat = new RepeatSpec { Count = 2, Step = new List<JToken> { 250, 0, 0 } } },
+                } },
+            };
+            Assert.True(SpecValidator.Validate(spec).Ok);
+            var scene = PreviewScene.Build(spec);
+            var type = spec.Types[0].Name;
+            var second = scene["scenes"][type]["objects"].Single(o => (string)o["id"] == "handle#2/b");
+            Assert.Equal("b", (string)second["sourceId"]);
+            Assert.Equal("handle", (string)second["nest"]["id"]);
+
+            var pick = new List<PartSelection> { new PartSelection { Id = "b", NestedId = "handle" } };
+            var replacement = new SolidSpec { Id = "b", Kind = "box", X = new() { -100, 100 }, Y = new() { -100, 100 }, Z = new() { 0, 350 } };
+            var edit = new PartEdit { Id = "b", NestedId = "handle", Solid = replacement };
+            var ai = new CapturingProvider(r =>
+            {
+                Assert.Contains("\"nestedId\":\"handle\"", r.Prompt);
+                return JsonConvert.SerializeObject(new { edits = new[] { edit } });
+            });
+            var proposal = await new FamilyGenerator(ai, null).RefinePartsAsync(spec, pick, "Make the handle taller", "metric", null, CancellationToken.None);
+            Assert.Equal(350, (int)proposal.Spec.Nested[0].Spec.Solids[0].Z[1]);
+            Assert.Equal(300, (int)proposal.Spec.Solids[0].Z[1]);
+            Assert.Equal(300, (int)spec.Nested[0].Spec.Solids[0].Z[1]);
+            Assert.Contains("handle / b", Assert.Single(proposal.Changed));
+            edit.NestedId = null;
+            Assert.Throws<FormatException>(() => PartRefinement.Apply(spec, pick, new List<PartEdit> { edit }, out _));
+        }
+
+        [Fact]
         public async Task ReadyMadeSymbolsDropBrokenOptions()
         {
             string reply = "{ \"options\": [ { \"name\": \"Pendent\", \"symbols\": [ { \"kind\": \"circle\", \"center\": [0, 0], \"radius\": 2.5 }, { \"kind\": \"filled\", \"center\": [0, 0], \"radius\": 2.5, \"angle\": [-90, 90] } ] }," +
@@ -1038,7 +1108,7 @@ namespace FamilyForge.Core.Tests
             var csv = Lookups.ToCsv(spec, l).Split(new[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries);
             Assert.Equal(",Nominal Diameter##length##millimeters,Outside Diameter##length##millimeters,Bend Radius##length##millimeters", csv[0]);
             Assert.Equal("15,15,21.3,38", csv[1]);
-            Assert.Equal("size_lookup(Elbow LR Sizes, \"Outside Diameter\", 21.3 mm, Nominal Diameter)", Lookups.Formula(spec, l, 0));
+            Assert.Equal("size_lookup(\"Elbow LR Sizes\", \"Outside Diameter\", 21.3 mm, Nominal Diameter)", Lookups.Formula(spec, l, 0));
         }
 
         [Fact]
@@ -1333,6 +1403,37 @@ namespace FamilyForge.Core.Tests
         }
     }
 
+    public class FamilyTemplateTests
+    {
+        [Theory]
+        [InlineData("Create a ceiling-mounted sensor.", "ceiling based")]
+        [InlineData("Make it face-based so it can attach to a sloped panel.", "face based")]
+        [InlineData("Build a floor-based register.", "floor based")]
+        [InlineData("Use a line based template for a trim strip.", "line based")]
+        [InlineData("Create a pattern-based panel for a divided surface.", "Pattern Based")]
+        [InlineData("Make a roof-based exhaust fan.", "roof based")]
+        [InlineData("Build a generic model that spans two levels.", "two level based")]
+        [InlineData("Make a bracket mounted on the wall.", "wall based")]
+        [InlineData("Make the bracket based on a wall.", "wall based")]
+        [InlineData("Use a two-level-based template.", "two level based")]
+        [InlineData("Make a wall based on the reference drawing.", null)]
+        [InlineData("Build this cabinet based on the photo.", null)]
+        [InlineData("Create a chair placed on the floor.", null)]
+        [InlineData("Make it face-based, not wall-based.", "face based")]
+        [InlineData("It should be wall-based or ceiling-based.", null)]
+        public void RecognizesPlacementRequests(string description, string expected)
+        {
+            Assert.Equal(expected, FamilyTemplates.FromRequest(description));
+        }
+
+        [Fact]
+        public void KeepsTemplateKindWhenCopyingTheSpec()
+        {
+            var family = new FamilySpec { TemplateKind = "face based" };
+            Assert.Equal("face based", family.Clone().TemplateKind);
+        }
+    }
+
     public class CurvesTests
     {
         [Fact]
@@ -1600,6 +1701,62 @@ namespace FamilyForge.Core.Tests
             Assert.Equal("clamp", spec.Clone().ImageParts[0].Ids[0]);
         }
 
+        [Theory]
+        [InlineData(0.0, 5.0)]
+        [InlineData(0.5, 5.0)]
+        [InlineData(5.0, -5.0)]
+        public void AutomaticDimensionsSkipOffsetsThatCollapseOrCrossTheDatum(double first, double second)
+        {
+            var spec = new FamilySpec
+            {
+                Mode = SpecModes.Parametric,
+                Parameters = { new ParamSpec { Name = "Center Shift", Kind = ParamKinds.Length, Value = first } },
+                Types =
+                {
+                    new TypeSpec { Name = "A", Values = new() { ["Center Shift"] = first } },
+                    new TypeSpec { Name = "B", Values = new() { ["Center Shift"] = second } },
+                },
+                Solids =
+                {
+                    new SolidSpec { Id = "lug", Kind = SolidKinds.Box, X = new() { "Center Shift", "Center Shift + 20" }, Y = new() { 0, 20 }, Z = new() { 0, 20 } },
+                },
+            };
+
+            var prepared = Flex.Prepare(spec, out _);
+            Assert.Equal("Center Shift", (string)prepared.Solids[0].X[0]);
+            Assert.Single(prepared.Dimensions);
+            Assert.Equal((string)prepared.Solids[0].X[1], prepared.Dimensions[0].To);
+        }
+
+        [Fact]
+        public void CylinderCentresUseDrivenPlanesAndReuseAlreadyDimensionedPlanes()
+        {
+            var spec = new FamilySpec
+            {
+                Mode = SpecModes.Parametric,
+                Parameters = { new ParamSpec { Name = "Pitch", Kind = ParamKinds.Length, Value = 50 } },
+                Planes =
+                {
+                    new PlaneSpec { Name = "Lug X", Axis = "x", Offset = "Pitch" },
+                    new PlaneSpec { Name = "Lug Height", Axis = "z", Offset = "Pitch + 10" },
+                },
+                Dimensions = { new DimSpec { From = BuiltInPlanes.CenterLR, To = "Lug X", Param = "Pitch" } },
+                Solids =
+                {
+                    new SolidSpec { Id = "lug", Kind = SolidKinds.Cylinder, Axis = "y", Center = new() { "Lug X", "Lug Height" }, Radius = 10, Range = new() { 0, 20 } },
+                    new SolidSpec { Id = "other lug", Kind = SolidKinds.Cylinder, Axis = "y", Center = new() { -30, "Pitch + 10" }, Radius = 10, Range = new() { 0, 20 } },
+                },
+            };
+            var prepared = Flex.Prepare(spec, out _);
+            Assert.Equal("Lug X", (string)prepared.Solids[0].Center[0]);
+            string driven = (string)prepared.Solids[0].Center[1];
+            Assert.NotEqual("Lug Height", driven);
+            Assert.Equal(driven, (string)prepared.Solids[1].Center[1]);
+            Assert.Equal(2, prepared.Dimensions.Count);
+            Assert.Equal(60, new SpecResolver(prepared).Resolve(prepared.Solids[0]).Center[1], 6);
+            Assert.Equal("Lug Height", (string)spec.Solids[0].Center[1]);
+        }
+
         [Fact]
         public void ClevisHangerPartsSizedByInstanceFormulasGetDrivenPlanes()
         {
@@ -1621,6 +1778,116 @@ namespace FamilyForge.Core.Tests
             var v = SpecValidator.Validate(prep); Assert.True(v.Ok, string.Join("; ", v.Errors));
             Assert.StartsWith("FF bolt", (string)prep.Solids[0].Range[0]);
             Assert.StartsWith("FF lug", (string)prep.Solids[1].X[1]);
+        }
+
+        [Fact]
+        public void PromptsIncludeFittingElevationCenteringAndCircularFlangeNuts()
+        {
+            var prompt = Prompts.DesignSystem(SpecModes.Parametric, "metric", null);
+            Assert.Contains("Center of Elevation", prompt);
+            Assert.Contains("Pipe Accessories", prompt);
+            Assert.Contains("Circular Array", prompt);
+            Assert.Contains("RadialArray", prompt);
+            Assert.Contains("Bolt Circle Diameter / 2", prompt);
+        }
+
+        [Fact]
+        public void CircularRepeatResolvesFlangeNutsAndSkipsLineArrays()
+        {
+            var spec = new FamilySpec
+            {
+                Name = "Pipe Flange",
+                Category = "Pipe Fittings",
+                PartType = "Union",
+                Mode = SpecModes.Parametric,
+                Parameters =
+                {
+                    new ParamSpec { Name = "Nominal Diameter", Kind = ParamKinds.Length, Value = 100, Instance = true },
+                    new ParamSpec { Name = "Bolt Circle Diameter", Kind = ParamKinds.Length, Value = 180 },
+                    new ParamSpec { Name = "Bolt Count", Kind = ParamKinds.Integer, Value = 8 },
+                    new ParamSpec { Name = "Flange Thickness", Kind = ParamKinds.Length, Value = 20 },
+                },
+                Planes =
+                {
+                    new PlaneSpec { Name = "Back", Axis = "y", Offset = "Flange Thickness / 2" },
+                    new PlaneSpec { Name = "Front", Axis = "y", Offset = "-Flange Thickness / 2" },
+                },
+                Dimensions =
+                {
+                    new DimSpec { From = "Front", To = "Back", Param = "Flange Thickness" },
+                },
+                Equalities =
+                {
+                    new List<string> { "Front", BuiltInPlanes.CenterFB, "Back" },
+                },
+                Solids =
+                {
+                    new SolidSpec { Id = "ring", Kind = SolidKinds.Cylinder, Axis = "y", Center = new() { 0, 0 }, Radius = 110, InnerRadius = 57, Range = new() { "Front", "Back" } },
+                    new SolidSpec
+                    {
+                        Id = "nut", Kind = SolidKinds.Polygon, Axis = "y", Sides = 6, AcrossFlats = 24,
+                        Center = new() { "Bolt Circle Diameter / 2", 0 }, Range = new() { 10, 24 },
+                        Repeat = new RepeatSpec { Count = "Bolt Count", Axis = "y", Center = new() { 0, 0, 0 }, Angle = 360 }
+                    },
+                },
+                Connectors = new()
+                {
+                    new ConnectorSpec { Id = "a", Domain = "pipe", System = "Fitting", At = new() { 0, -10, 0 }, Direction = "-y", Diameter = "Nominal Diameter" },
+                    new ConnectorSpec { Id = "b", Domain = "pipe", System = "Fitting", At = new() { 0, 10, 0 }, Direction = "+y", Diameter = "Nominal Diameter" },
+                },
+                Types = { new TypeSpec { Name = "DN100", Values = new() { ["Bolt Circle Diameter"] = 180, ["Bolt Count"] = 8, ["Flange Thickness"] = 20 } } },
+            };
+
+            var v = SpecValidator.Validate(spec);
+            Assert.True(v.Ok, string.Join("; ", v.Errors));
+
+            var prep = LineArrays.Prepare(spec, out var made);
+            Assert.Empty(made);
+            Assert.Empty(prep.Nested ?? new List<NestedSpec>());
+
+            var res = new SpecResolver(spec, spec.Types[0]);
+            var copies = res.ResolveAll(spec.Solids[1]);
+            Assert.Equal(8, copies.Count);
+            // Radius from Y axis = 90 mm; 8 nuts every 45 deg around Y
+            for (int k = 0; k < 8; k++)
+            {
+                double x = copies[k].Center[0], z = copies[k].Center[1];
+                Assert.Equal(90.0, Math.Sqrt(x * x + z * z), 3);
+            }
+            Assert.Equal(0.0, copies[2].Center[0], 3);
+            Assert.Equal(-90.0, copies[2].Center[1], 3);
+        }
+
+        [Fact]
+        public void FittingAndValvePlanAndElevationCenterCheck()
+        {
+            var centred = new FamilySpec
+            {
+                Name = "Ball Valve", Category = "Pipe Accessories", Mode = SpecModes.Complex, PartType = "ValveNormal",
+                Solids = { new SolidSpec { Id = "body", Kind = SolidKinds.Cylinder, Axis = "x", Center = new() { 0, 0 }, Radius = 40, Range = new() { -60, 60 } } },
+                Connectors = new()
+                {
+                    new ConnectorSpec { Id = "a", Domain = "pipe", At = new() { -60, 0, 0 }, Direction = "-x", Diameter = 50 },
+                    new ConnectorSpec { Id = "b", Domain = "pipe", At = new() { 60, 0, 0 }, Direction = "+x", Diameter = 50 },
+                },
+            };
+            var ok = SpecChecks.Run(centred);
+            Assert.DoesNotContain(ok.Notes, n => n.Contains("Ref. Level") || n.Contains("Center Elevation"));
+            Assert.DoesNotContain(ok.Notes, n => n.Contains("plan view"));
+
+            var raised = new FamilySpec
+            {
+                Name = "Raised Valve", Category = "Pipe Accessories", Mode = SpecModes.Complex, PartType = "ValveNormal",
+                Solids = { new SolidSpec { Id = "body", Kind = SolidKinds.Cylinder, Axis = "x", Center = new() { 0, 100 }, Radius = 40, Range = new() { -60, 60 } } },
+                Connectors = centred.Connectors,
+            };
+            var warn = SpecChecks.Run(raised);
+            Assert.Contains(warn.Notes, n => n.Contains("Center Elevation"));
+
+            var shifted = centred.Clone();
+            shifted.Connectors[0].At[1] = 12;
+            shifted.Connectors[1].At[1] = 12;
+            Assert.Contains(SpecChecks.Run(shifted).Notes, n => n.Contains("plan view") && n.Contains("(0, 12)"));
         }
 }
 }

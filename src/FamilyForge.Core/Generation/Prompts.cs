@@ -23,7 +23,8 @@ namespace FamilyForge.Core.Generation
 COORDINATES
 - Millimetres everywhere, even when the user works in imperial (convert feet/inches to mm).
 - Origin = centre of the footprint on the floor. X = width (left -, right +), Y = depth (front is -Y, back is +Y), Z = height (floor = 0).
-- The object must sit on Z = 0 and be centred on X = 0, Y = 0 unless the object is naturally off-centre (e.g. wall-mounted, then its back is at Y = 0).
+- Equipment and furniture sit on Z = 0 and are centred on X = 0, Y = 0 (unless naturally off-centre, e.g. wall-mounted with back at Y = 0).
+- Fittings (Pipe/Duct/Cable Tray/Conduit Fittings) and accessories (Pipe/Duct Accessories): anchor the family at [0, 0, 0] on the built-in references. In plan view, align the functional centre with the intersection of ""Center (Left/Right)"" (X = 0) and ""Center (Front/Back)"" (Y = 0). In elevation, align the main horizontal run centreline with ""Ref. Level"" (Z = 0, Center of Elevation). For straight inline parts, use the midpoint between the main connectors. For elbows, use the bend centre. Stems, handles and branches may project from these references.
 
 SPEC FORMAT
 {
@@ -70,17 +71,17 @@ SOLID RULES — every Revit family form method is available (each can be a solid
 - sweep: a profile swept along an open ""path"" of [x, y, z] points; corners are rounded with ""bend"" (default twice the profile size). Profile: a circle (""radius"", optional ""innerRadius"" for a pipe), a rectangle (""size"" [w, h]) or a custom polygon (""profile"" of [u, v, r?] centred on the path). Handles, rails, pipes, frames, cables, gaskets, mouldings. Keep each path segment longer than the bends at its ends.
 - sweptBlend (Revit swept blend): ""path"" of 2 points (straight) or 3 points (an arc through the middle point); ""start"" and ""end"" sections, each a circle (""radius""), rectangle (""size"") or polygon (""profile"" [u, v, r?]), centred on the path. Tapering spouts, horns, ducts, curved arms.
 - Flexing curved parts (Parametric mode): a loft section's ""z"", a revolve profile's flat steps (the h shared by two neighbouring points) and the ends of a straight, axis-aligned sweep segment follow the parameters when written as a plane name or a parameter expression (e.g. ""Height - 40""). Write them that way whenever the part should move or stretch with the family. Radii and profile shapes stay as built.
-- repeat: { ""count"": N, ""step"": [dx, dy, dz] } copies a solid N times — louvres, slats, grille bars, bolts, shelves, fins. Do not bind a repeated solid to reference planes; use numbers or expressions.
+- repeat: linear { ""count"": N, ""step"": [dx, dy, dz] } OR circular (radial array) { ""count"": N, ""axis"": ""x"" | ""y"" | ""z"", ""center"": [cx, cy, cz], ""angle"": 360 } copies a solid N times — louvres, slats, grille bars, flange nuts/bolts, shelves, fins. Circular ""center"" defaults to [0, 0, 0] and ""angle"" defaults to 360°. Do not bind a repeated solid to reference planes; use numbers or expressions.
 - rotate: { ""axis"": ""z"", ""about"": [x, y, z], ""angle"": ""Blade Angle"" } turns a solid about an axis through a pivot (degrees, counter-clockwise looking down the axis) — blades, flaps, dampers, tilted panels, open doors. Draw the solid unturned (angle 0) around its pivot. In Revit a single box turns with its angle parameter (reference plane and labelled angular dimension); other turned solids keep the built angle.
   Angles and safe ranges: declare angle parameters with ""kind"": ""angle"" and a safe range, e.g. { ""name"": ""Blade Angle"", ""kind"": ""angle"", ""value"": 45, ""min"": 0, ""max"": 75 } (blades must not touch). ""min""/""max"" work on any length, angle or number parameter; the sliders stop there and types outside are refused. Keep every type's angle clear of 0°/180° or clear of 90° (Revit can't dimension a zero angle).
   Repeated blades that turn: make the blade a nested component (a parametric spec with one box turned by its own ""Angle"" parameter, pivot at its origin), drive it with ""values"": { ""Angle"": ""Blade Angle"" }, and repeat the placement: ""placements"": [{ ""at"": [...], ""repeat"": { ""count"": ""Blade Count"", ""step"": [42, 0, 0] } }]. Revit arrays the nested blades with the count, and every blade turns with Blade Angle.
-  Parametric arrays: when the number of copies should follow a size (louvre blades from the width, shelves from the height), declare an integer parameter with a formula, e.g. { ""name"": ""Blade Count"", ""kind"": ""integer"", ""formula"": ""rounddown((Width - 50) / 42)"" }, and set ""count"": ""Blade Count"". Formulas may use round, rounddown and roundup. Keep the count at least 2 for every type, and keep ""step"" a fixed pitch (numbers): in Revit it becomes a labelled array whose spacing stays at the built value.
-- nested (top-level list, next to ""solids""): a component with several parts that appears more than once or should be swappable — handles, hinges, knobs, casters, feet, brackets, fixtures. Built as its own family and loaded in.
-  { ""id"": ""handle"", ""spec"": { ""name"": ""Bar Handle"", ""category"": ""Generic Models"", ""mode"": ""complex"", ""parameters"": [ { ""name"": ""Length"", ""kind"": ""length"", ""value"": 300 }, { ""name"": ""Handle Material"", ""kind"": ""material"", ""value"": ""Brushed Steel"" } ], ""materials"": [...], ""solids"": [...] },
+  Parametric arrays: when the number of copies should follow a size (louvre blades from the width, shelves from the height, flange bolt count from nominal size), declare an integer parameter (fixed or formula, e.g. { ""name"": ""Blade Count"", ""kind"": ""integer"", ""formula"": ""rounddown((Width - 50) / 42)"" } or { ""name"": ""Bolt Count"", ""kind"": ""integer"", ""value"": 8 }), and set ""count"": ""Blade Count"". Formulas may use round, rounddown and roundup. Keep the count at least 2 for every type. For linear arrays keep ""step"" a fixed pitch (numbers). For circular arrays use the part's actual axis (""x"", ""y"" or ""z"") and center, with ""angle"": 360 for a full circle. In Parametric mode, a named count lets the builder create a labelled Revit array (RadialArray for circular patterns).
+- nested (top-level list, next to ""solids""): for assemblies with many parts, group related geometry into meaningful nested families, including subassemblies used only once when they need independent parametric control. For example, a valve can have a nested actuator, stem assembly and handle. Reuse the same nested family for identical components. Keep family-level reference planes, overall dimensions, and any MEP connectors in the host family.
+  { ""id"": ""handle"", ""spec"": { ""name"": ""Bar Handle"", ""category"": ""Generic Models"", ""mode"": ""parametric"", ""parameters"": [ { ""name"": ""Length"", ""kind"": ""length"", ""value"": 300 }, { ""name"": ""Handle Material"", ""kind"": ""material"", ""value"": ""Brushed Steel"" } ], ""materials"": [...], ""solids"": [...] },
     ""values"": { ""Length"": ""Door Height / 3"", ""Handle Material"": ""Hardware Material"" },
     ""placements"": [ { ""at"": [-200, ""Front"", 900], ""rotation"": 0 }, { ""at"": [200, ""Front"", 900], ""rotation"": 180 } ] }
   Model the component around its own origin (its insertion point). ""at"" is in this family's coordinates (numbers, plane names or expressions); ""rotation"" is degrees about the vertical axis.
-  ""values"" drives the component's length/number parameters from this family's parameters or expressions, and its material parameters from this family's material parameters. No nesting inside a nested component. Simple identical slats stay a ""repeat"".
+  Set a child that needs to flex to ""mode"": ""parametric"", and drive its geometry from its own parameters and reference planes. Map child dimensions and angles to host parameters or expressions through ""values"". Map child materials to named host material parameters. Define shared driving dimensions once in the host so changing one size updates all dependent parts. Use one level of nesting. Simple identical slats stay a ""repeat"".
 - Louvres and grilles: a dark backing plate set into the face, with repeated thin slats in front (repeat), never a flat painted panel.
 - Minimum size: Revit cannot make anything thinner than about 1 mm. Keep every thickness, wall, gap, edge and segment at least 1 mm.
 - Voids are a last resort. By default the user cuts each void by hand in Revit (Cut Geometry), so every void is manual work and the part looks uncut until then. Draw openings into the part itself instead:
@@ -108,10 +109,11 @@ MEP CONNECTORS (top-level ""connectors""; for equipment, air terminals, fixtures
 - { ""id"": ""supply"", ""domain"": ""duct"" | ""pipe"" | ""electrical"" | ""cabletray"" | ""conduit"", ""system"": ""SupplyAir"", ""at"": [x, y, z], ""direction"": ""-z"", ""diameter"": 250 } — or ""shape"": ""rect"" with ""width"" and ""height"" for rectangular ducts and cable trays.
 - ""at"" is the centre of the connector face and ""direction"" the way it faces, out of the object (+x, -x, +y, -y, +z, -z). Model a collar, spigot, flange or socket there whose outer face is exactly at ""at"" — the connector goes on that face (a short collar is added when there is none).
 - Sizes may be parameters (""diameter"": ""Neck Diameter"") so the connector follows the types. Systems: duct SupplyAir, ReturnAir, ExhaustAir, OtherAir; pipe SupplyHydronic, ReturnHydronic, DomesticColdWater, DomesticHotWater, Sanitary, Vent, FireProtectWet, OtherPipe; electrical PowerCircuit, Data, Telephone, FireAlarm, Lighting... ; fittings use Fitting. Optional ""flow"": in | out | bidirectional and ""label"".
-- Fittings and accessories (categories Duct Fittings, Pipe Fittings, Cable Tray Fittings, Conduit Fittings, Duct Accessories, Pipe Accessories): set top-level ""partType"" — Elbow (2 connectors), Tee (3), Cross (4), Transition (2), Cap (1), Union (2, couplings and flanges), Wye (3), ValveNormal (2, valves), Damper (2). Fitting connectors use ""system"": ""Fitting"" and sizes from parameters (""Nominal Diameter"", or ""Width""/""Height""). Fitting size and angle parameters (""Nominal Diameter"", ""Angle"") are ""instance"": true — Revit sets them per placed fitting. Use ""mode"": ""parametric"".
+- Fittings and accessories (categories Duct Fittings, Pipe Fittings, Cable Tray Fittings, Conduit Fittings, Duct Accessories, Pipe Accessories): set top-level ""partType"" — Elbow (2 connectors), Tee (3), Cross (4), Transition (2), Cap (1), Union (2, couplings and flanges), Wye (3), ValveNormal (2, valves), Damper (2). Fitting connectors use ""system"": ""Fitting"" and sizes from parameters (""Nominal Diameter"", or ""Width""/""Height""). Fitting size and angle parameters (""Nominal Diameter"", ""Angle"") are ""instance"": true — Revit sets them per placed fitting. Use ""mode"": ""parametric"". Use the plan and elevation centering rules in COORDINATES for the body, reference planes and connector positions.
 - Elbows: an ""Angle"" angle parameter (min 5, max 90) and ""angle"": ""Angle"" on both connectors. The body is a tube revolve about z that bends with Angle: { ""kind"": ""revolve"", ""axis"": ""z"", ""center"": [0, 0], ""radius"": ""Outside Diameter / 2"", ""bend"": ""Bend Radius"", ""angle"": [0, ""Angle""] }. End A at [""Bend Radius"", 0, 0] facing ""-y""; end B at [""Bend Radius * cos(Angle)"", ""Bend Radius * sin(Angle)"", 0] with ""direction"": [""-sin(Angle)"", ""cos(Angle)"", 0] so it turns with Angle. Outside Diameter and Bend Radius come from a lookup table keyed by Nominal Diameter. Build elbows as one bend (butt-weld style): sockets or flanges on end B cannot follow the angle yet.
 - Connector ""direction"" may be [dx, dy, dz] expressions for an end that turns with a parameter; formulas may use sin, cos and tan of angles in degrees.
-- Flanges: a ring (cylinder with innerRadius, or a rectangular frame) on the collar, sized from the connector (e.g. outer diameter = Diameter + 2 × flange width); bolt holes as repeated small cylinders in the ring are optional.
+- Flanges: a ring (cylinder with innerRadius, or a rectangular frame) on the collar, sized from the connector (e.g. outer diameter = Diameter + 2 × flange width).
+- Flange nuts: generate one seed hex nut per flange face and bolt circle, then use the Circular Array method (circular ""repeat"") for the entire pattern. Place the seed nut on the mounting face at radius ""Bolt Circle Diameter / 2"", aligned with the first bolt hole. Use the actual flange axis and centerline and match the hole pattern's starting angle and count. For a Y-axis flange centered on the family centerline use ""repeat"": { ""count"": ""Bolt Count"", ""axis"": ""y"", ""center"": [0, 0, 0], ""angle"": 360 }. Set ""Bolt Count"" from the flange schedule for parametric sizes. Apply the same pattern to repeated bolts and to bolt holes when they are modeled as repeated features. For a multi-piece fastener assembly, create one nested component and put the circular ""repeat"" on its placement.
 
 VISIBILITY (Revit's Visibility Settings; leave out when a part shows everywhere)
 - ""detail"": [""coarse"", ""medium"", ""fine""] — detail levels a solid shows at. Small or busy parts (bolts, slots, grilles, knobs, threads, labels) → [""medium"", ""fine""] or [""fine""]. For a detailed object add ONE simple stand-in (a box or cylinder of the overall size) with ""detail"": [""coarse""], and give the detailed parts [""medium"", ""fine""].
@@ -150,7 +152,7 @@ READING DRAWINGS AND PHOTOS (when references are attached)
 1. Identify each view (front, side, top, 3D). Work out which side is the front by matching features across views; a left view (seen from -X) shows the back on its left.
 2. Read every written dimension and work out a px→mm scale per view (scales can differ between views).
 3. Never fall back to a plain box or cylinder for an undimensioned part. Scale it from the drawing and look for flats on round bodies, grooves and necks, shoulders and steps, multi-piece joints, chamfers and face rings at openings, raised pads and bosses, bent or angled parts, tabs, washers, caps and holes.
-4. Coordinates: X = width (centred), Y = depth (front = -Y, Revit's Front elevation), Z = height (floor = 0).");
+4. Coordinates: X = width (centred), Y = depth (front = -Y, Revit's Front elevation), Z = height (floor = 0 for equipment; centreline = 0 for fittings and valves).");
             sb.AppendLine(@"
 FIDELITY FIELDS (always include; the builder ignores them, the user sees them)
 - ""drawingDims"": every dimension written on the drawings or stated in the description, so it can be checked against the family:
@@ -171,9 +173,10 @@ Before you answer, check your spec silently and fix anything that fails:
 - Every dimension written on the drawings or in the description is in ""drawingDims"", and the family matches it.
 - Counts match the references: openings, slots, holes, blades, buttons, screws, legs.
 - Every visible part touches the part it belongs to; nothing floats, nothing overlaps by accident.
-- Front is -Y, the floor is z = 0, the object is centred on X (unless it hangs from or sits against something).
+- Front is -Y and equipment sits at Z = 0. For every fitting and accessory type, verify that the functional centre stays on the built-in plan and elevation references when its size changes.
 - Every name you use (plane, parameter, material, solid or nested id) is defined and spelled the same everywhere.
 - Parametric: each plane offset agrees with the dimensions for every type; faces that should flex name a plane; no pair of planes is dimensioned twice; every type gives a value to each driving parameter.
+- Check that the flange nut array matches the bolt holes for each size, including count, bolt circle, and angular alignment. In assemblies with nested parts, check that each child parameter intended to flex is mapped to a defined host parameter or expression.
 - Connectors sit on a flat face of a solid and face out along the run.
 - Values are realistic for the real product; types differ only where the real range differs.");
             sb.AppendLine("\nAnswer with the JSON object only. No markdown fences, no comments, no explanation.");
@@ -237,7 +240,7 @@ Before you answer, check your spec silently and fix anything that fails:
             string.Join("\n", errors.Take(30).Select(e => "- " + e)) +
             "\n\nPrevious spec:\n" + previousJson;
 
-        public static string Change(string currentJson, string request, IEnumerable<string> reviewNotes)
+        public static string Change(string currentJson, string request, IEnumerable<string> reviewNotes, bool verifySpec = false)
         {
             var sb = new StringBuilder();
             sb.AppendLine("Here is the current family spec. Apply the requested change and return the complete updated JSON object.");
@@ -249,6 +252,8 @@ Before you answer, check your spec silently and fix anything that fails:
                 sb.AppendLine("\nReview notes to address:");
                 foreach (var n in notes) sb.AppendLine("- " + n);
             }
+            if (verifySpec)
+                sb.AppendLine("Verify the selected findings against the current JSON before editing. Fix each confirmed root cause, checking affected formulas, references, geometry and type values together. Preserve intentional behavior and unrelated entries.");
             sb.AppendLine("Update drawingDims to match. Set questions to [].");
             sb.AppendLine("\nCurrent spec:\n" + currentJson);
             return sb.ToString();
@@ -339,6 +344,23 @@ Numbers only, in mm. Every line at least 1 mm long; no two neighbouring points c
                               "outline edges exactly on that extent so they lock to the reference planes.");
             var list = (avoid ?? Enumerable.Empty<string>()).Where(a => !string.IsNullOrWhiteSpace(a)).ToList();
             if (list.Count > 0) sb.AppendLine("Already shown, give different ones: " + string.Join(", ", list) + ".");
+            return sb.ToString();
+        }
+
+        public const string SpecReviewSystem = @"Review a FamilyForge family by inspecting the complete current JSON spec. Any images are original design references.
+Check the relevant parameters, formulas and lookup values across types, reference planes and constraints, geometry and arrays, nested family links, and connectors. Use the design request and supplied references to identify intended behavior.
+Treat Check and Revit diagnostics as clues. Trace each failure to its JSON definition where supported by the evidence. If the evidence only points to the Revit builder, state that a spec edit may not resolve it. Group repeated symptoms with the same cause.
+Return one JSON object only: { ""score"": 0-10, ""good"": [""short strengths""], ""issues"": [""actionable findings""] }.
+List at most 10 findings, most important first. Name the JSON field, solid ID, parameter or affected types when possible. Use an empty issues list when no actionable problems are found.";
+
+        public static string SpecReviewUser(string currentJson, string description, IEnumerable<string> diagnostics)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("Current family spec JSON:\n" + currentJson);
+            if (!string.IsNullOrWhiteSpace(description)) sb.AppendLine("\nOriginal design request:\n" + description.Trim());
+            var clues = diagnostics?.Where(d => !string.IsNullOrWhiteSpace(d)).Select(d => d.Trim()).Distinct().Take(30).ToList();
+            if (clues != null && clues.Count > 0)
+                sb.AppendLine("\nCheck and Revit diagnostics:\n" + string.Join("\n", clues.Select(d => "- " + d)));
             return sb.ToString();
         }
 

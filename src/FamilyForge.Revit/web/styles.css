@@ -159,6 +159,12 @@ button:disabled { opacity: .4; cursor: default; }
 
 .params-panel { top: 14px; left: 14px; bottom: 82px; width: 280px; display: flex; flex-direction: column; padding: 14px 16px 6px; }
 .inspector { top: 14px; right: 14px; bottom: 82px; width: 310px; display: flex; flex-direction: column; padding: 16px 16px 6px; }
+#assemblyModes button { flex: 1; }
+.explode-spacing { display: grid; gap: 5px; margin-top: 9px; color: var(--soft); font-size: 12px; }
+.part-list { display: block; width: 100%; margin-top: 8px; padding: 3px; background: var(--input); color: var(--text); border: 1px solid var(--line); border-radius: 7px; }
+.part-list option { padding: 4px 6px; }
+#partRefinePanel textarea { display: block; box-sizing: border-box; width: 100%; margin-top: 5px; padding: 7px; border: 1px solid var(--line); border-radius: 7px; color: var(--text); background: var(--input); resize: vertical; }
+#partProposalChanges { overflow-wrap: anywhere; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .panel-head .label { margin: 0; }
 .panel-scroll { flex: 1; overflow: auto; margin: 0 -6px; padding: 0 6px 10px; }

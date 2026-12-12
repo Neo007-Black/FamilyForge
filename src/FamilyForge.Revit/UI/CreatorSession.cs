@@ -20,7 +20,7 @@ namespace FamilyForge.Revit.UI
 {
     /// <summary>
     /// One Family Creator window's state and workflow:
-    /// describe → AI spec → validate/repair → temporary Revit build → AI visual review → refine/update → create (save, load, place).
+    /// Describe → AI spec → validate and preview → refine or update → create in Revit.
     /// Runs on the WPF (Revit UI) thread; AI work is awaited, Revit work goes through the dispatcher.
     /// </summary>
     public sealed class CreatorSession : IDisposable
@@ -36,6 +36,7 @@ namespace FamilyForge.Revit.UI
 
         // Current draft
         private Draft _current;
+        private (string Id, string Original, FamilySpec Spec, string Request) _partProposal;
         private readonly Stack<Draft> _history = new Stack<Draft>();
         private string _description = "", _units = "metric", _mode = SpecModes.Parametric, _category = "Auto";
         private readonly HistoryStore _historyStore = new HistoryStore();
@@ -92,6 +93,9 @@ namespace FamilyForge.Revit.UI
                     case "analyzeExisting": await RunAsync(() => AnalyzeExistingAsync((bool?)m["auto"] ?? false)); break;
                     case "pickRfa": await RunAsync(() => PickRfaAsync()); break;
                     case "refineFix": await RunAsync(() => RefineFixAsync(m)); break;
+                    case "refineParts": await RunAsync(() => RefinePartsAsync(m)); break;
+                    case "applyPartRefinement": ApplyPartRefinement((string)m["id"]); break;
+                    case "discardPartRefinement": if (_partProposal.Id == (string)m["id"]) _partProposal = default; break;
                     case "create": await RunAsync(() => CreateAsync(m)); break;
                     case "previous": Previous(); break;
                     case "stop": _cts?.Cancel(); Step("Stopping…"); break;
@@ -339,6 +343,11 @@ namespace FamilyForge.Revit.UI
             else if (skip)
                 request = request.TrimEnd() + "\nWhere something is unclear, use your best guess.";
 
+            string templateKind = FamilyTemplates.FromRequest(_description)
+                ?? FamilyTemplates.FromRequest(string.Join("\n", otherAnswers?.Select(a => a.a) ?? Enumerable.Empty<string>()));
+            if (templateKind != null)
+                request += $"\nUse {templateKind} family placement. FamilyForge will select the Revit template separately from the category.";
+
             var own = ExampleLibrary.Matches(_description, _category, _mode);
             if (own.Count > 0) Step("Using your approved example" + (own.Count > 1 ? "s" : "") + ": " + string.Join(", ", own.Select(e => e.Name)), "done");
             string estimate = settings.DesignEstimate();
@@ -349,6 +358,7 @@ namespace FamilyForge.Revit.UI
                 Description = request, Mode = _mode, Units = _units, Category = _category,
                 References = _references.Concat(_symbolRefs).ToList(), Model = settings.Model, OwnExamples = own,
             }, _cts.Token);
+            r.Spec.TemplateKind = TwoD.Is2D(r.Spec) ? null : templateKind;
             try { var fresh = AppSettings.Load(); fresh.RecordDesignTime(designClock.Elapsed.TotalSeconds); fresh.Save(); } catch { /* the estimate is a nicety */ }
             if (saved != null)
             {
@@ -394,30 +404,17 @@ namespace FamilyForge.Revit.UI
         }
 
         /// <summary>
-        /// Refine, step 1: one AI check of clean renders (3D, front, side) against the description and references.
-        /// Runs only when the user presses Refine; the mismatches come back as a list the user can tick and add notes to.
+        /// Refine, step 1: inspect the current JSON and use Check and Revit diagnostics to trace failures.
         /// </summary>
         private async Task RefineAsync()
         {
             if (_current == null) throw new InvalidOperationException("Generate a family first.");
-            Step("Refine: rendering the preview…");
-            var shots = new JArray { new JObject { ["view"] = "3d" }, new JObject { ["view"] = "front" }, new JObject { ["view"] = "side" } };
-            var token = await RequestSnapshotAsync(shots: shots);
-            var renders = new List<AiImage>(); var captions = new List<string>();
-            var names = new[] { "3D view", "Front view", "Side view" };
-            if (token is JArray urls)
-                for (int i = 0; i < urls.Count && i < names.Length; i++)
-                {
-                    string url = (string)urls[i];
-                    if (string.IsNullOrEmpty(url) || !url.StartsWith("data:", StringComparison.Ordinal)) continue;
-                    renders.Add(AiImage.FromDataUrl($"view{i + 1}.jpg", url)); captions.Add(names[i]);
-                }
-            if (renders.Count == 0) throw new InvalidOperationException("The preview could not be rendered for the check.");
-
+            var draft = _current;
+            var diagnostics = RevitProblems(draft.Build).Concat(draft.Validation.Errors).Concat(draft.Checks.Notes);
             var gen = NewGenerator(out var settings, out _);
-            var r = await gen.ReviewAsync(_current.Spec, _description, _references, renders, settings.Model, _cts.Token, null, null, captions);
+            var r = await gen.ReviewSpecAsync(draft.Spec, _description, diagnostics, _references, settings.Model, _cts.Token);
             Send("refineResult", new { good = r.Good, issues = r.Issues, score = r.Score });
-            Step(r.Issues.Count == 0 ? "Refine · no mismatches found" : $"Refine · {r.Issues.Count} mismatch(es) found. Tick the ones to fix, add notes, then Fix.", "done");
+            Step(r.Issues.Count == 0 ? "Refine · no issues found in the JSON spec" : $"Refine · {r.Issues.Count} finding(s). Select the ones to address, then click Fix.", "done");
         }
 
         /// <summary>Refine, step 2: one fix pass for the ticked mismatches plus the user's own notes.</summary>
@@ -428,8 +425,40 @@ namespace FamilyForge.Revit.UI
             var issues = (m["issues"] as JArray)?.Select(t => (string)t).Where(t => !string.IsNullOrWhiteSpace(t)).ToList() ?? new List<string>();
             if (issues.Count == 0 && notes.Length == 0) throw new InvalidOperationException("Tick at least one mismatch or write a note.");
             var gen = NewGenerator(out var settings, out _);
-            var r = await gen.ChangeAsync(_current.Spec, notes, issues, _references, _units, settings.Model, _cts.Token);
+            var r = await gen.ChangeAsync(_current.Spec, notes, issues, _references, _units, settings.Model, _cts.Token, verifySpec: true);
             await ApplyChangeAsync(gen, settings, r, notes.Length > 0 ? notes : "Fix the mismatches found by Refine");
+        }
+
+        private async Task RefinePartsAsync(JObject message)
+        {
+            if (_current == null) throw new InvalidOperationException("Generate a family first.");
+            string instruction = ((string)message["text"] ?? "").Trim();
+            if (instruction.Length == 0) throw new InvalidOperationException("Describe the change for the selected parts.");
+            _partProposal = default;
+            var original = _current.Spec.Clone();
+            var parts = (message["parts"] as JArray)?.ToObject<List<PartSelection>>();
+            var gen = NewGenerator(out var settings, out _);
+            var result = await gen.RefinePartsAsync(original, parts, instruction, _units, settings.Model, _cts.Token);
+            _cts.Token.ThrowIfCancellationRequested();
+            var originalJson = original.ToJson(false);
+            if (_current?.Spec.ToJson(false) != originalJson) throw new InvalidOperationException("The family changed while refining. Select the parts again.");
+            if (result.Changed.Count > 0)
+                _partProposal = (Guid.NewGuid().ToString("N"), originalJson, result.Spec, instruction);
+            Send("partProposal", new { id = _partProposal.Id, changes = result.Changed, note = result.Note });
+        }
+
+        private void ApplyPartRefinement(string id)
+        {
+            if (_cts != null || _partProposal.Id == null || _partProposal.Id != id ||
+                _current?.Spec.ToJson(false) != _partProposal.Original)
+                throw new InvalidOperationException("This proposal has expired. Review the selected parts again.");
+            var draft = NewDraft(_partProposal.Spec, 1);
+            draft.Changes = SpecDiff.Compare(_current.Spec, draft.Spec);
+            draft.ChangeRequest = _partProposal.Request;
+            _history.Push(_current);
+            _current = draft;
+            SendResult(draft);
+            Step("Applied the selected part changes.", "done");
         }
 
         /// <summary>
@@ -593,6 +622,8 @@ namespace FamilyForge.Revit.UI
         /// <summary>Make the AI's changed spec the current version, show what changed, and check it did what was asked.</summary>
         private async Task ApplyChangeAsync(FamilyGenerator gen, AppSettings settings, GenerationResult r, string request)
         {
+            r.Spec.TemplateKind = TwoD.Is2D(r.Spec) || _editTitle != null
+                ? null : FamilyTemplates.FromRequest(request) ?? _current.Spec.TemplateKind;
             var draft = NewDraft(r.Spec, r.Attempts);
             draft.Changes = SpecDiff.Compare(_current.Spec, r.Spec);
             draft.ChangeRequest = request;
@@ -779,13 +810,15 @@ namespace FamilyForge.Revit.UI
         /// <summary>The only step that touches Revit: build into the open family or a template, save, load, place.</summary>
         private async Task CreateAsync(JObject m)
         {
-            if (_current?.Spec == null) throw new InvalidOperationException("Generate a family first.");
+            var draft = _current;
+            if (draft?.Spec == null) throw new InvalidOperationException("Generate a family first.");
+            var cancellation = _cts.Token;
             if (m["simplifiedPlan"] != null) _simplifiedPlan = (bool)m["simplifiedPlan"]; // the switch as it is now, also for loaded specs
             var settings = AppSettings.Load();
             await EmailAccess.EnsureAllowedLiveAsync(settings, _cts.Token);
             var standards = FirmStandards.Load(settings.StandardsFolder);
             string name = ((string)m["familyName"] ?? "").Trim();
-            if (name.Length == 0) name = standards.FamilyName(_current.Spec.Category, _current.Spec.Name);
+            if (name.Length == 0) name = standards.FamilyName(draft.Spec.Category, draft.Spec.Name);
             string folder = ((string)m["folder"] ?? "").Trim();
             if (folder.Length == 0) folder = standards.Config.SaveFolder ?? settings.SaveFolder;
             if (string.IsNullOrWhiteSpace(folder))
@@ -800,32 +833,50 @@ namespace FamilyForge.Revit.UI
             }
             string templatePath = intoActive ? null : ((string)m["templatePath"] ?? "").Trim();
             if (string.IsNullOrEmpty(templatePath)) templatePath = null;
-            if (templatePath != null)
+            if (templatePath != null && draft.Spec.TemplateKind == null)
             {
-                settings.TemplateByCategory[TemplateKey(_current.Spec.Category ?? "Generic Models")] = templatePath;
+                settings.TemplateByCategory[TemplateKey(draft.Spec.Category ?? "Generic Models")] = templatePath;
                 settings.Save();
             }
 
-            Step(intoActive ? "Building into the open family…" : $"Building from {(templatePath != null ? Path.GetFileName(templatePath) : "the default template")}…");
-            var spec = _current.Spec;
+            var spec = draft.Spec;
+            string templateName = templatePath != null ? Path.GetFileName(templatePath)
+                : spec.TemplateKind != null ? $"the {spec.TemplateKind} template" : "the default template";
+            var opt = new BuildOptions
+            {
+                Imperial = _units == "imperial", SimplifiedPlan = _simplifiedPlan, SaveFolder = folder, FileName = name,
+                ExportImage = false, TemplatePath = templatePath, CutVoids = settings.CutVoids,
+            };
+            Step("Preparing geometry and checking family types…");
+            var builder = await Task.Run(() =>
+            {
+                var prepared = new FamilyBuilder(null, spec, opt);
+                prepared.Prepare();
+                return prepared;
+            }, cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            if (_current != draft) throw new InvalidOperationException("The draft changed while preparing the family. Create it again from the current draft.");
+            Step((intoActive ? "Building into the open family" : $"Building from {templateName}")
+                + "… Revit may be busy while creating geometry.");
             var build = await App.Dispatcher.InvokeAsync(app =>
             {
-                var opt = new BuildOptions
-                {
-                    Imperial = _units == "imperial", SimplifiedPlan = _simplifiedPlan, SaveFolder = folder, FileName = name,
-                    ExportImage = false, TemplatePath = templatePath, CutVoids = settings.CutVoids,
-                };
+                cancellation.ThrowIfCancellationRequested();
                 if (intoActive)
                 {
                     var doc = app.ActiveUIDocument?.Document;
                     if (doc == null || !doc.IsFamilyDocument) throw new InvalidOperationException("No family is open in Revit. Open a family template, or choose a template file.");
+                    if (_editTitle != null && !string.Equals(doc.Title, _editTitle, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"Make {_editTitle} the active window in Revit first.");
                     opt.TargetDocument = doc;
                 }
-                return new FamilyBuilder(app.Application, spec, opt).Build();
+                return builder.Build(app.Application);
             });
-            _current.Build = build;
-            SendResult(_current);
-            SendSizeCheck(build, m["expectedSize"] as JArray);
+            draft.Build = build;
+            if (_current == draft)
+            {
+                Send("buildReport", new { build = build.ToJson() });
+                SendSizeCheck(build, m["expectedSize"] as JArray);
+            }
             if (!build.Ok)
             {
                 Step("Revit could not build it. The problems are listed under Checks; press Refine to let the AI fix them.", "error");
@@ -838,21 +889,21 @@ namespace FamilyForge.Revit.UI
             _lastSaved = build.RfaPath;
             Send("created", new { message = msg, path = build.RfaPath });
             Step(msg, "done");
-            await SaveToHistoryAsync(name, build.RfaPath);
+            await SaveToHistoryAsync(draft, name, build.RfaPath);
             if (RevitProblems(build).Count > 0)
-                Step("Revit reported warnings (see Checks). Describe the fix in Change with AI, then Create family again.", "error");
+                Step("Revit reported warnings. Press Refine to check the JSON spec, then Create family again after fixing it.", "error");
         }
 
         /// <summary>The created version is the approved one: keep it in the five-family history.</summary>
-        private async Task SaveToHistoryAsync(string name, string rfaPath)
+        private async Task SaveToHistoryAsync(Draft draft, string name, string rfaPath)
         {
             try
             {
                 string thumb = (string)(await RequestSnapshotAsync(thumbnail: true) as JValue);
                 _historyStore.Save(new HistoryEntry
                 {
-                    Name = name, Category = _current.Spec.Category, Mode = _current.Spec.Mode, Units = _units,
-                    Description = _description, RfaPath = rfaPath, Thumbnail = thumb, Spec = _current.Spec.Clone(),
+                    Name = name, Category = draft.Spec.Category, Mode = draft.Spec.Mode, Units = _units,
+                    Description = _description, RfaPath = rfaPath, Thumbnail = thumb, Spec = draft.Spec.Clone(),
                 });
                 SendHistory();
             }
@@ -912,7 +963,8 @@ namespace FamilyForge.Revit.UI
             var templates = await Task.Run(() => FindTemplates(info.root));
             var settings = AppSettings.Load();
             string remembered = null;
-            if (_current?.Spec?.Category != null) settings.TemplateByCategory.TryGetValue(TemplateKey(_current.Spec.Category), out remembered);
+            if (_current?.Spec?.Category != null && _current.Spec.TemplateKind == null)
+                settings.TemplateByCategory.TryGetValue(TemplateKey(_current.Spec.Category), out remembered);
             // A template remembered from another Revit version may be too new to open here: only offer ones under this Revit's template folders.
             if (remembered != null && !templates.Any(t => string.Equals((string)t.GetType().GetProperty("path").GetValue(t), remembered, StringComparison.OrdinalIgnoreCase))) remembered = null;
             Send("templates", new { active = info.activeTitle, activeForms = info.activeForms, templates, remembered });
@@ -966,6 +1018,7 @@ namespace FamilyForge.Revit.UI
 
         private void SendResult(Draft d)
         {
+            _partProposal = default;
             var standards = FirmStandards.Load(AppSettings.Load().StandardsFolder);
             Send("result", new
             {
@@ -997,6 +1050,7 @@ namespace FamilyForge.Revit.UI
             if (!v.Ok) throw new InvalidOperationException(string.Join("\n", v.Errors));
             // Renames do not change geometry; the next build or Create family applies them.
             _current.Spec = spec; _current.Validation = v; _current.Checks = SpecChecks.Run(spec, v);
+            _current.Build = null;
             SendResult(_current);
         }
 

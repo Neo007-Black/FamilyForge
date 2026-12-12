@@ -10,7 +10,7 @@ const THEMES = {
   light: { grid1: 0xd9d2c4, grid2: 0xe6e0d5, edge: 0x3a3631, edgeOpacity: 0.45, dim: 0x9c7a3c, plane: 0x8a94ab },
 };
 
-export function createPreview(container) {
+export function createPreview(container, onPartPick) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   container.appendChild(renderer.domElement);
@@ -44,11 +44,75 @@ export function createPreview(container) {
   const dimGroup = new THREE.Group();
   const symbolGroup = new THREE.Group();
   const connectorGroup = new THREE.Group();
-  scene.add(content, planeGroup, dimGroup, symbolGroup, connectorGroup);
+  const guideGroup = new THREE.Group();
+  scene.add(content, planeGroup, dimGroup, symbolGroup, connectorGroup, guideGroup);
   let grid = null;
 
   let current = null, box = G.fitBox([]), view = '3d', detail = 'fine', showVoids = false, showPlanes = true, showDims = true;
   let theme = THEMES.dark, units = 'metric';
+  let exploded = false, spacing = 1, layoutBox = box, offsets = [];
+  let selected = new Set();
+  const highlight = 0xe68c26;
+
+  if (onPartPick) {
+    const canvas = renderer.domElement;
+    const ray = new THREE.Raycaster();
+    let down;
+    canvas.addEventListener('pointerdown', e => {
+      down = e.isPrimary && e.button === 0 ? [e.clientX, e.clientY] : null;
+    });
+    canvas.addEventListener('pointerup', e => {
+      const start = down;
+      down = null;
+      if (!start || !e.isPrimary || e.button !== 0 || Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 4) return;
+      const rect = canvas.getBoundingClientRect();
+      ray.setFromCamera(new THREE.Vector2((e.clientX - rect.left) / rect.width * 2 - 1, 1 - (e.clientY - rect.top) / rect.height * 2), camera);
+      const hits = ray.intersectObjects(content.children.filter(m => m.isMesh && m.visible), false);
+      onPartPick(hits[0]?.object.userData.partIndex ?? -1, e.ctrlKey || e.metaKey);
+    });
+    canvas.addEventListener('pointercancel', () => { down = null; });
+  }
+
+  function drawGuides() {
+    clear(guideGroup);
+    if (!exploded) return;
+    for (const i of selected) {
+      const o = current?.objects[i];
+      const shift = offsets[i];
+      if (!o || !shift?.some(v => v !== 0)) continue;
+      const start = new THREE.Vector3(...o.min.map((v, k) => (v + o.max[k]) / 2));
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([start, start.clone().add(new THREE.Vector3(...shift))]),
+        new THREE.LineDashedMaterial({ color: highlight, transparent: true, opacity: 0.65, dashSize: Math.max(box.radius / 35, 1), gapSize: Math.max(box.radius / 55, 1) }));
+      line.computeLineDistances();
+      guideGroup.add(line);
+    }
+  }
+
+  function applySelection() {
+    for (const mesh of content.children) {
+      const active = selected.has(mesh.userData.partIndex);
+      if (mesh.userData.edge) {
+        mesh.material.color.setHex(active ? highlight : theme.edge);
+        mesh.material.opacity = active ? 1 : theme.edgeOpacity;
+      } else if (mesh.material.emissive) {
+        mesh.material.emissive.setHex(active ? highlight : 0);
+        mesh.material.emissiveIntensity = active ? 0.42 : 0;
+      }
+    }
+    drawGuides();
+  }
+
+  function positionParts() {
+    const objects = current?.objects || [];
+    offsets = G.explodedOffsets(objects, exploded ? spacing : 0);
+    for (const mesh of content.children) mesh.position.set(...offsets[mesh.userData.partIndex]);
+    layoutBox = exploded && objects.length ? G.fitBox(objects.flatMap((o, index) => {
+      if (o.hidden || o.void) return [];
+      const shift = offsets[index];
+      return [{ min: o.min.map((v, i) => v + shift[i]), max: o.max.map((v, i) => v + shift[i]) }];
+    })) : box;
+    drawGuides();
+  }
 
   function material(o) {
     const color = new THREE.Color(o.color || '#b0b0b0');
@@ -178,7 +242,7 @@ export function createPreview(container) {
   function show(sceneData, opts = {}) {
     current = sceneData;
     clear(content);
-    for (const o of sceneData.objects || []) {
+    for (const [partIndex, o] of (sceneData.objects || []).entries()) {
       if (o.hidden) continue; // switched off by its yes/no parameter
       // Nested-family parts are drawn in their own coordinates, then rotated about z and moved to the insertion point.
       const made = geometry(o.nest ? { ...o, min: o.lmin, max: o.lmax } : o);
@@ -197,12 +261,12 @@ export function createPreview(container) {
       if (turn) g.applyMatrix4(turn);
       if (nestMatrix) g.applyMatrix4(nestMatrix);
       const mesh = new THREE.Mesh(g, material(o));
-      mesh.userData = { id: o.id, isVoid: !!o.void, detail: o.detail, views: o.views };
+      mesh.userData = { id: o.id, partIndex, isVoid: !!o.void, detail: o.detail, views: o.views };
       mesh.visible = shown(mesh.userData);
       content.add(mesh);
       if (!o.void) {
         const edges = new THREE.LineSegments(new THREE.EdgesGeometry(g, 25), new THREE.LineBasicMaterial({ color: theme.edge, transparent: true, opacity: theme.edgeOpacity }));
-        edges.userData = { edge: true, detail: o.detail, views: o.views };
+        edges.userData = { edge: true, partIndex, detail: o.detail, views: o.views };
         edges.visible = shown(edges.userData);
         content.add(edges);
       }
@@ -210,6 +274,8 @@ export function createPreview(container) {
     }
     const prev = box;
     box = G.fitBox((sceneData.objects || []).length ? sceneData.objects : symbolBoxes(sceneData.symbols));
+    positionParts();
+    applySelection();
     if (grid) { scene.remove(grid); grid.geometry.dispose(); }
     const span = Math.max(2000, Math.ceil(box.radius * 4 / 500) * 500);
     grid = new THREE.GridHelper(span, Math.round(span / 250), theme.grid1, theme.grid2);
@@ -227,7 +293,7 @@ export function createPreview(container) {
 
   function drawPlanes() {
     clear(planeGroup);
-    if (!current || !showPlanes || view === '3d') return;
+    if (!current || exploded || !showPlanes || view === '3d') return;
     const mat = new THREE.LineDashedMaterial({ color: theme.plane, dashSize: 40, gapSize: 25 });
     for (const p of current.planes || []) {
       const seg = G.planeSegment(p, view, box);
@@ -242,7 +308,7 @@ export function createPreview(container) {
   /** Overall W / D / H as gold dimension lines with end ticks, offset from the object. */
   function drawDims() {
     for (const c of [...dimGroup.children]) { dimGroup.remove(c); c.geometry?.dispose(); c.material?.dispose(); if (c.element) c.element.remove(); }
-    if (!current || !showDims || box.empty) return;
+    if (!current || exploded || !showDims || box.empty) return;
     const [x0, y0, z0] = box.min, [x1, y1, z1] = box.max;
     const off = Math.max(box.size[0], box.size[1], box.size[2]) * 0.08 + 60, tick = off * 0.35;
     const mat = new THREE.LineBasicMaterial({ color: theme.dim });
@@ -274,7 +340,7 @@ export function createPreview(container) {
     if (u.isVoid) return showVoids;
     if (u.detail && !u.detail.includes(detail)) return false;
     if (u.views && view !== '3d' && !u.views.includes(view)) return false;
-    if (view === 'plan' && current?.symbolOnly) return false;   // the 2D symbol replaces the 3D in plan
+    if (view === 'plan' && current?.symbolOnly && !exploded) return false;   // the 2D symbol replaces the 3D in plan
     return true;
   }
   function applyVisibility() {
@@ -286,6 +352,7 @@ export function createPreview(container) {
   const CONNECTOR_COLORS = { duct: 0x378ADD, pipe: 0xD85A30, electrical: 0xBA7517, cabletray: 0x7F77DD, conduit: 0x7F77DD };
   function drawConnectors() {
     clear(connectorGroup);
+    if (exploded) return;
     for (const c of current?.connectors || []) {
       const color = CONNECTOR_COLORS[c.domain] ?? 0x378ADD;
       const mat = new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true });
@@ -316,7 +383,7 @@ export function createPreview(container) {
   /** 2D plan symbols: symbolic lines on the floor, shown in Plan only (as in Revit). */
   function drawSymbols() {
     clear(symbolGroup);
-    if (!current || view !== 'plan') return;
+    if (!current || exploded || view !== 'plan') return;
     const mat = () => new THREE.LineBasicMaterial({ color: theme.edge, transparent: true, opacity: Math.max(0.85, theme.edgeOpacity) });
     for (const y of current.symbols || []) {
       if (y.hidden || (y.detail && !y.detail.includes(detail))) continue;
@@ -366,8 +433,8 @@ export function createPreview(container) {
   function setView(v, refit) {
     view = v;
     applyVisibility();
-    const c = new THREE.Vector3(...box.center);
-    const r = Math.max(box.radius, 200);
+    const c = new THREE.Vector3(...layoutBox.center);
+    const r = Math.max(layoutBox.radius, 200);
     if (v === '3d') {
       camera = persp;
       controls.object = persp;
@@ -446,6 +513,20 @@ export function createPreview(container) {
   return {
     show,
     setView: v => setView(v, true),
+    setSelectedParts(indices) { selected = new Set(indices); applySelection(); },
+    setExplosion(on, value, refit = true) {
+      const previous = layoutBox;
+      exploded = on;
+      spacing = value;
+      positionParts();
+      drawConnectors();
+      if (refit || view !== '3d') setView(view, true);
+      else {
+        const scale = Math.max(layoutBox.radius, 200) / Math.max(previous.radius, 200);
+        persp.position.sub(controls.target).multiplyScalar(scale).add(controls.target);
+        controls.update();
+      }
+    },
     setShowVoids(on) { showVoids = on; applyVisibility(); },
     /** 'coarse' | 'medium' | 'fine' */
     setDetail(level) { detail = ['coarse', 'medium', 'fine'].includes(level) ? level : 'fine'; applyVisibility(); },
@@ -455,7 +536,7 @@ export function createPreview(container) {
     /** 'dark' | 'light': grid, edges, planes and dimension colours follow the app theme. */
     setTheme(name) {
       theme = THEMES[name] || THEMES.dark;
-      content.children.forEach(m => { if (m.userData.edge) { m.material.color.setHex(theme.edge); m.material.opacity = theme.edgeOpacity; } });
+      applySelection();
       if (grid) { scene.remove(grid); grid.geometry.dispose(); grid = null; }
       if (current) {
         const span = Math.max(2000, Math.ceil(box.radius * 4 / 500) * 500);
@@ -522,6 +603,6 @@ export function createPreview(container) {
         setView(before, true);
       }
     },
-    dispose() { running = false; ro.disconnect(); clear(content); clear(planeGroup); renderer.dispose(); renderer.domElement.remove(); labels.domElement.remove(); },
+    dispose() { running = false; ro.disconnect(); clear(content); clear(planeGroup); clear(guideGroup); renderer.dispose(); renderer.domElement.remove(); labels.domElement.remove(); },
   };
 }

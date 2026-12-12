@@ -26,6 +26,7 @@ namespace FamilyForge.Core.Spec
             var o = new JObject
             {
                 ["id"] = r.Id,
+                ["sourceId"] = r.SourceId,
                 ["kind"] = r.Kind,
                 ["void"] = r.IsVoid,
                 ["color"] = r.IsVoid ? "#FF5A5A" : (mat?.Color ?? "#B0B0B0"),

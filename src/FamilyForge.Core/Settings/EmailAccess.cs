@@ -32,8 +32,13 @@ namespace FamilyForge.Core.Settings
         private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
         private static string _cachedDeviceId;
 
-        public static string Endpoint(AppSettings s) =>
-            !string.IsNullOrWhiteSpace(s?.AuthEndpoint) ? s.AuthEndpoint.Trim() : DefaultEndpoint;
+        public static string Endpoint(AppSettings s)
+        {
+            string ep = s?.AuthEndpoint?.Trim();
+            if (string.IsNullOrWhiteSpace(ep) || ep.EndsWith("/macros/s/demo/exec", StringComparison.OrdinalIgnoreCase))
+                return DefaultEndpoint;
+            return ep;
+        }
 
         public static bool IsRequired(AppSettings s) => !string.IsNullOrWhiteSpace(Endpoint(s));
 

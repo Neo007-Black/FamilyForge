@@ -60,7 +60,7 @@ namespace FamilyForge.Revit.RevitOps
     /// </summary>
     public sealed class FamilyBuilder
     {
-        private readonly Application _app;
+        private Application _app;
         private FamilySpec _spec; // replaced once by Flex.Prepare in Parametric mode
         private readonly BuildOptions _opt;
         private readonly BuildReport _rep = new BuildReport();
@@ -84,30 +84,44 @@ namespace FamilyForge.Revit.RevitOps
         private readonly HashSet<string> _placedNested = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, SolidSpec> _lineArrayOriginals = new Dictionary<string, SolidSpec>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _labelledParams = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _automaticDimensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _shapeDimensionParameters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private FamilySpec _beforeAutomaticDimensions;
+        private bool _retryWithoutAutomaticDimensions;
+        private bool _skipAutomaticDimensions;
 
         public FamilyBuilder(Application app, FamilySpec spec, BuildOptions opt)
         {
             _app = app; _spec = spec.Clone(); _opt = opt ?? new BuildOptions();
         }
 
-        public BuildReport Build()
+        internal void Prepare()
         {
             var v = SpecValidator.Validate(_spec);
-            if (!v.Ok) { _rep.Errors.AddRange(v.Errors); return _rep; }
+            if (!v.Ok) { _rep.Errors.AddRange(v.Errors); return; }
             Lookups.MarkInstance(_spec);
             Nested.PropagateInstance(_spec);   // Revit refuses type formulas that use instance parameters
             if (_spec.Mode == SpecModes.Parametric)
             {
+                _beforeAutomaticDimensions = _spec;
                 // Curved parts flex through driven planes their flat faces lock to (see Flex).
                 // Outlines, curved parts and faces given as expressions flex through driven planes (see Flex).
                 // Box faces and part ends only get planes (no FlexLock), so a changed plane count also counts.
-                var prepared = Flex.Prepare(_spec, out var locks);
-                if (locks.Count > 0 || prepared.Planes.Count != _spec.Planes.Count)
+                if (!_skipAutomaticDimensions)
                 {
-                    Nested.PropagateInstance(prepared);   // a driven plane's formula may use an instance size (e.g. Pipe Diameter)
-                    var v2 = SpecValidator.Validate(prepared);
-                    if (v2.Ok) { _spec = prepared; _flexLocks = locks; }
-                    else _rep.Warnings.Add("Parts sized by formulas will not flex: " + v2.Errors.First());
+                    var prepared = Flex.Prepare(_spec, out var locks);
+                    if (locks.Count > 0 || prepared.Planes.Count != _spec.Planes.Count)
+                    {
+                        Nested.PropagateInstance(prepared);
+                        var v2 = SpecValidator.Validate(prepared);
+                        if (v2.Ok)
+                        {
+                            _automaticDimensions.UnionWith(prepared.Dimensions.Skip(_spec.Dimensions.Count).Select(d => d.Param));
+                            _spec = prepared;
+                            _flexLocks = locks;
+                        }
+                        else _rep.Warnings.Add("Parts sized by formulas will not flex: " + v2.Errors.First());
+                    }
                 }
                 // Repeats whose count follows a parameter: nested line-based families arrayed in the host (see LineArrays).
                 var arrayed = LineArrays.Prepare(_spec, out var made);
@@ -124,7 +138,27 @@ namespace FamilyForge.Revit.RevitOps
             }
             _res = new SpecResolver(_spec, _spec.Types[0]);
             ComputeExtents();
+        }
 
+        public BuildReport Build() => Build(_app);
+
+        internal BuildReport Build(Application app)
+        {
+            var report = BuildOnce(app);
+            if (!_retryWithoutAutomaticDimensions) return report;
+
+            var retry = new FamilyBuilder(app, _beforeAutomaticDimensions, _opt) { _skipAutomaticDimensions = true };
+            var fallback = retry.BuildOnce(app);
+            if (fallback.Ok)
+                fallback.Warnings.Insert(0, "Revit rejected automatic formula-driven dimensions. The family was built with its explicit constraints. Affected sizes and offsets stay as built.");
+            return fallback.Ok ? fallback : report;
+        }
+
+        private BuildReport BuildOnce(Application app)
+        {
+            if (_res == null && _rep.Errors.Count == 0) Prepare();
+            if (_rep.Errors.Count > 0) return _rep;
+            _app = app;
             if (_opt.TargetDocument != null)
             {
                 if (!_opt.TargetDocument.IsFamilyDocument) { _rep.Errors.Add("The active document is not a family. Open a family template first."); return _rep; }
@@ -142,25 +176,31 @@ namespace FamilyForge.Revit.RevitOps
                 }
                 else
                 {
-                    try { template = Categories.FindTemplate(_app, _spec.Category, _opt.Imperial, _rep.Warnings); }
+                    try { template = Categories.FindTemplate(_app, _spec.Category, _opt.Imperial, _rep.Warnings, templateKind: _spec.TemplateKind); }
                     catch (Exception e) { _rep.Errors.Add(e.Message); return _rep; }
                     if (_spec.Category == LineArrays.Category && Path.GetFileName(template).IndexOf("line based", StringComparison.OrdinalIgnoreCase) < 0)
                     { _rep.Errors.Add("The Generic Model line based template was not found."); return _rep; }
                     if (TwoD.Is2D(_spec) && Path.GetFileName(template).IndexOf(_spec.FamilyKind == TwoD.Detail ? "Detail" : "Annotation", StringComparison.OrdinalIgnoreCase) < 0)
                     { _rep.Errors.Add($"The {(_spec.FamilyKind == TwoD.Detail ? "Detail Item" : "Generic Annotation")} template was not found. Pick it with Build into → Template."); return _rep; }
                 }
-                // A template saved by a newer Revit (or a remembered one from another version) cannot be opened:
-                // skip it and try this Revit's own templates instead of failing.
+                // Retry only automatically selected templates. A selected template defines placement behavior
+                // that a default template with the same category may not share.
                 var rejected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 for (int attempt = 0; ; attempt++)
                 {
                     try { _doc = _app.NewFamilyDocument(template); break; }
-                    catch (Exception e) when (attempt < 4)
+                    catch (Exception e)
                     {
+                        if (!string.IsNullOrEmpty(_opt.TemplatePath))
+                        {
+                            _rep.Errors.Add($"Revit {_app.VersionNumber} could not open the selected template '{Path.GetFileName(template)}': {e.Message.Trim()} Choose a compatible template under Build into → Template.");
+                            return _rep;
+                        }
+                        if (attempt >= 4) throw;
                         rejected.Add(template);
                         _rep.Warnings.Add($"Template '{Path.GetFileName(template)}' could not be opened in Revit {_app.VersionNumber} ({e.Message.Trim()}); using one from this Revit instead.");
-                        try { template = Categories.FindTemplate(_app, _spec.Category, _opt.Imperial, _rep.Warnings, rejected); }
-                        catch (Exception) { _rep.Errors.Add($"No usable family template for Revit {_app.VersionNumber}. The chosen template was saved in a later version of Revit. Choose another under Build into → Template."); return _rep; }
+                        try { template = Categories.FindTemplate(_app, _spec.Category, _opt.Imperial, _rep.Warnings, rejected, _spec.TemplateKind); }
+                        catch (Exception retryError) { _rep.Errors.Add(retryError.Message); return _rep; }
                     }
                 }
                 _rep.Template = Path.GetFileName(template);
@@ -191,8 +231,9 @@ namespace FamilyForge.Revit.RevitOps
                         SetFamilyBehavior();
                         CreateMaterials();
                         CreateParameters();
-                        ImportLookups();
                         SetTypeValues(_spec.Types[0], first: true);
+                        ApplyParameterFormulas();
+                        ImportLookups();
                         if (_spec.Mode == SpecModes.Parametric)
                         {
                             _doc.Regenerate();
@@ -221,12 +262,16 @@ namespace FamilyForge.Revit.RevitOps
                     catch (Exception e)
                     {
                         _rep.Errors.Add($"Build stopped: {e.Message}");
-                        t.RollBack();
+                        if (t.RollBack() == TransactionStatus.RolledBack)
+                            MarkAutomaticDimensionRetry(_rep.Errors);
                         return _rep;
                     }
-                    if (t.Commit() != TransactionStatus.Committed)
+                    var status = t.Commit();
+                    if (status != TransactionStatus.Committed)
                     {
                         _rep.Errors.AddRange(q.Errors.Count > 0 ? q.Errors : new List<string> { "Revit rolled the build back." });
+                        if (status == TransactionStatus.RolledBack)
+                            MarkAutomaticDimensionRetry(q.Errors);
                         return _rep;
                     }
                     _rep.Warnings.AddRange(q.Warnings.Distinct());
@@ -251,6 +296,13 @@ namespace FamilyForge.Revit.RevitOps
                 try { if (_ownsDoc && _doc != null && _doc.IsValidObject && !_doc.Close(false)) _rep.Warnings.Add("The build document could not be closed."); }
                 catch (Exception e) { _rep.Warnings.Add("The build document could not be closed: " + e.Message); }
             }
+        }
+
+        private void MarkAutomaticDimensionRetry(IEnumerable<string> errors)
+        {
+            _retryWithoutAutomaticDimensions = !_skipAutomaticDimensions && _beforeAutomaticDimensions != null &&
+                errors.Any(error => _automaticDimensions.Concat(_shapeDimensionParameters)
+                    .Any(name => error.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0));
         }
 
         // ------------------------------------------------------------------ nested families
@@ -531,11 +583,24 @@ namespace FamilyForge.Revit.RevitOps
                             if (asArray && firstInst != null)
                             {
                                 _doc.Regenerate();
-                                var d = new[] { spots[1].at[0] - spots[0].at[0], spots[1].at[1] - spots[0].at[1], spots[1].at[2] - spots[0].at[2] };
-                                var view = new FilteredElementCollector(_doc).OfClass(typeof(View3D)).Cast<View3D>().FirstOrDefault(v => !v.IsTemplate) as View ?? _front;
-                                var array = LinearArray.Create(_doc, view, new List<ElementId> { firstInst.Id }, spots.Count, U.P(d[0], d[1], d[2]), ArrayAnchorMember.Second);
                                 var fp = CountParameterFor(pl.Repeat.Count, n.Id);
-                                if (fp != null) { array.Label = fp; _rep.Passed.Add($"Nested '{n.Id}': Revit array of {spots.Count}, count from '{fp.Definition.Name}'."); }
+                                if (fp != null)
+                                {
+                                    if (pl.Repeat.IsCircular)
+                                    {
+                                        var array = CreateCircularArray(new List<ElementId> { firstInst.Id }, pl.Repeat, spots.Count, $"Nested '{n.Id}'");
+                                        array.Label = fp;
+                                        _rep.Passed.Add($"Nested '{n.Id}': Revit radial array of {spots.Count}, count from '{fp.Definition.Name}'.");
+                                    }
+                                    else
+                                    {
+                                        var d = new[] { spots[1].at[0] - spots[0].at[0], spots[1].at[1] - spots[0].at[1], spots[1].at[2] - spots[0].at[2] };
+                                        var view = new FilteredElementCollector(_doc).OfClass(typeof(View3D)).Cast<View3D>().FirstOrDefault(v => !v.IsTemplate) as View ?? _front;
+                                        var array = LinearArray.Create(_doc, view, new List<ElementId> { firstInst.Id }, spots.Count, U.P(d[0], d[1], d[2]), ArrayAnchorMember.Second);
+                                        array.Label = fp;
+                                        _rep.Passed.Add($"Nested '{n.Id}': Revit array of {spots.Count}, count from '{fp.Definition.Name}'.");
+                                    }
+                                }
                                 placed += spots.Count - 1;
                             }
                         }
@@ -771,7 +836,8 @@ namespace FamilyForge.Revit.RevitOps
                 }
                 catch (Exception e) { _rep.Warnings.Add($"Could not set {label}: {e.Message}"); }
             }
-            SetFlag(_spec.WorkPlaneBased, BuiltInParameter.FAMILY_WORK_PLANE_BASED, "Work-plane based");
+            if (_opt.KeepTemplateCategory || _spec.TemplateKind == null)
+                SetFlag(_spec.WorkPlaneBased, BuiltInParameter.FAMILY_WORK_PLANE_BASED, "Work-plane based");
             SetFlag(_spec.AlwaysVertical, BuiltInParameter.FAMILY_ALWAYS_VERTICAL, "Always vertical");
             SetFlag(_spec.Shared, BuiltInParameter.FAMILY_SHARED, "Shared family");
         }
@@ -889,7 +955,11 @@ namespace FamilyForge.Revit.RevitOps
                     catch (Exception e) { _rep.Warnings.Add($"Could not clear formula on '{p.Name}': {e.Message}"); }
                 }
             }
-            foreach (var p in _spec.Parameters.Where(x => !string.IsNullOrWhiteSpace(x.Formula)))
+        }
+
+        private void ApplyParameterFormulas()
+        {
+            foreach (var p in _spec.Parameters.Where(x => !string.IsNullOrWhiteSpace(x.Formula) && !_automaticDimensions.Contains(x.Name)))
             {
                 try { _fm.SetFormula(_params[p.Name], RevitFormula(p)); }
                 catch (Exception e) { _rep.Warnings.Add($"Formula for '{p.Name}' was not accepted by Revit: {e.Message}"); }
@@ -911,7 +981,7 @@ namespace FamilyForge.Revit.RevitOps
                 JToken val = type.Values != null && type.Values.TryGetValue(p.Name, out var tv) ? tv : p.Value;
                 if (val == null || val.Type == JTokenType.Null) continue;
                 var fp = _params[p.Name];
-                if (!string.IsNullOrWhiteSpace(fp.Formula)) continue;   // the family already drives it with its own formula (Edit existing)
+                if (fp.IsReadOnly || fp.IsDeterminedByFormula) continue;
                 try
                 {
                     switch (p.Kind)
@@ -1013,6 +1083,7 @@ namespace FamilyForge.Revit.RevitOps
         private void CreateDimensions()
         {
             int k = 0;
+            var automaticLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var d in _spec.Dimensions)
             {
                 if (_labelledParams.Contains(d.Param))
@@ -1021,13 +1092,22 @@ namespace FamilyForge.Revit.RevitOps
                     continue;
                 }
                 string axis = SpecValidator.PlaneAxisOf(_spec, d.From);
-                var line = DimLine(axis, _res.PlaneOffset(d.From), _res.PlaneOffset(d.To), 350 + 250 * (k++ % 4));
                 try
                 {
+                    double from = _res.PlaneOffset(d.From), to = _res.PlaneOffset(d.To);
+                    var line = DimLine(axis, from, to, 350 + 250 * (k++ % 4));
+                    if (_automaticDimensions.Contains(d.Param))
+                        _fm.Set(_params[d.Param], U.Mm(Math.Abs(to - from)));
                     var dim = NewPlaneDimension(axis, line, new[] { d.From, d.To });
                     dim.FamilyLabel = _params[d.Param];
+                    if (_automaticDimensions.Contains(d.Param)) automaticLabels.Add(d.Param);
                 }
-                catch (Exception e) { _rep.Warnings.Add($"Dimension '{d.Param}' ({d.From} → {d.To}) failed: {e.Message}"); }
+                catch (Exception e)
+                {
+                    if (_automaticDimensions.Contains(d.Param))
+                        throw new InvalidOperationException($"Automatic dimension '{d.Param}' could not be created: {e.Message}", e);
+                    _rep.Warnings.Add($"Dimension '{d.Param}' ({d.From} → {d.To}) failed: {e.Message}");
+                }
             }
             foreach (var eq in _spec.Equalities)
             {
@@ -1039,6 +1119,14 @@ namespace FamilyForge.Revit.RevitOps
                     dim.AreSegmentsEqual = true;
                 }
                 catch (Exception e) { _rep.Warnings.Add($"Equality [{string.Join(", ", eq)}] failed: {e.Message}"); }
+            }
+            foreach (var p in _spec.Parameters.Where(p => automaticLabels.Contains(p.Name)))
+            {
+                try { _fm.SetFormula(_params[p.Name], RevitFormula(p)); }
+                catch (Exception e)
+                {
+                    throw new InvalidOperationException($"Formula for automatic dimension '{p.Name}' could not be applied: {e.Message}", e);
+                }
             }
         }
 
@@ -1132,6 +1220,20 @@ namespace FamilyForge.Revit.RevitOps
                 List<ResolvedSolid> copies;
                 try { copies = _res.ResolveAll(s); }
                 catch (Exception e) { _rep.Warnings.Add($"Solid '{s.Id}' was skipped: {e.Message}"); continue; }
+                if (copies.Count > 1 && !s.IsVoid && s.Rotate == null && (s.Kind == SolidKinds.Box || s.Kind == SolidKinds.Cylinder))
+                {
+                    var batch = TryNativeCopies(copies);
+                    if (batch != null)
+                    {
+                        for (int i = 0; i < copies.Count; i++)
+                        {
+                            foreach (var form in batch[i]) Register(s, form);
+                            _copyForms[copies[i].Id] = batch[i];
+                        }
+                        native += copies.Count;
+                        continue;
+                    }
+                }
                 foreach (var r in copies)
                 {
                     string why;
@@ -1149,7 +1251,7 @@ namespace FamilyForge.Revit.RevitOps
                         }
                         catch (Exception e) { _rep.Warnings.Add($"Solid '{r.Id}': the angle could not be made parametric, so it is fixed at {r.RotDeg:0.#}° ({e.Message.TrimEnd('.')})."); }
                     }
-                    else if (angleFlexes)
+                    else if (angleFlexes && !(s.Repeat?.IsCircular ?? false))
                         _rep.Warnings.Add($"Solid '{r.Id}': the angle is fixed at {r.RotDeg:0.#}° (only a single box flexes its angle; for repeated blades use a nested blade family with its own angle).");
                     try
                     {
@@ -1198,6 +1300,39 @@ namespace FamilyForge.Revit.RevitOps
             if (native > 0) _rep.Passed.Add($"{native} part(s) built as native Revit forms.");
         }
 
+        /// <summary>Regenerate once for a repeated set of simple extrusions, then verify every copy.</summary>
+        private List<List<GenericForm>> TryNativeCopies(List<ResolvedSolid> copies)
+        {
+            using (var st = new SubTransaction(_doc))
+            {
+                st.Start();
+                try
+                {
+                    var forms = copies.Select(copy => NativeForms(copy, true)).ToList();
+                    _doc.Regenerate();
+                    if (forms.Any(HasEmptyForm))
+                    {
+                        st.RollBack();
+                        return null;
+                    }
+                    return st.Commit() == TransactionStatus.Committed ? forms : null;
+                }
+                catch (Autodesk.Revit.Exceptions.RegenerationFailedException)
+                {
+                    if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                    throw;
+                }
+                catch (Exception)
+                {
+                    if (st.HasStarted() && !st.HasEnded()) st.RollBack();
+                    return null; // Retry individually to preserve working copies and existing fallback behavior.
+                }
+            }
+        }
+
+        private static bool HasEmptyForm(List<GenericForm> forms) =>
+            forms.Any(f => !f.IsValidObject || Volume(f) <= 1e-9);
+
         /// <summary>
         /// Native forms in their own sub-transaction: Revit can accept a form and still fail to make its shape, so each solid
         /// is regenerated and checked for volume; anything empty is rolled back and the part falls back to free form.
@@ -1211,7 +1346,7 @@ namespace FamilyForge.Revit.RevitOps
                 {
                     var forms = NativeForms(r, solid);
                     _doc.Regenerate();
-                    if (solid && forms.Any(f => !f.IsValidObject || Volume(f) <= 1e-9))
+                    if (solid && HasEmptyForm(forms))
                         throw new InvalidOperationException("Revit could not make the shape from this profile");
                     st.Commit();
                     return forms;
@@ -1364,7 +1499,7 @@ namespace FamilyForge.Revit.RevitOps
         /// </summary>
         private void FlexTube(SolidSpec s, ResolvedSolid r, IEnumerable<GenericForm> forms)
         {
-            if (_spec.Mode != SpecModes.Parametric || r.TubeRadius <= 0) return;
+            if (_skipAutomaticDimensions || _spec.Mode != SpecModes.Parametric || r.TubeRadius <= 0) return;
             bool fixedSize = IsPlainNumber(s.Radius) && IsPlainNumber(s.Bend) && (s.InnerRadius == null || IsPlainNumber(s.InnerRadius));
             if (fixedSize) return;
             var rev = forms.OfType<Revolution>().FirstOrDefault();
@@ -1386,7 +1521,7 @@ namespace FamilyForge.Revit.RevitOps
                     if (arc == null) continue;
                     string radius = expr.ToString().Trim();
                     var dd = _doc.FamilyCreate.NewDiameterDimension(view, arc.Reference, arc.Center + (e + a).Normalize() * U.Mm(rad * 1.6));
-                    dd.FamilyLabel = LengthHelper($"FF {s.Id} {tag} Diameter", $"2 * ({radius})");
+                    LabelShapeDimension(dd, $"FF {s.Id} {tag} Diameter", $"2 * ({radius})");
                     // From the axis to the circle: Revit measures to the far side of the circle.
                     var refs = new ReferenceArray(); refs.Append(axisRef); refs.Append(arc.Reference);
                     var axisPt = arc.Center - e * arc.Center.Subtract(rev.Axis.GeometryCurve.GetEndPoint(0)).DotProduct(e) + a * U.Mm(rad * 1.4 + 10);
@@ -1395,7 +1530,7 @@ namespace FamilyForge.Revit.RevitOps
                     string reach = Math.Abs(got - far) < 1e-6 ? $"({bend}) + ({radius})" : Math.Abs(got - mid) < 1e-6 ? bend
                         : Math.Abs(got - near) < 1e-6 ? $"({bend}) - ({radius})" : null;
                     if (reach == null) { _doc.Delete(ld.Id); throw new InvalidOperationException($"the axis dimension measured {got * 304.8:0.#} mm"); }
-                    ld.FamilyLabel = LengthHelper($"FF {s.Id} {tag} Reach", reach);
+                    LabelShapeDimension(ld, $"FF {s.Id} {tag} Reach", reach);
                     made++;
                 }
                 if (made > 0) _rep.Passed.Add($"Solid '{s.Id}': the bend's diameter and radius follow the parameters.");
@@ -1406,11 +1541,11 @@ namespace FamilyForge.Revit.RevitOps
         /// <summary>
         /// A cylinder, ring or pipe whose radius is a parameter expression (a clamp sized from the pipe, a rod from a table)
         /// flexes in Revit: each circle of its sketch gets a labelled diameter dimension. Its ends follow planes through
-        /// LockFaces. A centre given as an expression stays where it was built, which is reported.
+        /// LockFaces. A centre given as an expression is constrained when Revit accepts the position dimension.
         /// </summary>
         private void FlexCylinder(SolidSpec s, ResolvedSolid r, IEnumerable<GenericForm> forms)
         {
-            if (_spec.Mode != SpecModes.Parametric) return;
+            if (_skipAutomaticDimensions || _spec.Mode != SpecModes.Parametric) return;
             bool radiusFlexes = !IsPlainNumber(s.Radius) || (s.InnerRadius != null && !IsPlainNumber(s.InnerRadius));
             bool centreFlexes = s.Center != null && s.Center.Any(c => c != null && !IsPlainNumber(c));
             if (!radiusFlexes && !centreFlexes) return;
@@ -1420,7 +1555,8 @@ namespace FamilyForge.Revit.RevitOps
             {
                 int ax = SpecResolver.AxisIndex(string.IsNullOrEmpty(s.Axis) ? "z" : s.Axis);
                 var view = ViewAlong(ax);
-                var arcs = ext.Sketch.Profile.Cast<CurveArray>().SelectMany(ca => ca.Cast<Curve>()).OfType<Arc>().ToList();
+                var circles = ext.Sketch.Profile.Cast<CurveArray>().Select(loop => loop.Cast<Curve>().OfType<Arc>().ToList()).ToList();
+                var arcs = circles.SelectMany(loop => loop).ToList();
                 int[] o = SpecResolver.OtherAxes(ax);
                 XYZ e = U.Axis(o[0]), f = U.Axis(o[1]);
                 int made = 0;
@@ -1430,40 +1566,37 @@ namespace FamilyForge.Revit.RevitOps
                     var arc = arcs.FirstOrDefault(x => Math.Abs(x.Radius - U.Mm(rad)) < 1e-6);
                     if (arc == null) continue;
                     var dd = _doc.FamilyCreate.NewDiameterDimension(view, arc.Reference, arc.Center + (e + f).Normalize() * U.Mm(rad * 1.6));
-                    dd.FamilyLabel = LengthHelper($"FF {s.Id} {tag} Diameter", $"2 * ({expr.ToString().Trim()})");
+                    LabelShapeDimension(dd, $"FF {s.Id} {tag} Diameter", $"2 * ({expr.ToString().Trim()})");
                     made++;
                 }
                 if (made > 0) _rep.Passed.Add($"Solid '{s.Id}': its diameter follows the parameters.");
 
-                // A centre given as a plane name or an expression: a labelled dimension from the built-in centre plane
-                // (or the level) to the outer circle keeps the circle there. Revit measures a circle to its near or far side.
-                var outer = arcs.OrderByDescending(x => x.Radius).FirstOrDefault();
-                double R = outer == null ? 0 : outer.Radius * 304.8;
-                for (int k = 0; k < 2 && outer != null && s.Center != null && k < s.Center.Count; k++)
+                // Revit accepts an alignment between a centre mark and a reference plane.
+                // The plane's labelled dimension drives the position independently of the radius.
+                if (!centreFlexes) return;
+                var centres = new List<Reference>();
+                foreach (var loop in circles)
+                {
+                    var arcRef = loop.FirstOrDefault()?.Reference;
+                    if (arcRef == null || !(_doc.GetElement(arcRef.ElementId) is CurveElement curve)) continue;
+                    var centerMark = curve.get_Parameter(BuiltInParameter.ARC_CURVE_CNTR_MRK_VISIBLE);
+                    if (centerMark != null && !centerMark.IsReadOnly && centerMark.AsInteger() == 0) centerMark.Set(1);
+                    if (curve.CenterPointReference != null) centres.Add(curve.CenterPointReference);
+                }
+                for (int k = 0; k < 2 && k < s.Center.Count; k++)
                 {
                     var tok = s.Center[k];
                     if (tok == null || IsPlainNumber(tok)) continue;
-                    string text = ((string)tok).Trim();
-                    if (_res.IsPlane(text)) { var pl = _spec.Planes.FirstOrDefault(x => string.Equals(x.Name, text, StringComparison.OrdinalIgnoreCase)); text = pl?.Offset?.ToString().Trim(); }
-                    if (string.IsNullOrEmpty(text) || IsPlainNumber(text)) continue;
-                    int along = o[k];
-                    double c = Eval(s.Center[k]);
-                    string basePlane = along == 0 ? BuiltInPlanes.CenterLR : along == 1 ? BuiltInPlanes.CenterFB : BuiltInPlanes.RefLevel;
-                    string signed = c >= 0 ? $"({text})" : $"-({text})";
-                    string radius = IsPlainNumber(s.Radius) ? Eval(s.Radius).ToString(System.Globalization.CultureInfo.InvariantCulture) : $"({s.Radius.ToString().Trim()})";
+                    string name = ((string)tok).Trim();
                     try
                     {
-                        XYZ dir = U.Axis(along), side = U.Axis(o[1 - k]);
-                        var refs = new ReferenceArray(); refs.Append(PlaneRef(basePlane)); refs.Append(outer.Reference);
-                        var p0 = outer.Center - dir * outer.Center.DotProduct(dir) + side * (outer.Radius * 1.5 + U.Mm(10));
-                        var ld = _doc.FamilyCreate.NewDimension(view, Line.CreateBound(p0, p0 + dir * Math.Max(U.Mm(1), Math.Abs(U.Mm(c)) + outer.Radius)), refs);
-                        double got = (ld.Value ?? 0) * 304.8, ac = Math.Abs(c);
-                        string label = Math.Abs(got - (ac + R)) < 0.01 ? $"{signed} + {radius}" : Math.Abs(got - (ac - R)) < 0.01 ? $"{signed} - {radius}" : Math.Abs(got - ac) < 0.01 ? signed : null;
-                        if (label == null) { _doc.Delete(ld.Id); throw new InvalidOperationException($"the position dimension measured {got:0.#} mm"); }
-                        ld.FamilyLabel = LengthHelper($"FF {s.Id} {"XYZ"[along]} Position", label);
-                        _rep.Passed.Add($"Solid '{s.Id}': its position follows '{text}'.");
+                        if (centres.Count == 0) throw new InvalidOperationException("the circle has no sketch centre reference");
+                        if (!_res.IsPlane(name)) throw new InvalidOperationException("the centre expression has no usable driving plane");
+                        var plane = PlaneRef(name);
+                        foreach (var centre in centres) _doc.FamilyCreate.NewAlignment(view, plane, centre).IsLocked = true;
+                        _rep.Passed.Add($"Solid '{s.Id}': its centre follows '{name}'.");
                     }
-                    catch (Exception ex) { _rep.Warnings.Add($"Solid '{s.Id}': its position stays as built ({ex.Message.TrimEnd('.')}). Put it on a centre plane if it must move."); }
+                    catch (Exception ex) { _rep.Warnings.Add($"Solid '{s.Id}': its {"XYZ"[o[k]]} position stays as built ({ex.Message.TrimEnd('.')})."); }
                 }
             }
             catch (Exception ex) { _rep.Warnings.Add($"Solid '{s.Id}': the diameter keeps its built size ({ex.Message.TrimEnd('.')})."); }
@@ -1471,15 +1604,35 @@ namespace FamilyForge.Revit.RevitOps
 
         private double Eval(JToken t) { try { return _res.Eval(t); } catch { return 0; } }
 
-        /// <summary>A length parameter with a formula (instance when the formula uses an instance parameter).</summary>
-        private FamilyParameter LengthHelper(string name, string expr)
+        /// <summary>Label the measured dimension before making its parameter read-only with a formula.</summary>
+        private void LabelShapeDimension(Dimension dimension, string name, string expr)
         {
-            string formula = FormulaUnits.ToRevit(expr, n =>
-                _spec.Parameters.FirstOrDefault(p => string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase))?.Kind == ParamKinds.Length ? 1 : 0, 1);
-            var fp = U.AddParam(_fm, UniqueParamName(name), ParamKinds.Length, UsesInstance(expr), constraintsGroup: true);
-            _fm.SetFormula(fp, formula);
-            _params[fp.Definition.Name] = fp;
-            return fp;
+            using (var tx = new SubTransaction(_doc))
+            {
+                tx.Start();
+                try
+                {
+                    double measured = dimension.Value ?? 0;
+                    if (measured <= U.Mm(1e-3))
+                        throw new InvalidOperationException("the dimension has no measurable distance");
+                    string formula = FormulaUnits.ToRevit(expr, n =>
+                        _spec.Parameters.FirstOrDefault(p => string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase))?.Kind == ParamKinds.Length ? 1 : 0, 1);
+                    var fp = U.AddParam(_fm, UniqueParamName(name), ParamKinds.Length, UsesInstance(expr), constraintsGroup: true);
+                    _shapeDimensionParameters.Add(fp.Definition.Name);
+                    _fm.Set(fp, measured);
+                    dimension.FamilyLabel = fp;
+                    _fm.SetFormula(fp, formula);
+                    if (tx.Commit() != TransactionStatus.Committed)
+                        throw new InvalidOperationException("Revit rejected the formula-driven dimension");
+                    _params[fp.Definition.Name] = fp;
+                }
+                catch
+                {
+                    if (tx.HasStarted() && !tx.HasEnded()) tx.RollBack();
+                    if (dimension.IsValidObject) _doc.Delete(dimension.Id);
+                    throw;
+                }
+            }
         }
 
         /// <summary>True when the expression uses an instance parameter of this family.</summary>
@@ -2518,9 +2671,9 @@ namespace FamilyForge.Revit.RevitOps
         // ------------------------------------------------------------------ parametric arrays
 
         /// <summary>
-        /// A repeat whose count uses parameters becomes a Revit linear array labelled with an integer parameter, so the
-        /// number of copies follows the type (e.g. louvre blades from the width). The first copy stays; the others are
-        /// replaced by the array. The spacing is the built type's step (fixed).
+        /// A repeat whose count uses parameters becomes a Revit linear or radial array labelled with an integer parameter, so the
+        /// number of copies follows the type (e.g. louvre blades from width, flange nuts from bolt count). The first copy stays;
+        /// the others are replaced by the array.
         /// </summary>
         private void ArrayRepeats()
         {
@@ -2535,15 +2688,24 @@ namespace FamilyForge.Revit.RevitOps
                     if (!copies.All(c => _copyForms.ContainsKey(c.Id)))
                     { _rep.Warnings.Add($"{label}: some copies were built as free form, so the count stays fixed."); continue; }
                     var first = _copyForms[copies[0].Id];
-                    var step = s.Repeat.Step.Take(3).Select(t => _res.Eval(t)).ToArray();
-                    var move = U.P(step[0], step[1], step[2]);
-                    if (move.GetLength() < 1e-6) { _rep.Warnings.Add($"{label}: the step is zero, so no array was made."); continue; }
 
                     var fp = CountParameter(s);
                     if (fp == null) continue;
 
-                    var view = new FilteredElementCollector(_doc).OfClass(typeof(View3D)).Cast<View3D>().FirstOrDefault(v => !v.IsTemplate) as View ?? _front;
-                    var array = LinearArray.Create(_doc, view, first.Select(f => f.Id).ToList(), n, move, ArrayAnchorMember.Second);
+                    BaseArray array;
+                    bool circular = s.Repeat.IsCircular;
+                    if (circular)
+                    {
+                        array = CreateCircularArray(first.Select(f => f.Id).ToList(), s.Repeat, n, label);
+                    }
+                    else
+                    {
+                        var step = s.Repeat.Step.Take(3).Select(t => _res.Eval(t)).ToArray();
+                        var move = U.P(step[0], step[1], step[2]);
+                        if (move.GetLength() < 1e-6) { _rep.Warnings.Add($"{label}: the step is zero, so no array was made."); continue; }
+                        var view = new FilteredElementCollector(_doc).OfClass(typeof(View3D)).Cast<View3D>().FirstOrDefault(v => !v.IsTemplate) as View ?? _front;
+                        array = LinearArray.Create(_doc, view, first.Select(f => f.Id).ToList(), n, move, ArrayAnchorMember.Second);
+                    }
                     // Remove the separately built copies 2..n; the array made its own.
                     foreach (var c in copies.Skip(1))
                     {
@@ -2557,12 +2719,35 @@ namespace FamilyForge.Revit.RevitOps
                     array.Label = fp;
                     foreach (var id in array.GetCopiedMemberIds())
                         if (_doc.GetElement(id) is GenericForm g) _forms.Add((s, g));
-                    _rep.Passed.Add($"{label}: Revit array of {n}, count from '{fp.Definition.Name}'" +
-                                    (s.Repeat.Step.Any(t => !IsPlainNumber(t)) ? " (spacing fixed at this type's value)." : "."));
+                    if (circular)
+                        _rep.Passed.Add($"{label}: Revit radial array of {n}, count from '{fp.Definition.Name}'.");
+                    else
+                        _rep.Passed.Add($"{label}: Revit array of {n}, count from '{fp.Definition.Name}'" +
+                                        (s.Repeat.Step.Any(t => !IsPlainNumber(t)) ? " (spacing fixed at this type's value)." : "."));
                 }
                 catch (Exception e) { _rep.Warnings.Add($"{label}: kept as separate copies, so the count stays fixed ({e.Message})."); }
             }
         }
+
+        private RadialArray CreateCircularArray(IList<ElementId> ids, RepeatSpec rep, int count, string owner)
+        {
+            var (ax, center, stepDeg) = _res.CircularRepeatParams(rep, owner);
+            XYZ axisDir = ax == 0 ? XYZ.BasisX : ax == 1 ? XYZ.BasisY : XYZ.BasisZ;
+            XYZ centerPt = U.P(center[0], center[1], center[2]);
+            var axisLine = Line.CreateBound(centerPt, centerPt + axisDir);
+            double totalDeg = rep.Angle == null || rep.Angle.Type == JTokenType.Null ? 360.0 : _res.Eval(rep.Angle, false);
+            bool fullCircle = Math.Abs(Math.Abs(totalDeg) - 360.0) < 1e-6;
+            double rad = fullCircle ? stepDeg * Math.PI / 180.0 : totalDeg * Math.PI / 180.0;
+            var anchor = fullCircle ? ArrayAnchorMember.Second : ArrayAnchorMember.Last;
+            return RadialArray.Create(_doc, ViewForAxis(axisDir), ids, count, axisLine, rad, anchor);
+        }
+
+        private View ViewForAxis(XYZ axisDir) =>
+            new FilteredElementCollector(_doc).OfClass(typeof(View)).Cast<View>()
+                .FirstOrDefault(v => !v.IsTemplate
+                                     && (v.ViewType == ViewType.FloorPlan || v.ViewType == ViewType.CeilingPlan || v.ViewType == ViewType.Elevation || v.ViewType == ViewType.Section)
+                                     && Math.Abs(v.ViewDirection.DotProduct(axisDir)) > 0.99)
+            ?? (Math.Abs(axisDir.Z) > 0.9 ? _plan : _front);
 
         private static bool IsPlainNumber(JToken t) => t != null && (t.Type == JTokenType.Integer || t.Type == JTokenType.Float ||
             (t.Type == JTokenType.String && double.TryParse((string)t, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _)));

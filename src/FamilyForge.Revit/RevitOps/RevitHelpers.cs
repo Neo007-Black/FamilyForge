@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using Autodesk.Revit.ApplicationServices;
 using Autodesk.Revit.DB;
+using FamilyForge.Core.Spec;
 
 namespace FamilyForge.Revit.RevitOps
 {
@@ -131,14 +132,38 @@ namespace FamilyForge.Revit.RevitOps
         public static BuiltInCategory Get(string name) =>
             Map.TryGetValue(name ?? "", out var v) ? v.cat : BuiltInCategory.OST_GenericModel;
 
-        public static string FindTemplate(Application app, string category, bool imperial, List<string> warnings, ICollection<string> exclude = null)
+        public static string FindTemplate(Application app, string category, bool imperial, List<string> warnings,
+            ICollection<string> exclude = null, string templateKind = null)
         {
             Map.TryGetValue(category ?? "", out var v);
             var names = new List<string>();
-            string specific = imperial ? v.imperial : v.metric;
-            if (!string.IsNullOrEmpty(specific)) names.Add(specific);
-            names.Add(imperial ? "Generic Model.rft" : "Metric Generic Model.rft");
-            names.Add(imperial ? "Metric Generic Model.rft" : "Generic Model.rft");
+            templateKind = FamilyTemplates.Normalize(templateKind);
+            if (templateKind != null)
+            {
+                string categoryName = Path.GetFileNameWithoutExtension(v.imperial);
+                switch (v.cat)
+                {
+                    case BuiltInCategory.OST_MechanicalEquipment: categoryName = "Mechanical Equipment"; break;
+                    case BuiltInCategory.OST_ElectricalFixtures: categoryName = "Electrical Fixture"; break;
+                    case BuiltInCategory.OST_LightingFixtures: categoryName = "Lighting Fixture"; break;
+                }
+                string generic = $"Generic Model {templateKind}.rft";
+                string categoryTemplate = string.IsNullOrEmpty(categoryName) || categoryName == "Generic Model"
+                    || string.Equals(category, LineArrays.Category, StringComparison.OrdinalIgnoreCase)
+                    ? null : $"{categoryName} {templateKind}.rft";
+                foreach (var prefix in imperial ? new[] { "", "Metric " } : new[] { "Metric ", "" })
+                {
+                    if (categoryTemplate != null) names.Add(prefix + categoryTemplate);
+                    names.Add(prefix + generic);
+                }
+            }
+            else
+            {
+                string specific = imperial ? v.imperial : v.metric;
+                if (!string.IsNullOrEmpty(specific)) names.Add(specific);
+                names.Add(imperial ? "Generic Model.rft" : "Metric Generic Model.rft");
+                names.Add(imperial ? "Metric Generic Model.rft" : "Generic Model.rft");
+            }
 
             var roots = new List<string>();
             if (!string.IsNullOrEmpty(app.FamilyTemplatePath))
@@ -163,6 +188,8 @@ namespace FamilyForge.Revit.RevitOps
                     }
                     catch (UnauthorizedAccessException) { }
                 }
+            if (templateKind != null)
+                throw new InvalidOperationException($"Revit {app.VersionNumber} has no usable {templateKind} family template. Install the Revit family templates or select a compatible template under Build into → Template.");
             throw new InvalidOperationException("No Generic Model family template was found. Install Revit's family templates or set the template path in Revit Options → File Locations.");
         }
     }
@@ -181,7 +208,8 @@ namespace FamilyForge.Revit.RevitOps
             {
                 if (f.GetSeverity() == FailureSeverity.Warning)
                 {
-                    Warnings.Add(f.GetDescriptionText());
+                    var warning = f.GetDescriptionText();
+                    if (!Warnings.Contains(warning)) Warnings.Add(warning);
                     fa.DeleteWarning(f);
                 }
                 else if (f.HasResolutionOfType(FailureResolutionType.DetachElements))
@@ -192,7 +220,12 @@ namespace FamilyForge.Revit.RevitOps
                     Warnings.Add("Revit unjoined some parts to keep the family (a void may no longer cut): " + f.GetDescriptionText());
                     resolved = true;
                 }
-                else { Errors.Add(f.GetDescriptionText()); errors++; }
+                else
+                {
+                    var error = f.GetDescriptionText();
+                    if (!Errors.Contains(error)) Errors.Add(error);
+                    errors++;
+                }
             }
             if (errors > 0) return FailureProcessingResult.ProceedWithRollBack;
             return resolved ? FailureProcessingResult.ProceedWithCommit : FailureProcessingResult.Continue;

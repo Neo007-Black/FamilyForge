@@ -54,6 +54,7 @@ namespace FamilyForge.Core.Spec
             Lookups.Normalize(s);
             Fittings.Normalize(s);
             TwoD.Normalize(s);
+            s.TemplateKind = TwoD.Is2D(s) ? null : FamilyTemplates.Normalize(s.TemplateKind);
             PlanSymbols.Normalize(s);
             s.Mode = (s.Mode ?? "").Trim().ToLowerInvariant();
             if (!string.IsNullOrEmpty(requestedMode) && s.Mode != requestedMode)
@@ -258,6 +259,18 @@ namespace FamilyForge.Core.Spec
                     r.Errors.Add($"Solid '{so.Id}': a polygon needs 'acrossFlats' (flat-to-flat) or 'radius' (centre to corner).");
                 if (so.Kind == SolidKinds.Loft && (so.Sections == null || so.Sections.Count < 2) && (so.Bottom == null || so.Top == null))
                     r.Errors.Add($"Solid '{so.Id}': a loft needs 'bottom' and 'top', or 2+ 'sections'.");
+                if (so.Repeat != null)
+                {
+                    if (so.Repeat.Count == null) r.Errors.Add($"Solid '{so.Id}': 'repeat' needs a 'count'.");
+                    if (so.Repeat.IsCircular)
+                    {
+                        string rax = so.Repeat.Axis.Trim().ToLowerInvariant();
+                        if (rax != "x" && rax != "y" && rax != "z") r.Errors.Add($"Solid '{so.Id}': circular 'repeat.axis' must be x, y or z.");
+                        if (so.Repeat.Center != null && so.Repeat.Center.Count != 3) r.Errors.Add($"Solid '{so.Id}': circular 'repeat.center' needs 3 coordinates [x, y, z].");
+                    }
+                    else if (so.Repeat.Step == null || so.Repeat.Step.Count < 3)
+                        r.Errors.Add($"Solid '{so.Id}': linear 'repeat' needs 'step': [dx, dy, dz].");
+                }
                 if (so.Repeat != null && UsesPlanes(so, s))
                     r.Errors.Add($"Solid '{so.Id}': 'repeat' cannot be combined with reference-plane bounds; use numbers or expressions.");
             }

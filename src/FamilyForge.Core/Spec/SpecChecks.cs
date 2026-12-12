@@ -48,9 +48,15 @@ namespace FamilyForge.Core.Spec
                 rep.Passed.Add($"Overall size {rep.OverallSize[0]} x {rep.OverallSize[1]} x {rep.OverallSize[2]} mm (W x D x H).");
                 if (!spec.EditExisting)
                 {
-                    if (Math.Abs(min[2]) > 1) rep.Notes.Add($"The lowest solid starts at Z = {min[2]:0} mm, not on the Ref. Level.");
-                    double cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2;
-                    if (Math.Abs(cx) > 5 || Math.Abs(cy) > 5) rep.Notes.Add($"The footprint centre is at ({cx:0}, {cy:0}) mm, not on the insertion point.");
+                    if (Fittings.IsFitting(spec) || Fittings.IsAccessory(spec))
+                        CheckFittingCenter(spec, res, min, max, rep);
+                    else
+                    {
+                        if (Math.Abs(min[2]) > 1)
+                            rep.Notes.Add($"The lowest solid starts at Z = {min[2]:0} mm, not on the Ref. Level.");
+                        double cx = (min[0] + max[0]) / 2, cy = (min[1] + max[1]) / 2;
+                        if (Math.Abs(cx) > 5 || Math.Abs(cy) > 5) rep.Notes.Add($"The footprint centre is at ({cx:0}, {cy:0}) mm, not on the insertion point.");
+                    }
                 }
             }
 
@@ -101,6 +107,24 @@ namespace FamilyForge.Core.Spec
                 rep.Passed.AddRange(validation.Fixes.Select(f => "Auto-fixed: " + f));
             }
             return rep;
+        }
+
+        private static void CheckFittingCenter(FamilySpec spec, SpecResolver res, double[] min, double[] max, CheckReport rep)
+        {
+            const double tolerance = 1;
+            var connectors = Connectors.ResolveAll(spec, res);
+            bool inline = connectors.Count == 2 && connectors[0].Dir.Zip(connectors[1].Dir, (a, b) => a * b).Sum() < -0.999;
+            var center = inline ? connectors[0].At.Zip(connectors[1].At, (a, b) => (a + b) / 2).ToArray() : null;
+            if (inline && (Math.Abs(center[0]) > tolerance || Math.Abs(center[1]) > tolerance))
+                rep.Notes.Add($"In plan view, the inline connector midpoint is at ({center[0]:0.#}, {center[1]:0.#}) mm. Align it to both center reference planes (X = 0, Y = 0).");
+            else if (spec.PartType != "Elbow" && (min[0] > tolerance || max[0] < -tolerance || min[1] > tolerance || max[1] < -tolerance))
+                rep.Notes.Add("In plan view, the fitting or accessory geometry misses the intersection of the center reference planes (X = 0, Y = 0).");
+
+            bool levelRun = inline && Math.Abs(connectors[0].At[2] - connectors[1].At[2]) <= tolerance;
+            if (levelRun && Math.Abs(center[2]) > tolerance)
+                rep.Notes.Add($"In elevation, the inline run is at Z = {center[2]:0.#} mm. Align it to Z = 0 (Ref. Level / Center Elevation).");
+            else if (min[2] > tolerance || max[2] < -tolerance)
+                rep.Notes.Add($"Fitting or accessory should be centred on Z = 0 (Ref. Level / Center Elevation); geometry spans Z = {min[2]:0} to {max[2]:0} mm.");
         }
 
         private static bool Touch(ResolvedSolid a, ResolvedSolid b, double tol)

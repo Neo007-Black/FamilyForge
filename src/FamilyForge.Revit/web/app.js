@@ -24,6 +24,11 @@ const state = {
   editAnalysis: null,    // FamilyReader structured analysis of the open .rfa
   models: {},            // provider → [names]
   closedGroups: new Set(),
+  exploded: false,
+  partScene: null,
+  partSelection: new Set(),
+  partProposal: null,
+  waitingForPartProposal: false,
 };
 let preview = null;
 
@@ -44,12 +49,23 @@ function onMessage(m) {
     case 'busy': setBusy(m.busy); if (!m.busy) batchNext(); break;
     case 'state': state.canPrevious = m.canPrevious; state.versions = m.versions || 0; renderVersions(); syncActions(); break;
     case 'result': onResult(m); batchOnResult(m); break;
+    case 'partProposal': onPartProposal(m); break;
+    case 'buildReport':
+      if (state.result) {
+        state.result.build = m.build;
+        renderFamilyMeta();
+        renderChecks();
+        syncActions();
+      }
+      break;
     case 'fullscreen': state.full = !!m.on; $('btnFullScreen').classList.toggle('on', state.full); break;
     case 'refineResult': onRefineResult(m); break;
     case 'sizeCheckRevit': onRevitSize(m); break;
     case 'symbolSuggestions': state.suggestions = (m.more ? state.suggestions || [] : []).concat(m.items || []); renderSuggestions(); break;
     case 'preQuestions': state.preQuestions = m.questions || []; state.answers = {}; renderQuestions(); break;
-    case 'error': toast(m.message, 6000); batchOnError(m); break;
+    case 'error':
+      if (!$('emailAuthModal').classList.contains('hidden')) $('authStatusMsg').textContent = m.message || 'Sign-in failed.';
+      toast(m.message, 6000); batchOnError(m); break;
     case 'toast': toast(m.message); break;
     case 'folder': onFolder(m); break;
     case 'providerStatus': onProviderStatus(m); break;
@@ -186,6 +202,7 @@ function syncActions() {
   $('btnLearn').classList.toggle('hidden', !state.created);
   $('btnPrevious').disabled = state.busy || !state.canPrevious;
   for (const id of ['btnCreate', 'btnOpenFamily']) $(id).disabled = state.busy;
+  syncPartActions();
 }
 
 let toastTimer = null;
@@ -204,7 +221,7 @@ function showView(name) {
   $('viewDescribe').classList.toggle('hidden', name !== 'describe');
   $('viewReview').classList.toggle('hidden', name !== 'review');
   if (name === 'review' && !preview) {
-    preview = createPreview($('preview3d'));
+    preview = createPreview($('preview3d'), pickPart);
     preview.setTheme(resolvedTheme(state.settings?.theme || 'dark'));
     preview.setShowPlanes($('showPlanes').checked);
     preview.setShowDims($('showDims').checked);
@@ -223,8 +240,112 @@ function setPreviewView(v) {
 
 // ================================================================ results
 
+function setAssemblyMode(exploded) {
+  state.exploded = exploded;
+  document.querySelectorAll('[data-assembly]').forEach(button => {
+    const active = (button.dataset.assembly === 'exploded') === exploded;
+    button.classList.toggle('on', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  $('explosionControl').classList.toggle('hidden', !exploded);
+  preview?.setExplosion(exploded, Number($('explosionSpacing').value) / 100);
+  if (exploded) setPreviewView('3d');
+}
+
+function partIdentity(o) {
+  return { id: o.sourceId, nestedId: o.nest?.id || o.line?.id || undefined };
+}
+
+function partKey(o) { return JSON.stringify(partIdentity(o)); }
+
+function setPartScene(scene, keepSelection = false) {
+  const former = state.partScene?.objects || [], objects = scene.objects || [];
+  state.partScene = scene;
+  if (keepSelection && former.length === objects.length && former.every((o, i) =>
+    o.id === objects[i].id && o.hidden === objects[i].hidden && partKey(o) === partKey(objects[i]))) return;
+  const list = $('partList');
+  list.replaceChildren();
+  objects.forEach((o, i) => {
+    if (!o.hidden && o.sourceId) list.add(new Option(o.void ? o.id + ' (void)' : o.id, String(i)));
+  });
+  $('partsPanel').classList.toggle('hidden', list.options.length === 0);
+  setPartSelection([]);
+}
+
+function pickPart(index, extend) {
+  if (state.busy) return;
+  const selected = extend ? new Set(state.partSelection) : new Set();
+  if (index >= 0) {
+    if (selected.has(index)) selected.delete(index);
+    else selected.add(index);
+    $('partsPanel').open = true;
+  }
+  setPartSelection(selected);
+  if (index >= 0) {
+    const list = $('partList');
+    const option = Array.from(list.options).find(o => Number(o.value) === index);
+    option?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+
+function selectedSources() {
+  const objects = state.partScene?.objects || [];
+  const sources = new Map();
+  for (const i of state.partSelection) {
+    const object = objects[i];
+    if (object?.sourceId) sources.set(partKey(object), partIdentity(object));
+  }
+  return sources;
+}
+
+function setPartSelection(indices) {
+  state.partSelection = new Set(indices);
+  clearPartProposal();
+  $('partPrompt').value = '';
+  const list = $('partList');
+  for (const option of list.options) option.selected = state.partSelection.has(Number(option.value));
+  preview?.setSelectedParts(state.partSelection);
+  const sources = selectedSources();
+  $('partRefinePanel').classList.toggle('hidden', sources.size === 0);
+  const instances = (state.partScene?.objects || []).filter(o => !o.hidden && sources.has(partKey(o))).length;
+  $('partScope').textContent = sources.size === 0 ? 'Select a part here or in the preview. Ctrl-click to select more.'
+    : instances > sources.size ? sources.size + ' part definition(s) · edits also affect repeated instances.'
+    : sources.size + ' part(s) selected';
+  syncPartActions();
+}
+
+function clearPartProposal() {
+  if (state.partProposal) send('discardPartRefinement', { id: state.partProposal });
+  state.partProposal = null;
+  state.waitingForPartProposal = false;
+  $('partProposal').classList.add('hidden');
+}
+
+function syncPartActions() {
+  $('partList').disabled = state.busy;
+  $('btnReviewParts').disabled = state.busy || state.partSelection.size === 0 || !$('partPrompt').value.trim();
+  $('btnApplyParts').disabled = state.busy || !state.partProposal;
+}
+
+function onPartProposal(m) {
+  if (!state.waitingForPartProposal) return;
+  state.waitingForPartProposal = false;
+  state.partProposal = m.id || null;
+  $('partProposal').classList.remove('hidden');
+  $('partProposalNote').textContent = m.note || (m.id ? 'Review the proposed fields before applying.' : 'No geometry edits were proposed.');
+  $('partProposalActions').classList.toggle('hidden', !m.id);
+  const list = $('partProposalChanges');
+  list.replaceChildren(...(m.changes || []).map(change => {
+    const item = document.createElement('li');
+    item.textContent = change;
+    return item;
+  }));
+  syncPartActions();
+}
+
 function onResult(m) {
   const first = !state.result;
+  const templateChanged = state.result?.spec?.templateKind !== m.spec.templateKind;
   state.result = m;
   state.review = m.review || null;
   $('refineBox').classList.add('hidden'); $('revitSizeBox').classList.add('hidden');
@@ -237,16 +358,15 @@ function onResult(m) {
   sel.innerHTML = '';
   for (const t of types) sel.add(new Option(t, t));
   sel.value = state.typeName;
-  preview.show(m.scene.scenes[state.typeName]);
+  const scene = m.scene.scenes[state.typeName];
+  setPartScene(scene);
+  preview.show(scene);
   if (!$('familyName').dataset.touched) $('familyName').value = m.familyName;
   const s = m.spec;
   $('crumbReview').textContent = $('familyName').value || s.name;
   $('crumbReview').classList.remove('hidden');
   $('crumbSep').classList.remove('hidden');
-  $('familyMeta').textContent = `${s.category} · ${s.mode === 'complex' ? 'Complex 3D' : 'Parametric'} · ${s.solids.length} solids` +
-    (s.deleteElements?.length ? ` · ${s.deleteElements.length} deleted` : '') +
-    (s.planSymbol ? ' · 2D symbol' : '') +
-    (m.build?.template ? ` · ${m.build.template}` : '');
+  renderFamilyMeta();
   renderTypeChips();
   renderParams();
   renderDetailSwitch();
@@ -260,8 +380,20 @@ function onResult(m) {
   renderChanges();
   renderSizeCheck();
   updateHud(m.scene.scenes[state.typeName]);
-  if (first || !state.templates) send('templateInfo');
+  if (templateChanged) {
+    $('templateSelect').value = '';
+    if (state.templates) onTemplates(state.templates);
+  }
+  if (first || templateChanged || !state.templates) send('templateInfo');
   syncActions();
+}
+
+function renderFamilyMeta() {
+  const { spec: s, build } = state.result;
+  $('familyMeta').textContent = `${s.category} · ${s.mode === 'complex' ? 'Complex 3D' : 'Parametric'} · ${s.solids.length} solids` +
+    (s.deleteElements?.length ? ` · ${s.deleteElements.length} deleted` : '') +
+    (s.planSymbol ? ' · 2D symbol' : '') +
+    (build?.template ? ` · ${build.template}` : '');
 }
 
 function updateHud(scene) {
@@ -275,7 +407,9 @@ function setType(name) {
   state.typeName = name;
   state.overrides = {};
   $('typeSelect').value = name;
-  preview.show(state.result.scene.scenes[name], { keepCamera: true });
+  const scene = state.result.scene.scenes[name];
+  setPartScene(scene);
+  preview.show(scene, { keepCamera: true });
   renderSizeCheck();
   renderTypeChips();
   renderParams();
@@ -658,6 +792,7 @@ function liveUpdate() {
   cancelAnimationFrame(liveFrame);
   liveFrame = requestAnimationFrame(() => {
     const scene = G.resolveScene(state.result.spec, state.typeName, state.overrides);
+    setPartScene(scene, true);
     preview.show(scene, { keepCamera: true });
     renderSizeCheck(scene);
     updateHud(scene);
@@ -969,9 +1104,10 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 function onTemplates(m) {
   state.templates = m;
   const sel = $('templateSelect');
-  const keep = sel.value || m.remembered || '';
+  const kind = state.result?.spec?.templateKind;
+  const keep = sel.value || (!kind && m.remembered) || '';
   sel.innerHTML = '';
-  sel.add(new Option('Default for the category', ''));
+  sel.add(new Option(kind ? `Automatic · ${kind}` : 'Default for the category', ''));
   for (const t of m.templates || []) sel.add(new Option(`${t.name}  ·  ${t.folder}`, t.path));
   if (keep && ![...sel.options].some(o => o.value === keep)) sel.add(new Option(keep.split(/[\\/]/).pop(), keep));
   sel.value = keep;
@@ -1391,6 +1527,23 @@ const modeHints = {
 };
 
 function wire() {
+  document.querySelectorAll('[data-assembly]').forEach(button => {
+    button.onclick = () => setAssemblyMode(button.dataset.assembly === 'exploded');
+  });
+  $('explosionSpacing').oninput = () => preview?.setExplosion(state.exploded, Number($('explosionSpacing').value) / 100, false);
+  $('partList').onchange = e => setPartSelection(Array.from(e.target.selectedOptions, o => Number(o.value)));
+  $('partPrompt').oninput = () => { clearPartProposal(); syncPartActions(); };
+  $('btnReviewParts').onclick = () => {
+    clearPartProposal();
+    const parts = [...selectedSources().values()];
+    if (state.busy || !parts.length || !$('partPrompt').value.trim()) return;
+    state.waitingForPartProposal = true;
+    send('refineParts', { parts, text: $('partPrompt').value.trim() });
+  };
+  $('btnApplyParts').onclick = () => {
+    if (state.partProposal && !state.busy) send('applyPartRefinement', { id: state.partProposal });
+  };
+  $('btnDiscardParts').onclick = () => { clearPartProposal(); syncPartActions(); };
   // top bar
   document.querySelectorAll('.theme-toggle button').forEach(b => b.onclick = () => setTheme(b.dataset.theme));
   $('btnNewWindow').onclick = () => send('newWindow');
@@ -1548,7 +1701,7 @@ function wire() {
   // refine: one check on request, then one fix pass
   $('btnRefine').onclick = () => {
     $('refineBox').classList.remove('hidden'); $('refineBox').open = true;
-    $('refineHint').textContent = 'Checking the preview against your description…';
+    $('refineHint').textContent = 'Checking the current JSON spec…';
     $('refineList').innerHTML = ''; $('refineNotes').value = '';
     $('btnRefineFix').disabled = true;
     send('refine');
@@ -1630,7 +1783,7 @@ function onRefineResult(m) {
   }
   const n = (m.issues || []).length;
   $('refineBadge').textContent = n; $('refineBadge').classList.toggle('hidden', n === 0);
-  $('refineHint').textContent = n === 0 ? 'No mismatches found. You can still add notes below.' : 'Tick the mismatches to fix, add your own notes if you like, then Fix.';
+  $('refineHint').textContent = n === 0 ? 'No issues found in the JSON spec. You can still add notes below.' : 'Select the findings to address, add any optional notes, then click Fix.';
   $('btnRefineFix').disabled = state.busy;
 }
 

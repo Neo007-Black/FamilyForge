@@ -31,7 +31,7 @@ namespace FamilyForge.Core.Spec
             locks = new List<FlexLock>();
             if (input == null || input.Mode != SpecModes.Parametric) return input;
             var spec = input.Clone();
-            var res = new SpecResolver(spec, spec.Types.FirstOrDefault());
+            var resolvers = spec.Types.DefaultIfEmpty().Select(type => new SpecResolver(spec, type)).ToList();
             var made = new Dictionary<string, string>(); // "axis|expression" → plane name
 
             foreach (var s in spec.Solids)
@@ -40,7 +40,7 @@ namespace FamilyForge.Core.Spec
                 var slots = Slots(s);
                 foreach (var (axis, token, set, tag) in slots)
                 {
-                    string plane = PlaneFor(spec, res, s, axis, token, tag, made);
+                    string plane = PlaneFor(spec, resolvers, s, axis, token, tag, made);
                     if (plane == null) continue;
                     set(new JValue(plane));
                     if (!locks.Any(l => l.SolidId == s.Id && l.Axis == axis && l.Plane == plane))
@@ -50,8 +50,26 @@ namespace FamilyForge.Core.Spec
                 // The builder already locks those faces when they name a plane, so no FlexLock is added for them.
                 foreach (var (axis, token, set, tag) in BoundSlots(s))
                 {
-                    string plane = PlaneFor(spec, res, s, axis, token, tag, made);
+                    string plane = PlaneFor(spec, resolvers, s, axis, token, tag, made);
                     if (plane != null && plane != token.Value<string>().Trim()) set(new JValue(plane));
+                }
+                if (s.Kind == SolidKinds.Cylinder && s.Rotate == null && s.Center != null)
+                {
+                    var axes = SpecResolver.OtherAxes(SpecResolver.AxisIndex(s.Axis));
+                    for (int i = 0; i < Math.Min(axes.Length, s.Center.Count); i++)
+                    {
+                        var position = s.Center[i];
+                        if (position?.Type != JTokenType.String) continue;
+                        string name = position.Value<string>().Trim();
+                        // Reuse planes that already have a labelled dimension. Otherwise drive the
+                        // cylinder's own centre plane from the original offset expression.
+                        if (spec.Dimensions.Any(d => string.Equals(d.From, name, StringComparison.OrdinalIgnoreCase)
+                                                  || string.Equals(d.To, name, StringComparison.OrdinalIgnoreCase))) continue;
+                        var existing = spec.Planes.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+                        int axis = axes[i];
+                        string plane = PlaneFor(spec, resolvers, s, axis, existing?.Offset ?? position, $"centre {"xyz"[axis]}", made);
+                        if (plane != null) s.Center[i] = new JValue(plane);
+                    }
                 }
             }
             return spec;
@@ -176,18 +194,24 @@ namespace FamilyForge.Core.Spec
             list.Add((axis, end[axis], t => end[axis] = t, tag));
         }
 
-        private static string PlaneFor(FamilySpec spec, SpecResolver res, SolidSpec s, int axis, JToken token, string tag, Dictionary<string, string> made)
+        private static string PlaneFor(FamilySpec spec, IList<SpecResolver> resolvers, SolidSpec s, int axis, JToken token, string tag, Dictionary<string, string> made)
         {
             if (token == null || token.Type != JTokenType.String) return null; // numbers stay fixed
             string text = token.Value<string>().Trim();
-            if (res.IsPlane(text)) return text;                               // already a plane: just lock it
+            if (resolvers[0].IsPlane(text)) return text;                      // already a plane: just lock it
             if (SpecResolver.TryNumber(token, out _)) return null;
             if (!spec.Parameters.Any(p => SpecResolver.IsNumericKind(p.Kind) && text.IndexOf(p.Name, StringComparison.OrdinalIgnoreCase) >= 0))
                 return null;                                                  // no parameter in it: nothing to follow
             string key = axis + "|" + text;
             if (made.TryGetValue(key, out var existing)) return existing;
-            double value;
-            try { value = res.Eval(token, allowPlanes: false); } catch (FormatException) { return null; }
+            double[] positions;
+            try { positions = resolvers.Select(r => r.Eval(token, allowPlanes: false)).ToArray(); }
+            catch (FormatException) { return null; }
+            double value = positions[0];
+            double direction = value < 0 ? -1 : 1;
+            // A labelled distance cannot collapse or change sides of its datum when the family type changes.
+            if (positions.Any(position => !(position * direction >= SpecValidator.MinSize - 1e-6) || double.IsInfinity(position)))
+                return null;
 
             string axisName = "xyz"[axis].ToString();
             string basePlane = axis == 0 ? BuiltInPlanes.CenterLR : axis == 1 ? BuiltInPlanes.CenterFB : BuiltInPlanes.RefLevel;
