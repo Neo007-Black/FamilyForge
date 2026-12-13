@@ -6,6 +6,10 @@ const CODE_TTL_MINUTES = 10;
 const MAX_CODE_ATTEMPTS = 5;
 const APP_KEY = 'FF2_9f8a7c6e4d2b1a0987654321fedcba98';
 const DOWNLOAD_URL = 'https://github.com/Neo007-Black/FamilyForge-Download/releases/latest/download/FamilyForge-Setup.exe';
+const ISSUES_SHEET_NAME = 'Issues';
+const AUTO_APPROVE = true;
+const AUTO_APPROVE_DAYS = 30;
+const CONTACT_EMAIL = 'tyrotechsupport@gmail.com';
 
 // Columns:
 // 1:Email | 2:Approved | 3:Expires | 4:Code | 5:CodeExpires | 6:LastSeen | 7:Note | 8:DeviceId | 9:DeviceName | 10:SessionToken | 11:FailedAttempts
@@ -19,6 +23,22 @@ function getOrCreateSheet() {
   } else if (sh.getLastColumn() < 11) {
     const headers = ['Email', 'Approved', 'Expires', 'Code', 'CodeExpires', 'LastSeen', 'Note', 'DeviceId', 'DeviceName', 'SessionToken', 'FailedAttempts'];
     for (let c = 1; c <= 11; c++) {
+      if (!sh.getRange(1, c).getValue()) sh.getRange(1, c).setValue(headers[c - 1]).setFontWeight('bold');
+    }
+  }
+  return sh;
+}
+
+function getOrCreateIssuesSheet() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(ISSUES_SHEET_NAME);
+  const headers = ['Timestamp', 'Email', 'Device', 'AppVersion', 'RevitVersion', 'Provider', 'ErrorSummary', 'UserNote', 'Diagnostics'];
+  if (!sh) {
+    sh = ss.insertSheet(ISSUES_SHEET_NAME);
+    sh.appendRow(headers);
+    sh.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+  } else if (sh.getLastColumn() < headers.length) {
+    for (let c = 1; c <= headers.length; c++) {
       if (!sh.getRange(1, c).getValue()) sh.getRange(1, c).setValue(headers[c - 1]).setFontWeight('bold');
     }
   }
@@ -44,17 +64,23 @@ function findRowByEmail(sh, email) {
 function isApprovedRow(sh, row) {
   const approvedVal = sh.getRange(row, 2).getValue();
   const approved = approvedVal === true || String(approvedVal).trim().toLowerCase() === 'true' || String(approvedVal).trim().toLowerCase() === 'yes';
-  if (!approved) return { ok: false, reason: 'Your email is pending admin approval.' };
+  if (!approved) return { ok: false, expired: false, reason: 'Your email is not currently approved. Contact ' + CONTACT_EMAIL + ' for access.' };
 
   const exp = sh.getRange(row, 3).getValue();
   if (exp) {
     const expDate = exp instanceof Date ? exp : new Date(String(exp));
     if (!isNaN(expDate.getTime())) {
       expDate.setHours(23, 59, 59, 999);
-      if (new Date() > expDate) return { ok: false, reason: 'Your FamilyForge access has expired.' };
+      if (new Date() > expDate) {
+        return {
+          ok: false,
+          expired: true,
+          reason: 'Your 30-day FamilyForge access has expired. Contact ' + CONTACT_EMAIL + ' to renew or extend access.'
+        };
+      }
     }
   }
-  return { ok: true, expires: exp ? Utilities.formatDate(exp instanceof Date ? exp : new Date(String(exp)), Session.getScriptTimeZone(), 'yyyy-MM-dd') : '' };
+  return { ok: true, expired: false, expires: exp ? Utilities.formatDate(exp instanceof Date ? exp : new Date(String(exp)), Session.getScriptTimeZone(), 'yyyy-MM-dd') : '' };
 }
 
 function isRateLimited(key, limit, seconds) {
@@ -107,18 +133,19 @@ function registerUser(data) {
     if (row > 0) {
       const st = isApprovedRow(sh, row);
       if (st.ok) {
-      return {
-        ok: true,
-        alreadyApproved: true,
-        downloadUrl: DOWNLOAD_URL,
-        message: 'Your email (' + email + ') is already approved! Download FamilyForge below, install it, and sign in inside Revit.'
-      };
+        return {
+          ok: true,
+          alreadyApproved: true,
+          expires: st.expires,
+          downloadUrl: DOWNLOAD_URL,
+          message: 'Your email (' + email + ') is already active' + (st.expires ? ' until ' + st.expires : '') + '! Download FamilyForge below, install it, and sign in inside Revit.'
+        };
       }
       sh.getRange(row, 6).setValue(new Date());
       return {
-        ok: true,
-        downloadUrl: DOWNLOAD_URL,
-        message: 'Your registration for ' + email + ' is already recorded and pending admin approval. You can download the installer below while you wait.'
+        ok: false,
+        expired: !!st.expired,
+        message: st.reason
       };
     }
 
@@ -127,6 +154,39 @@ function registerUser(data) {
       revit ? 'Revit ' + revit : '',
       note
     ].filter(Boolean).join(' · ');
+
+    if (AUTO_APPROVE) {
+      const expDate = new Date(Date.now() + AUTO_APPROVE_DAYS * 86400000);
+      const expStr = Utilities.formatDate(expDate, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+      sh.appendRow([safeCell(email), true, expStr, '', '', new Date(), safeCell('Auto-approved (' + AUTO_APPROVE_DAYS + 'd): ' + details), '', '', '', 0]);
+
+      try {
+        const adminEmail = Session.getEffectiveUser().getEmail() || CONTACT_EMAIL;
+        if (adminEmail) {
+          MailApp.sendEmail({
+            to: adminEmail,
+            name: 'FamilyForge',
+            subject: 'FamilyForge new ' + AUTO_APPROVE_DAYS + '-day user: ' + name + ' (' + email + ')',
+            body: 'A new user activated a ' + AUTO_APPROVE_DAYS + '-day trial of FamilyForge:\n\n' +
+                  'Name: ' + name + '\n' +
+                  'Email: ' + email + '\n' +
+                  'Company / Firm: ' + (company || '-') + '\n' +
+                  'Revit Version(s): ' + (revit || '-') + '\n' +
+                  'Note: ' + (note || '-') + '\n' +
+                  'Expires: ' + expStr + '\n\n' +
+                  'Manage users in your Google Sheet:\n' + ss.getUrl()
+          });
+        }
+      } catch (mailErr) { /* sheet row is saved even if mail quota is hit */ }
+
+      return {
+        ok: true,
+        autoApproved: true,
+        expires: expStr,
+        downloadUrl: DOWNLOAD_URL,
+        message: 'Your ' + AUTO_APPROVE_DAYS + '-day access for ' + email + ' is active now (until ' + expStr + ')! Download the installer below and sign in inside Revit. After ' + AUTO_APPROVE_DAYS + ' days, contact ' + CONTACT_EMAIL + ' to extend access.'
+      };
+    }
 
     sh.appendRow([safeCell(email), false, '', '', '', new Date(), safeCell('Registered: ' + details), '', '', '', 0]);
 
@@ -179,9 +239,68 @@ function doPost(e) {
     if (String(body.appKey || '') !== APP_KEY) return jsonOut({ ok: false, message: 'Unauthorized client.' });
 
     const action = String(body.action || '').trim();
-    const email = String(body.email || '').trim().toLowerCase();
     const deviceId = String(body.deviceId || '').trim().slice(0, 128);
     const deviceName = String(body.deviceName || '').trim().slice(0, 80);
+
+    if (action === 'reportIssue') {
+      const rawEmail = String(body.email || '').trim().toLowerCase().slice(0, 160);
+      const hasValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail);
+      const rateKey = 'issue_' + (hasValidEmail ? rawEmail : (deviceId || 'anon'));
+      if (isRateLimited(rateKey, 5, 600) || isRateLimited('issue_global', 60, 600)) {
+        return jsonOut({ ok: false, message: 'Too many reports sent recently. Please wait a few minutes or email ' + CONTACT_EMAIL + ' directly.' });
+      }
+      const appVersion = String(body.appVersion || '').trim().slice(0, 40);
+      const revitVersion = String(body.revitVersion || '').trim().slice(0, 40);
+      const provider = String(body.provider || '').trim().slice(0, 80);
+      const model = String(body.model || '').trim().slice(0, 120);
+      const errorSummary = String(body.errorSummary || '').trim().slice(0, 2000);
+      const userNote = String(body.userNote || '').trim().slice(0, 2000);
+      const diagnostics = String(body.diagnostics || '').trim().slice(0, 35000);
+
+      const devDisplay = (deviceName || '') + (deviceId ? ' (' + deviceId.slice(0, 8) + ')' : '');
+      const provDisplay = provider + (model ? ' / ' + model : '');
+      const issueSh = getOrCreateIssuesSheet();
+      issueSh.appendRow([
+        new Date(),
+        safeCell(rawEmail || 'anonymous'),
+        safeCell(devDisplay),
+        safeCell(appVersion),
+        safeCell(revitVersion),
+        safeCell(provDisplay),
+        safeCell(errorSummary),
+        safeCell(userNote),
+        safeCell(diagnostics)
+      ]);
+
+      try {
+        const ss = SpreadsheetApp.getActiveSpreadsheet();
+        const adminEmail = Session.getEffectiveUser().getEmail() || CONTACT_EMAIL;
+        if (adminEmail) {
+          const subjBase = (errorSummary || userNote || 'User report').replace(/[\r\n]+/g, ' ').slice(0, 90);
+          const mailOpts = {
+            to: adminEmail,
+            name: 'FamilyForge',
+            subject: '[FamilyForge Issue] ' + subjBase,
+            body: 'FamilyForge issue report received:\n\n' +
+                  'Email: ' + (rawEmail || 'Not signed in') + '\n' +
+                  'Device: ' + (devDisplay || '-') + '\n' +
+                  'App Version: ' + (appVersion || '-') + '\n' +
+                  'Revit Version: ' + (revitVersion || '-') + '\n' +
+                  'AI Provider / Model: ' + (provDisplay || '-') + '\n\n' +
+                  'User Note:\n' + (userNote || '-') + '\n\n' +
+                  'Error Summary:\n' + (errorSummary || '-') + '\n\n' +
+                  'Diagnostics:\n' + (diagnostics ? diagnostics.slice(0, 20000) : '-') + '\n\n' +
+                  'View all reports in the Issues tab:\n' + ss.getUrl()
+          };
+          if (hasValidEmail) mailOpts.replyTo = rawEmail;
+          MailApp.sendEmail(mailOpts);
+        }
+      } catch (mailErr) { /* sheet row is saved even if mail quota is hit */ }
+
+      return jsonOut({ ok: true, message: 'Issue report sent to ' + CONTACT_EMAIL + '. Thank you!' });
+    }
+
+    const email = String(body.email || '').trim().toLowerCase();
     const sessionToken = String(body.sessionToken || '').trim().slice(0, 128);
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return jsonOut({ ok: false, message: 'Enter a valid email address.' });
@@ -194,6 +313,9 @@ function doPost(e) {
         return jsonOut({ ok: false, message: 'Too many code requests. Please wait a few minutes.' });
       }
       if (row < 0) {
+        if (AUTO_APPROVE) {
+          return jsonOut({ ok: false, message: 'Email not registered yet. Get an instant 30-day trial at https://neo007-black.github.io/FamilyForge-Download/ or contact ' + CONTACT_EMAIL + '.' });
+        }
         sh.appendRow([safeCell(email), false, '', '', '', new Date(), 'Requested access', '', '', '', 0]);
         return jsonOut({ ok: false, message: 'Access request recorded. Ask the admin to approve your email in the sheet.' });
       }
@@ -362,8 +484,8 @@ const REGISTER_HTML = `<!doctype html>
         <div class="sub">AI Family Creator for Autodesk Revit 2018–2026</div>
       </div>
     </div>
-    <h1>Request Access</h1>
-    <p class="lead">Register your email to get access to FamilyForge. Once approved, you can sign in on one device at a time inside Revit.</p>
+    <h1>Start 30-Day Trial</h1>
+    <p class="lead">Register your email for instant 30-day access to FamilyForge (one active device at a time inside Revit). After 30 days, contact tyrotechsupport@gmail.com to renew.</p>
 
     <form id="regForm">
       <input id="hpWebsite" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true">
@@ -392,13 +514,13 @@ const REGISTER_HTML = `<!doctype html>
       <label class="lbl" for="note">Note (optional)</label>
       <textarea id="note" rows="2" maxlength="300" placeholder="Role or project note"></textarea>
 
-      <button class="btn" id="submitBtn" type="submit">Request Access</button>
+      <button class="btn" id="submitBtn" type="submit">Activate 30-Day Access</button>
     </form>
     <div class="msg" id="msg"></div>
     <div class="dl-box" id="dlBox">
-      <a class="dl-btn" id="dlLink" href="#" target="_blank" rel="noopener">Download Latest Installer (FamilyForge-Setup.exe · v2.0.6)</a>
+      <a class="dl-btn" id="dlLink" href="#" target="_blank" rel="noopener">Download Latest Installer (FamilyForge-Setup.exe)</a>
     </div>
-    <div class="foot">FamilyForge v2.0.6 · One active device per email · Created by TYRO</div>
+    <div class="foot">FamilyForge · 30-day instant trial · Support: tyrotechsupport@gmail.com · Created by TYRO</div>
   </div>
 
 <script>
@@ -422,7 +544,7 @@ const REGISTER_HTML = `<!doctype html>
     };
     google.script.run
       .withSuccessHandler(res => {
-        btn.disabled = false; btn.textContent = 'Request Access';
+        btn.disabled = false; btn.textContent = 'Activate 30-Day Access';
         msg.className = 'msg ' + (res && res.ok ? 'ok' : 'err');
         msg.textContent = (res && res.message) || 'Done.';
         const dlBox = document.getElementById('dlBox');
@@ -435,7 +557,7 @@ const REGISTER_HTML = `<!doctype html>
         if (res && res.ok && !res.alreadyApproved) form.reset();
       })
       .withFailureHandler(err => {
-        btn.disabled = false; btn.textContent = 'Request Access';
+        btn.disabled = false; btn.textContent = 'Activate 30-Day Access';
         msg.className = 'msg err';
         msg.textContent = (err && err.message) || String(err);
       })

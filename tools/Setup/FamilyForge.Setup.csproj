@@ -11,7 +11,7 @@
     <Nullable>disable</Nullable>
     <AssemblyName>FamilyForge-Setup</AssemblyName>
     <RootNamespace>FamilyForge.Setup</RootNamespace>
-    <Version>2.0.6</Version>
+    <Version>2.0.7</Version>
     <Company>TYRO</Company>
     <Product>FamilyForge</Product>
     <Description>FamilyForge setup. Created by TYRO.</Description>

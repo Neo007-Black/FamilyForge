@@ -32,6 +32,7 @@
     <div class="top-actions">
       <span class="ver" id="versionLabel"></span>
       <button class="pill" id="btnHelp" title="How to use FamilyForge">Help</button>
+      <button class="pill" id="btnReportIssue" title="Send an issue or error report to support">Report issue</button>
       <button class="pill" id="btnRecent" title="Your last five approved families">Recent</button>
       <button class="pill" id="btnProvider" title="AI connection"><span class="dot" id="providerDot"></span><span id="providerName">AI</span><span class="pill-dim" id="providerModel"></span></button>
       <button class="pill square" id="btnNewWindow" title="Open another FamilyForge window">+</button>
@@ -250,15 +251,16 @@
               <button type="button" data-assembly="combined" class="on" aria-pressed="true">Combined</button>
               <button type="button" data-assembly="exploded" aria-pressed="false">Exploded</button>
             </div>
-            <label class="explode-spacing hidden" id="explosionControl">Explosion spacing
-              <input type="range" id="explosionSpacing" min="0" max="160" value="100">
-            </label>
+            <div class="explode-spacing" id="explosionControl">
+              <div class="explode-head"><span>Explosion spacing</span><span class="pval" id="explosionValue">0%</span></div>
+              <input type="range" id="explosionSpacing" min="0" max="200" step="5" value="0" aria-label="Explosion spacing">
+            </div>
             <select id="partList" class="part-list" size="5" multiple aria-label="Geometry parts"></select>
             <p class="hint" id="partScope">Select a part here or in the preview.</p>
             <div id="partRefinePanel" class="hidden">
-              <label class="label" for="partPrompt">Refine selected</label>
+              <label class="label" for="partPrompt">Change request</label>
               <textarea id="partPrompt" rows="2" placeholder="Describe the change for the selected parts"></textarea>
-              <div class="prompt-bar"><span class="grow"></span><button id="btnReviewParts" class="ghost-btn sm accent">Review changes</button></div>
+              <div class="prompt-bar"><span class="grow"></span><button id="btnRefineParts" class="ghost-btn sm accent">Refine selected</button></div>
               <div id="partProposal" class="hidden" aria-live="polite">
                 <p id="partProposalNote" class="hint"></p>
                 <ul id="partProposalChanges" class="refine-list"></ul>
@@ -398,7 +400,7 @@
       <span class="grow"></span>
       <span class="size" id="sizeHud"></span>
       <button class="ghost-btn hidden" id="btnStop">Stop</button>
-      <button class="ghost-btn" id="btnPrevious" title="Previous version">↶</button>
+      <button class="ghost-btn" id="btnPrevious" title="Restore the previous version">Undo</button>
       <button class="ghost-btn" id="btnBrowser" title="Open the preview in your browser">⤢</button>
       <button class="ghost-btn hidden" id="btnLearn" title="You checked it in Revit and it's right: similar requests will follow this family">Looks right, learn from this</button>
       <button class="ghost-btn hidden" id="btnOpenFamily" title="Open the saved .rfa in the Family Editor">Open family</button>
@@ -571,6 +573,24 @@
     <canvas id="sketchCanvas" width="1100" height="640"></canvas>
     <p class="hint" id="sketchHint">Sketch the shape, write dimensions (for example "W 1200") and point at details. The sketch is attached as a reference.</p>
     <div class="modal-foot"><button class="ghost-btn" data-close>Cancel</button><button class="gold-btn" id="sketchUse">Attach sketch</button></div>
+  </div>
+</div>
+
+<!-- ================= REPORT ISSUE ================= -->
+<div class="modal hidden" id="reportIssueModal">
+  <div class="modal-box">
+    <div class="panel-head"><span class="serif drawer-title">Report issue</span><button class="ghost-btn sm" data-close>✕</button></div>
+    <p class="hint">Sends error details and recent diagnostics to tyrotechsupport@gmail.com. API keys and images are never included.</p>
+    <div class="label">Error / issue summary</div>
+    <textarea id="reportErrorText" rows="3" placeholder="Auto-filled from the latest error, or describe the problem"></textarea>
+    <div class="label">What were you trying to do? (optional)</div>
+    <textarea id="reportUserNote" rows="3" placeholder="Steps, expected result, or any extra notes"></textarea>
+    <label class="switch gap-top"><input type="checkbox" id="reportIncludeSpec" checked><span class="track"></span><span>Include current family spec JSON (helps debug Revit/geometry errors)</span></label>
+    <p class="hint" id="reportStatusMsg"></p>
+    <div class="modal-foot">
+      <button class="ghost-btn" data-close>Cancel</button>
+      <button class="gold-btn" id="btnSendReport">Send report</button>
+    </div>
   </div>
 </div>
 

@@ -67,10 +67,11 @@ namespace FamilyForge.Core.Generation
         public Task<GenerationResult> GenerateAsync(GenerationRequest req, CancellationToken ct)
         {
             string system = Prompts.DesignSystem(req.Mode, req.Units, _standards.PromptSection());
+            var own = req.OwnExamples?.Take(1).Select(e => (e.Name, e.Spec.ToString(Formatting.None))).ToList();
             string user = req.BaseSpec != null
                 ? Prompts.DesignUser(req.Description, null, req.References.Count)
-                : Prompts.DesignUser(req.Description, req.Category, req.References.Count, Examples.For(req.Category, req.Mode),
-                    req.OwnExamples?.Select(e => (e.Name, e.Spec.ToString(Newtonsoft.Json.Formatting.None))).ToList());
+                : Prompts.DesignUser(req.Description, req.Category, req.References.Count,
+                    own?.Count > 0 ? null : Examples.For(req.Category, req.Mode, req.Description), own);
             Action<FamilySpec> prepare = null;
             if (req.BaseSpec != null) prepare = spec => EditMerge.Merge(spec, req.BaseSpec);
             return RunLoopAsync(system, user, req.References, req.Mode, req.Model, "design", ct, prepare);
@@ -197,7 +198,7 @@ namespace FamilyForge.Core.Generation
             return RunLoopAsync(system, user, references ?? new List<AiImage>(), current.Mode, model, "change", ct, prepare);
         }
 
-        public async Task<(FamilySpec Spec, List<string> Changed, string Note)> RefinePartsAsync(FamilySpec current,
+        public async Task<(FamilySpec Spec, List<string> Changed, string Note, bool RequiresReview)> RefinePartsAsync(FamilySpec current,
             List<PartSelection> parts, string instruction, string units, string model, CancellationToken ct)
         {
             PartRefinement.CheckSelection(current, parts);
@@ -207,11 +208,11 @@ namespace FamilyForge.Core.Generation
                 System = Prompts.DesignSystem(current.Mode, units, _standards.PromptSection()) + @"
 
 PART REFINEMENT RESPONSE FORMAT
-For this request, return one JSON object containing only an ""edits"" array and an optional ""note"".
+For this request, return one JSON object with an ""edits"" array, an optional ""parameterEdits"" array, and an optional ""note"".
 Each edit has ""id"", optional ""nestedId"" (only for a nested component), and ""solid"" (the complete replacement SolidSpec with the same id).
 Edit only selected solids. Read the complete spec to understand the geometry, formulas and existing parameter names.
-You may change expressions on a selected solid using parameters already in its scope. Shared parameters, family types, and placements are outside this scope.
-If the request needs changes outside the selected solids, return an empty edits array and explain the dependency in note.",
+Prefer changing selected solid expressions. If a shared parent parameter value must change, include it in ""parameterEdits"" as {""name"": ""Existing Parameter"", ""value"": 25}, optionally with ""type"" naming an existing family type. Only propose changes to existing editable numeric or Yes/No values. Note which other parts may be affected.
+If the request needs other changes outside the selection, explain the dependency in note and leave the edit arrays empty.",
                 Prompt = "Selected solids:\n" + JsonConvert.SerializeObject(parts) +
                     "\n\nRequested change:\n" + instruction + "\n\nCurrent family spec:\n" + current.ToJson(indented: false),
                 Model = model, Timeout = _timeout, Purpose = "part-refine",
@@ -221,11 +222,23 @@ If the request needs changes outside the selected solids, return an empty edits 
                 request.System.Length + request.Prompt.Length, reply.Text.Length, 0);
             var response = JsonExtract.FirstObject(reply.Text);
             if (!(response["edits"] is JArray edits)) throw new AiException("The AI did not return a part edit list.");
+            if (response["parameterEdits"] != null && !(response["parameterEdits"] is JArray))
+                throw new AiException("The AI did not return a valid shared parameter edit list.");
             var revised = PartRefinement.Apply(current, parts, edits.ToObject<List<PartEdit>>(), out var changed);
+            var shared = PartRefinement.ApplyParameterEdits(revised, response["parameterEdits"] as JArray);
             var check = SpecValidator.Validate(revised, current.Mode);
             if (!check.Ok)
                 throw new AiException("The proposed part edits failed validation:\n" + string.Join("\n", check.Errors.Take(8)));
-            return (revised, changed, response.Value<string>("note"));
+            bool review = shared.Count > 0;
+            if (!review && changed.Count > 0)
+            {
+                var baseline = current.Clone();
+                SpecValidator.Validate(baseline, current.Mode);
+                review = PartRefinement.HasChangesOutsideSelection(baseline, revised, parts);
+                if (review) shared.Add("Validation also changed family settings outside the selection.");
+            }
+            changed.InsertRange(0, shared);
+            return (revised, changed, response.Value<string>("note"), review);
         }
 
         private async Task<GenerationResult> RunLoopAsync(string system, string user, List<AiImage> images, string mode, string model, string purpose, CancellationToken ct, Action<FamilySpec> prepare = null)
@@ -233,6 +246,7 @@ If the request needs changes outside the selected solids, return an empty edits 
             var sw = Stopwatch.StartNew();
             string prompt = user;
             List<string> lastErrors = null;
+            JObject draft = null;
             for (int attempt = 1; attempt <= _maxRepairs + 1; attempt++)
             {
                 ct.ThrowIfCancellationRequested();
@@ -257,21 +271,29 @@ If the request needs changes outside the selected solids, return an empty edits 
                 try
                 {
                     JObject obj = JsonExtract.FirstObject(reply.Text);
-                    json = obj.ToString(Formatting.Indented);
-                    spec = obj.ToObject<FamilySpec>();
+                    if (attempt > 1 && obj.TryGetValue("repair", out var edits))
+                    {
+                        if (draft == null) throw new FormatException("A repair patch needs an existing JSON draft.");
+                        obj = SpecRepair.Apply(draft, edits);
+                    }
+                    draft = obj;
+                    spec = draft.ToObject<FamilySpec>();
                     prepare?.Invoke(spec);
                 }
                 catch (Exception e) when (e is FormatException || e is JsonException)
                 {
-                    lastErrors = new List<string> { "The reply was not valid JSON: " + e.Message };
+                    lastErrors = new List<string> { "The reply could not be read as a family or repair: " + e.Message };
                 }
 
                 if (spec != null)
                 {
+                    var validationClock = Stopwatch.StartNew();
                     var v = SpecValidator.Validate(spec, mode);
                     // FamilyForge makes 3D families; 2D goes in as a plan symbol (familyKind is only for the nested detail component).
                     if (spec.FamilyKind != null)
                         v.Errors.Add("Leave out 'familyKind' and make a 3D family; draw any 2D symbol with 'symbols' and 'planSymbol'.");
+                    ActivityLog.Write(purpose + "-validation", reply.Provider, reply.Model, validationClock.Elapsed,
+                        v.Ok, $"attempt {attempt}; {v.Errors.Count} errors", 0, 0, 0);
                     if (v.Ok)
                     {
                         return new GenerationResult
@@ -282,7 +304,9 @@ If the request needs changes outside the selected solids, return an empty edits 
                     }
                     lastErrors = v.Errors;
                 }
-                prompt = Prompts.Repair(json.Length > 60000 ? json.Substring(0, 60000) : json, lastErrors);
+                if (draft != null) json = draft.ToString(Formatting.None);
+                bool patchable = draft != null && json.Length <= 60000;
+                prompt = Prompts.Repair(json.Length > 60000 ? json.Substring(0, 60000) : json, lastErrors, patchable);
             }
             throw new AiException("The AI could not produce a valid family spec:\n" + string.Join("\n", (lastErrors ?? new List<string>()).Take(12).Select(e => "• " + e)));
         }

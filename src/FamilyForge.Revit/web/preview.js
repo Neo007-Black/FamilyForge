@@ -6,8 +6,8 @@ import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer
 const G = globalThis.FFGeom;
 
 const THEMES = {
-  dark: { grid1: 0x23252b, grid2: 0x1a1c21, edge: 0x07080a, edgeOpacity: 0.55, dim: 0xc9a96e, plane: 0x6b7a99 },
-  light: { grid1: 0xd9d2c4, grid2: 0xe6e0d5, edge: 0x3a3631, edgeOpacity: 0.45, dim: 0x9c7a3c, plane: 0x8a94ab },
+  dark: { grid1: 0x23252b, grid2: 0x1a1c21, edge: 0x07080a, edgeOpacity: 0.55, dim: 0xc9a96e, plane: 0x6b7a99, guide: 0x9aa0ad },
+  light: { grid1: 0xd9d2c4, grid2: 0xe6e0d5, edge: 0x3a3631, edgeOpacity: 0.45, dim: 0x9c7a3c, plane: 0x8a94ab, guide: 0x555047 },
 };
 
 export function createPreview(container, onPartPick) {
@@ -75,14 +75,27 @@ export function createPreview(container, onPartPick) {
 
   function drawGuides() {
     clear(guideGroup);
-    if (!exploded) return;
-    for (const i of selected) {
-      const o = current?.objects[i];
+    if (!exploded || !current?.objects?.length) return;
+    const dashSize = Math.max(layoutBox.radius / 42, 1);
+    const gapSize = Math.max(layoutBox.radius / 64, 1);
+    for (const [i, o] of current.objects.entries()) {
+      if (o.hidden || o.void) continue;
+      if (o.detail && !o.detail.includes(detail)) continue;
+      if (o.views && view !== '3d' && !o.views.includes(view)) continue;
       const shift = offsets[i];
-      if (!o || !shift?.some(v => v !== 0)) continue;
+      if (!shift || !shift.some(v => Math.abs(v) > 1e-6)) continue;
+      const isSel = selected.has(i);
       const start = new THREE.Vector3(...o.min.map((v, k) => (v + o.max[k]) / 2));
-      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints([start, start.clone().add(new THREE.Vector3(...shift))]),
-        new THREE.LineDashedMaterial({ color: highlight, transparent: true, opacity: 0.65, dashSize: Math.max(box.radius / 35, 1), gapSize: Math.max(box.radius / 55, 1) }));
+      const line = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints([start, start.clone().add(new THREE.Vector3(...shift))]),
+        new THREE.LineDashedMaterial({
+          color: isSel ? highlight : theme.guide,
+          transparent: true,
+          opacity: isSel ? 0.9 : 0.45,
+          dashSize,
+          gapSize,
+        })
+      );
       line.computeLineDistances();
       guideGroup.add(line);
     }
@@ -516,12 +529,21 @@ export function createPreview(container, onPartPick) {
     setSelectedParts(indices) { selected = new Set(indices); applySelection(); },
     setExplosion(on, value, refit = true) {
       const previous = layoutBox;
-      exploded = on;
+      const wasExploded = exploded;
+      exploded = !!(on && value > 0);
       spacing = value;
       positionParts();
       drawConnectors();
+      if (wasExploded !== exploded) {
+        applyVisibility();
+        drawPlanes();
+        drawDims();
+      }
       if (refit || view !== '3d') setView(view, true);
       else {
+        const shift = new THREE.Vector3(...layoutBox.center).sub(new THREE.Vector3(...previous.center));
+        controls.target.add(shift);
+        persp.position.add(shift);
         const scale = Math.max(layoutBox.radius, 200) / Math.max(previous.radius, 200);
         persp.position.sub(controls.target).multiplyScalar(scale).add(controls.target);
         controls.update();

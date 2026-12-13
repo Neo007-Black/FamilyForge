@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Autodesk.Revit.UI;
@@ -36,7 +37,7 @@ namespace FamilyForge.Revit.UI
 
         // Current draft
         private Draft _current;
-        private (string Id, string Original, FamilySpec Spec, string Request) _partProposal;
+        private (string Id, string Original, FamilySpec Spec, string Request, List<string> Changes) _partProposal;
         private readonly Stack<Draft> _history = new Stack<Draft>();
         private string _description = "", _units = "metric", _mode = SpecModes.Parametric, _category = "Auto";
         private readonly HistoryStore _historyStore = new HistoryStore();
@@ -44,6 +45,7 @@ namespace FamilyForge.Revit.UI
         private List<AiImage> _references = new List<AiImage>();
         /// <summary>Images of the 2D plan symbol (a drawing or the user's sketch), kept apart from the 3D references.</summary>
         private List<AiImage> _symbolRefs = new List<AiImage>();
+        private string _lastError = "";
 
         private sealed class Draft
         {
@@ -129,12 +131,13 @@ namespace FamilyForge.Revit.UI
                     case "verifyEmailCode": await VerifyEmailCodeAsync((string)m["email"], (string)m["code"]); break;
                     case "checkEmailAccess": await RefreshAccessAsync(showToast: true); break;
                     case "signOutEmail": await SignOutEmailAsync(); break;
+                    case "reportIssue": await ReportIssueAsync(m); break;
                     case "snapshot":
                         if (_pending.TryRemove((string)m["id"] ?? "", out var tcs)) tcs.TrySetResult(m["dataUrls"] ?? m["dataUrl"]);
                         break;
                 }
             }
-            catch (Exception e) { Send("error", new { message = e.Message }); }
+            catch (Exception e) { _lastError = $"{e.GetType().Name}: {e.Message}"; Send("error", new { message = e.Message }); }
         }
 
         private async Task RunAsync(Func<Task> work)
@@ -147,6 +150,7 @@ namespace FamilyForge.Revit.UI
             catch (OperationCanceledException) { Step("Stopped. The last good version is kept.", "error"); }
             catch (Exception e)
             {
+                _lastError = $"{e.GetType().Name}: {e.Message}";
                 Step(e.Message, "error");
                 Send("error", new { message = e.Message });
             }
@@ -207,6 +211,108 @@ namespace FamilyForge.Revit.UI
             await EmailAccess.SignOutAsync(s, CancellationToken.None);
             Send("accessStatus", EmailAccess.GetStatus(s));
             Send("toast", new { message = "Signed out." });
+        }
+
+        private async Task ReportIssueAsync(JObject m)
+        {
+            try
+            {
+                var s = AppSettings.Load();
+                string appVer = typeof(CreatorSession).Assembly.GetName().Version.ToString(3);
+                string revitVer = _uiapp?.Application?.VersionNumber ?? "";
+                string userNote = ((string)m["userNote"] ?? "").Trim();
+                string errorSummary = ((string)m["errorSummary"] ?? "").Trim();
+                bool includeSpec = (bool?)m["includeSpec"] ?? true;
+
+                if (string.IsNullOrWhiteSpace(errorSummary))
+                {
+                    if (_current?.Build?.Errors != null && _current.Build.Errors.Count > 0)
+                        errorSummary = string.Join("\n", _current.Build.Errors);
+                    else if (!string.IsNullOrWhiteSpace(_lastError))
+                        errorSummary = _lastError;
+                }
+
+                var diag = new StringBuilder();
+                diag.AppendLine($"App: FamilyForge {appVer} | Revit: {revitVer} | OS: {Environment.OSVersion}");
+                diag.AppendLine($"Provider: {s.Provider} | Model: {s.Model} | Mode: {_mode} | Category: {_category} | Units: {_units}");
+                if (!string.IsNullOrWhiteSpace(_editTitle))
+                    diag.AppendLine($"Editing RFA: {_editTitle}");
+                if (!string.IsNullOrWhiteSpace(_lastError) && !string.Equals(_lastError, errorSummary, StringComparison.Ordinal))
+                    diag.AppendLine($"Last Exception: {_lastError}");
+
+                if (_current != null)
+                {
+                    diag.AppendLine($"Draft: Name={_current.Spec?.Name}, Category={_current.Spec?.Category}, Template={_current.Spec?.TemplateKind}, Solids={_current.Spec?.Solids?.Count ?? 0}");
+                    if (_current.Validation != null && _current.Validation.Errors.Count > 0)
+                        diag.AppendLine("Validation Errors:\n- " + string.Join("\n- ", _current.Validation.Errors));
+                    if (_current.Checks != null && _current.Checks.Notes.Count > 0)
+                        diag.AppendLine("Check Notes:\n- " + string.Join("\n- ", _current.Checks.Notes));
+                    if (_current.Build != null)
+                    {
+                        diag.AppendLine($"Build: Ok={_current.Build.Ok}, Forms={_current.Build.FormCount}, Template={_current.Build.Template}");
+                        if (_current.Build.Errors.Count > 0)
+                            diag.AppendLine("Build Errors:\n- " + string.Join("\n- ", _current.Build.Errors));
+                        if (_current.Build.Warnings.Count > 0)
+                            diag.AppendLine("Build Warnings:\n- " + string.Join("\n- ", _current.Build.Warnings));
+                    }
+                }
+
+                var stepsArr = m["recentSteps"] as JArray;
+                if (stepsArr != null && stepsArr.Count > 0)
+                {
+                    diag.AppendLine("\nRecent UI Steps:");
+                    foreach (var stepItem in stepsArr)
+                        diag.AppendLine("  " + (string)stepItem);
+                }
+
+                try
+                {
+                    if (File.Exists(ActivityLog.FilePath))
+                    {
+                        var tail = File.ReadAllLines(ActivityLog.FilePath)
+                            .Where(l => !string.IsNullOrWhiteSpace(l))
+                            .Reverse()
+                            .Take(15)
+                            .Reverse()
+                            .ToList();
+                        if (tail.Count > 0)
+                        {
+                            diag.AppendLine("\nRecent AI Activity Log:");
+                            foreach (var line in tail) diag.AppendLine("  " + line);
+                        }
+                    }
+                }
+                catch { /* log read is best effort */ }
+
+                if (includeSpec && _current?.Spec != null)
+                {
+                    string specJson = _current.Spec.ToJson();
+                    if (specJson.Length > 20000) specJson = specJson.Substring(0, 20000) + "\n... [SPEC_TRUNCATED]";
+                    diag.AppendLine("\nCurrent Family Spec JSON:");
+                    diag.AppendLine(specJson);
+                }
+
+                if (string.IsNullOrWhiteSpace(errorSummary) && string.IsNullOrWhiteSpace(userNote))
+                    errorSummary = "Manual user report";
+
+                var report = new IssueReport
+                {
+                    AppVersion = appVer,
+                    RevitVersion = revitVer,
+                    Provider = s.Provider.ToString(),
+                    Model = s.Model ?? "",
+                    ErrorSummary = EmailAccess.SanitizeDiagnostics(errorSummary),
+                    UserNote = EmailAccess.SanitizeDiagnostics(userNote),
+                    Diagnostics = EmailAccess.SanitizeDiagnostics(diag.ToString()),
+                };
+
+                string msg = await EmailAccess.SendIssueReportAsync(s, report, CancellationToken.None);
+                Send("issueReportResult", new { ok = true, message = msg });
+            }
+            catch (Exception ex)
+            {
+                Send("issueReportResult", new { ok = false, message = ex.Message });
+            }
         }
 
         /// <summary>Once a day: is a newer FamilyForge on GitHub Releases? Shows a banner; quiet on any problem.</summary>
@@ -378,8 +484,8 @@ namespace FamilyForge.Revit.UI
                 }
             }
 
-            var own = ExampleLibrary.Matches(_description, _category, _mode);
-            if (own.Count > 0) Step("Using your approved example" + (own.Count > 1 ? "s" : "") + ": " + string.Join(", ", own.Select(e => e.Name)), "done");
+            var own = ExampleLibrary.Matches(_description, _category, _mode).Take(1).ToList();
+            if (own.Count > 0) Step("Using your approved example: " + own[0].Name, "done");
             string estimate = settings.DesignEstimate();
             if (estimate != null) Step($"Designing · usually {estimate} (from your last runs)", "done");
             var designClock = Stopwatch.StartNew();
@@ -472,8 +578,13 @@ namespace FamilyForge.Revit.UI
             _cts.Token.ThrowIfCancellationRequested();
             var originalJson = original.ToJson(false);
             if (_current?.Spec.ToJson(false) != originalJson) throw new InvalidOperationException("The family changed while refining. Select the parts again.");
+            if (result.Changed.Count > 0 && !result.RequiresReview)
+            {
+                CommitPartRefinement(result.Spec, instruction, result.Changed);
+                return;
+            }
             if (result.Changed.Count > 0)
-                _partProposal = (Guid.NewGuid().ToString("N"), originalJson, result.Spec, instruction);
+                _partProposal = (Guid.NewGuid().ToString("N"), originalJson, result.Spec, instruction, result.Changed);
             Send("partProposal", new { id = _partProposal.Id, changes = result.Changed, note = result.Note });
         }
 
@@ -482,13 +593,20 @@ namespace FamilyForge.Revit.UI
             if (_cts != null || _partProposal.Id == null || _partProposal.Id != id ||
                 _current?.Spec.ToJson(false) != _partProposal.Original)
                 throw new InvalidOperationException("This proposal has expired. Review the selected parts again.");
-            var draft = NewDraft(_partProposal.Spec, 1);
+            CommitPartRefinement(_partProposal.Spec, _partProposal.Request, _partProposal.Changes);
+            SendState();
+        }
+
+        private void CommitPartRefinement(FamilySpec spec, string request, List<string> fields)
+        {
+            var draft = NewDraft(spec, 1);
             draft.Changes = SpecDiff.Compare(_current.Spec, draft.Spec);
-            draft.ChangeRequest = _partProposal.Request;
+            if (fields != null) draft.Changes.Changed = fields;
+            draft.ChangeRequest = request;
             _history.Push(_current);
             _current = draft;
             SendResult(draft);
-            Step("Applied the selected part changes.", "done");
+            Step("Applied the selected part changes. Use Undo to restore the previous version.", "done");
         }
 
         /// <summary>

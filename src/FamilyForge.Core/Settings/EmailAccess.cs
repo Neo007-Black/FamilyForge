@@ -2,6 +2,7 @@ using System;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
@@ -27,6 +28,7 @@ namespace FamilyForge.Core.Settings
     {
         public const string DefaultEndpoint = "https://script.google.com/macros/s/AKfycbwuulHTUNPK1Ado4FCibj15LxyH0yzhshJove-9pXG9WAId0D1ZgRF2d8PTqWq-gZFg/exec";
         public const string AppKey = "FF2_9f8a7c6e4d2b1a0987654321fedcba98";
+        public const string SupportEmail = "tyrotechsupport@gmail.com";
         public const int OfflineGraceDays = 7;
 
         private static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
@@ -76,7 +78,7 @@ namespace FamilyForge.Core.Settings
                 return new AccessStatus { Required = true, SignedIn = false, Email = tok.Email, Message = "Session belongs to another device. Please sign in again." };
 
             if (!string.IsNullOrWhiteSpace(tok.Expires) && DateTime.TryParse(tok.Expires, out var exp) && DateTime.UtcNow.Date > exp.Date)
-                return new AccessStatus { Required = true, SignedIn = false, Email = tok.Email, Expires = tok.Expires, Message = "Access expired. Contact the admin." };
+                return new AccessStatus { Required = true, SignedIn = false, Email = tok.Email, Expires = tok.Expires, Message = $"Your 30-day FamilyForge access has expired. Contact {SupportEmail} to renew or extend access." };
 
             if ((DateTime.UtcNow - tok.VerifiedUtc).TotalDays > OfflineGraceDays)
                 return new AccessStatus { Required = true, SignedIn = false, Email = tok.Email, Expires = tok.Expires, Message = "Session check expired. Re-verify online." };
@@ -238,6 +240,48 @@ namespace FamilyForge.Core.Settings
             s.Save();
         }
 
+        public static string SanitizeDiagnostics(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            string clean = text;
+            clean = Regex.Replace(clean, @"sk-ant-[A-Za-z0-9_-]+", "[REDACTED]");
+            clean = Regex.Replace(clean, @"sk-[A-Za-z0-9_-]{16,}", "[REDACTED]");
+            clean = Regex.Replace(clean, @"AIza[A-Za-z0-9_-]{20,}", "[REDACTED]");
+            clean = Regex.Replace(clean, @"Bearer\s+[A-Za-z0-9._-]{16,}", "Bearer [REDACTED]", RegexOptions.IgnoreCase);
+            clean = Regex.Replace(clean, @"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+", "[IMAGE_OMITTED]", RegexOptions.IgnoreCase);
+            return clean;
+        }
+
+        public static async Task<string> SendIssueReportAsync(AppSettings s, IssueReport report, CancellationToken ct = default)
+        {
+            string url = Endpoint(s);
+            if (string.IsNullOrWhiteSpace(url)) throw new InvalidOperationException($"No support endpoint configured. Email {SupportEmail} directly.");
+            report = report ?? new IssueReport();
+            var tok = s?.ReadAccessToken();
+            string email = !string.IsNullOrWhiteSpace(tok?.Email) ? tok.Email.Trim().ToLowerInvariant() : (report.Email ?? "").Trim().ToLowerInvariant();
+
+            var res = await PostAsync(url, new JObject
+            {
+                ["appKey"] = AppKey,
+                ["action"] = "reportIssue",
+                ["email"] = email,
+                ["deviceId"] = GetDeviceId(s),
+                ["deviceName"] = Environment.MachineName,
+                ["appVersion"] = (report.AppVersion ?? "").Trim(),
+                ["revitVersion"] = (report.RevitVersion ?? "").Trim(),
+                ["provider"] = (report.Provider ?? "").Trim(),
+                ["model"] = (report.Model ?? "").Trim(),
+                ["errorSummary"] = SanitizeDiagnostics(report.ErrorSummary ?? ""),
+                ["userNote"] = SanitizeDiagnostics(report.UserNote ?? ""),
+                ["diagnostics"] = SanitizeDiagnostics(report.Diagnostics ?? ""),
+            }, ct).ConfigureAwait(false);
+
+            bool ok = (bool?)res["ok"] ?? false;
+            string msg = (string)res["message"] ?? (ok ? $"Issue report sent to {SupportEmail}." : "Could not send issue report.");
+            if (!ok) throw new InvalidOperationException(msg);
+            return msg;
+        }
+
         private static async Task<JObject> PostAsync(string url, JObject payload, CancellationToken ct)
         {
             using (var req = new HttpRequestMessage(HttpMethod.Post, url))
@@ -252,6 +296,18 @@ namespace FamilyForge.Core.Settings
                 }
             }
         }
+    }
+
+    public sealed class IssueReport
+    {
+        public string Email { get; set; } = "";
+        public string AppVersion { get; set; } = "";
+        public string RevitVersion { get; set; } = "";
+        public string Provider { get; set; } = "";
+        public string Model { get; set; } = "";
+        public string ErrorSummary { get; set; } = "";
+        public string UserNote { get; set; } = "";
+        public string Diagnostics { get; set; } = "";
     }
 
     public sealed class AccessToken

@@ -25,10 +25,12 @@ const state = {
   models: {},            // provider → [names]
   closedGroups: new Set(),
   exploded: false,
+  explodeSpacing: 100,
   partScene: null,
   partSelection: new Set(),
   partProposal: null,
   waitingForPartProposal: false,
+  lastError: '',
 };
 let preview = null;
 
@@ -51,6 +53,7 @@ function onMessage(m) {
     case 'result': onResult(m); batchOnResult(m); break;
     case 'partProposal': onPartProposal(m); break;
     case 'buildReport':
+      if (m.build?.errors?.length) state.lastError = m.build.errors.join('\n');
       if (state.result) {
         state.result.build = m.build;
         renderFamilyMeta();
@@ -64,8 +67,10 @@ function onMessage(m) {
     case 'symbolSuggestions': state.suggestions = (m.more ? state.suggestions || [] : []).concat(m.items || []); renderSuggestions(); break;
     case 'preQuestions': state.preQuestions = m.questions || []; state.answers = {}; renderQuestions(); break;
     case 'error':
+      state.lastError = m.message || '';
       if (!$('emailAuthModal').classList.contains('hidden')) $('authStatusMsg').textContent = m.message || 'Sign-in failed.';
-      toast(m.message, 6000); batchOnError(m); break;
+      toast(m.message, 9000, { reportable: true, errorText: m.message }); batchOnError(m); break;
+    case 'issueReportResult': onIssueReportResult(m); break;
     case 'toast': toast(m.message); break;
     case 'folder': onFolder(m); break;
     case 'providerStatus': onProviderStatus(m); break;
@@ -184,6 +189,7 @@ function addStep(m) {
 
 function setBusy(busy) {
   state.busy = busy;
+  if (!busy) state.waitingForPartProposal = false;
   $('spinner').classList.toggle('hidden', !busy);
   $('btnGenerate').disabled = busy;
   $('btnUpdate').disabled = busy; $('btnRefine').disabled = busy; $('btnRefineFix').disabled = busy;
@@ -206,11 +212,47 @@ function syncActions() {
 }
 
 let toastTimer = null;
-function toast(text, ms = 3200) {
+function toast(text, ms = 3200, opts = null) {
   const t = $('toast');
-  t.textContent = text; t.classList.remove('hidden');
+  t.innerHTML = '';
+  const msg = document.createElement('span');
+  msg.textContent = text;
+  t.appendChild(msg);
+  if (opts?.reportable) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'toast-action';
+    b.textContent = 'Send to support';
+    b.onclick = () => { t.classList.add('hidden'); openReportModal(opts.errorText || text); };
+    t.appendChild(b);
+  }
+  t.classList.remove('hidden');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
+}
+
+function openReportModal(prefillError = '') {
+  const buildErrs = (state.result?.build?.errors || []).join('\n');
+  $('reportErrorText').value = prefillError || state.lastError || buildErrs || '';
+  $('reportIncludeSpec').checked = true;
+  $('reportStatusMsg').textContent = '';
+  $('btnSendReport').disabled = false;
+  $('btnSendReport').textContent = 'Send report';
+  $('reportIssueModal').classList.remove('hidden');
+  ($('reportErrorText').value ? $('reportUserNote') : $('reportErrorText')).focus();
+}
+
+function onIssueReportResult(m) {
+  $('btnSendReport').disabled = false;
+  $('btnSendReport').textContent = 'Send report';
+  if (m && m.ok) {
+    $('reportIssueModal').classList.add('hidden');
+    $('reportUserNote').value = '';
+    $('reportStatusMsg').textContent = '';
+    toast(m.message || 'Issue report sent.', 5000);
+  } else {
+    $('reportStatusMsg').textContent = (m && m.message) || 'Could not send issue report.';
+  }
 }
 
 // ================================================================ views
@@ -240,15 +282,27 @@ function setPreviewView(v) {
 
 // ================================================================ results
 
-function setAssemblyMode(exploded) {
+function syncExplosionSlider(val) {
+  const el = $('explosionSpacing');
+  el.value = String(val);
+  $('explosionValue').textContent = `${val}%`;
+  el.style.setProperty('--fill', `${(val / 200) * 100}%`);
+}
+
+function syncAssemblyButtons(exploded) {
   state.exploded = exploded;
   document.querySelectorAll('[data-assembly]').forEach(button => {
     const active = (button.dataset.assembly === 'exploded') === exploded;
     button.classList.toggle('on', active);
     button.setAttribute('aria-pressed', String(active));
   });
-  $('explosionControl').classList.toggle('hidden', !exploded);
-  preview?.setExplosion(exploded, Number($('explosionSpacing').value) / 100);
+}
+
+function setAssemblyMode(exploded) {
+  syncAssemblyButtons(exploded);
+  const val = exploded ? (state.explodeSpacing > 0 ? state.explodeSpacing : 100) : 0;
+  syncExplosionSlider(val);
+  preview?.setExplosion(exploded, val / 100, true);
   if (exploded) setPreviewView('3d');
 }
 
@@ -309,8 +363,8 @@ function setPartSelection(indices) {
   $('partRefinePanel').classList.toggle('hidden', sources.size === 0);
   const instances = (state.partScene?.objects || []).filter(o => !o.hidden && sources.has(partKey(o))).length;
   $('partScope').textContent = sources.size === 0 ? 'Select a part here or in the preview. Ctrl-click to select more.'
-    : instances > sources.size ? sources.size + ' part definition(s) · edits also affect repeated instances.'
-    : sources.size + ' part(s) selected';
+    : instances > sources.size ? 'This edit applies to all ' + instances + ' matching copies in this type.'
+    : sources.size === 1 ? '1 part selected' : sources.size + ' parts selected';
   syncPartActions();
 }
 
@@ -323,7 +377,8 @@ function clearPartProposal() {
 
 function syncPartActions() {
   $('partList').disabled = state.busy;
-  $('btnReviewParts').disabled = state.busy || state.partSelection.size === 0 || !$('partPrompt').value.trim();
+  $('partPrompt').disabled = state.busy;
+  $('btnRefineParts').disabled = state.busy || state.waitingForPartProposal || state.partSelection.size === 0 || !$('partPrompt').value.trim();
   $('btnApplyParts').disabled = state.busy || !state.partProposal;
 }
 
@@ -332,7 +387,8 @@ function onPartProposal(m) {
   state.waitingForPartProposal = false;
   state.partProposal = m.id || null;
   $('partProposal').classList.remove('hidden');
-  $('partProposalNote').textContent = m.note || (m.id ? 'Review the proposed fields before applying.' : 'No geometry edits were proposed.');
+  $('partProposalNote').textContent = m.id ? 'Review changes that affect family settings beyond the selection.' + (m.note ? ' ' + m.note : '')
+    : m.note || 'No geometry edits were proposed.';
   $('partProposalActions').classList.toggle('hidden', !m.id);
   const list = $('partProposalChanges');
   list.replaceChildren(...(m.changes || []).map(change => {
@@ -1081,11 +1137,14 @@ function renderChecks() {
   const list = (cls, title, items) => items && items.length ? `<div class="${cls}"><h4>${title}</h4><ul>${items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></div>` : '';
   $('checks').innerHTML =
     list('err', 'Revit errors', bb.errors) +
+    (bb.errors?.length ? '<div class="gap-top"><button type="button" class="ghost-btn sm accent" id="btnReportBuildErr">Send error to support</button></div>' : '') +
     (r ? list('note', 'Could be better', r.issues) : '') +
     list('note', 'Notes', [...(c.notes || []), ...(bb.warnings || [])]) +
     (bb.toCut?.length ? list('cut', 'To cut in Revit · Modify → Cut Geometry', bb.toCut) : '') +
     (r ? list('', 'Good', r.good) : '') +
     list('', 'Passed', [...(c.passed || []), ...(bb.passed || [])]);
+  const repBtn = $('btnReportBuildErr');
+  if (repBtn) repBtn.onclick = () => openReportModal((bb.errors || []).join('\n'));
   const count = (bb.errors?.length || 0) + (r?.issues?.length || 0);
   $('checksBadge').textContent = count;
   $('checksBadge').classList.toggle('hidden', !count);
@@ -1530,14 +1589,28 @@ function wire() {
   document.querySelectorAll('[data-assembly]').forEach(button => {
     button.onclick = () => setAssemblyMode(button.dataset.assembly === 'exploded');
   });
-  $('explosionSpacing').oninput = () => preview?.setExplosion(state.exploded, Number($('explosionSpacing').value) / 100, false);
+  $('explosionSpacing').oninput = () => {
+    const val = Number($('explosionSpacing').value);
+    const wasExploded = state.exploded;
+    syncExplosionSlider(val);
+    if (val > 0) {
+      state.explodeSpacing = val;
+      syncAssemblyButtons(true);
+      preview?.setExplosion(true, val / 100, !wasExploded);
+      if (!wasExploded) setPreviewView('3d');
+    } else {
+      syncAssemblyButtons(false);
+      preview?.setExplosion(false, 0, false);
+    }
+  };
   $('partList').onchange = e => setPartSelection(Array.from(e.target.selectedOptions, o => Number(o.value)));
   $('partPrompt').oninput = () => { clearPartProposal(); syncPartActions(); };
-  $('btnReviewParts').onclick = () => {
-    clearPartProposal();
+  $('btnRefineParts').onclick = () => {
     const parts = [...selectedSources().values()];
-    if (state.busy || !parts.length || !$('partPrompt').value.trim()) return;
+    if (state.busy || state.waitingForPartProposal || !parts.length || !$('partPrompt').value.trim()) return;
+    clearPartProposal();
     state.waitingForPartProposal = true;
+    syncPartActions();
     send('refineParts', { parts, text: $('partPrompt').value.trim() });
   };
   $('btnApplyParts').onclick = () => {
@@ -1664,6 +1737,19 @@ function wire() {
   $('btnPickRfa').onclick = () => send('pickRfa');
   $('btnHelp').onclick = () => $('helpDrawer').classList.remove('hidden');
   $('helpDrawer').addEventListener('click', e => { if (e.target === $('helpDrawer')) $('helpDrawer').classList.add('hidden'); });
+  $('btnReportIssue').onclick = () => openReportModal();
+  $('reportIssueModal').addEventListener('click', e => { if (e.target === $('reportIssueModal')) $('reportIssueModal').classList.add('hidden'); });
+  $('btnSendReport').onclick = () => {
+    $('btnSendReport').disabled = true;
+    $('btnSendReport').textContent = 'Sending…';
+    $('reportStatusMsg').textContent = 'Sending report to support…';
+    send('reportIssue', {
+      errorSummary: $('reportErrorText').value.trim(),
+      userNote: $('reportUserNote').value.trim(),
+      includeSpec: $('reportIncludeSpec').checked,
+      recentSteps: state.steps.slice(-15).map(s => `[${s.state}] ${s.text}`),
+    });
+  };
   $('btnHelpReleases').onclick = () => send('openUrl', { url: 'https://github.com/Neo007-Black/FamilyForge-Download/releases' });
   $('btnUpdateGet').onclick = () => { send('openUrl', { url: state.update?.download || state.update?.page }); $('updateBanner').classList.add('hidden'); };
   $('btnUpdateLater').onclick = () => { send('skipUpdate', { version: state.update?.version }); $('updateBanner').classList.add('hidden'); };
@@ -1768,6 +1854,7 @@ wire();
 renderMainThumbs();
 renderHistory();
 applyTheme('dark');
+syncExplosionSlider(0);
 syncActions();
 send('ready');
 

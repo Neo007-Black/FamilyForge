@@ -314,12 +314,32 @@ namespace FamilyForge.Core.Tests
                 return JsonConvert.SerializeObject(new { edits = new[] { edit } });
             });
             var proposal = await new FamilyGenerator(ai, null).RefinePartsAsync(spec, pick, "Make the handle taller", "metric", null, CancellationToken.None);
+            Assert.False(proposal.RequiresReview);
             Assert.Equal(350, (int)proposal.Spec.Nested[0].Spec.Solids[0].Z[1]);
             Assert.Equal(300, (int)proposal.Spec.Solids[0].Z[1]);
             Assert.Equal(300, (int)spec.Nested[0].Spec.Solids[0].Z[1]);
             Assert.Contains("handle / b", Assert.Single(proposal.Changed));
             edit.NestedId = null;
             Assert.Throws<FormatException>(() => PartRefinement.Apply(spec, pick, new List<PartEdit> { edit }, out _));
+        }
+
+        [Fact]
+        public async Task SharedPartRefinementIsReviewedAndLeavesOriginalIntact()
+        {
+            var spec = JsonConvert.DeserializeObject<FamilySpec>(Valid);
+            spec.Parameters.Add(new ParamSpec { Name = "Shared Height", Kind = ParamKinds.Length, Value = 300 });
+            Assert.True(SpecValidator.Validate(spec).Ok);
+            var pick = new List<PartSelection> { new PartSelection { Id = "b" } };
+            var ai = new CapturingProvider(_ => JsonConvert.SerializeObject(new
+            {
+                edits = Array.Empty<PartEdit>(),
+                parameterEdits = new[] { new { name = "Shared Height", value = 350 } },
+            }));
+            var proposal = await new FamilyGenerator(ai, null).RefinePartsAsync(spec, pick, "Make this part taller", "metric", null, CancellationToken.None);
+            Assert.True(proposal.RequiresReview);
+            Assert.Contains("Shared Height", Assert.Single(proposal.Changed));
+            Assert.Equal(350, (int)proposal.Spec.Parameters.Single().Value);
+            Assert.Equal(300, (int)spec.Parameters.Single().Value);
         }
 
         [Fact]
@@ -457,6 +477,25 @@ namespace FamilyForge.Core.Tests
             Assert.Equal(3, r.Attempts);
             Assert.Equal(3, ai.Calls);
             Assert.True(r.Validation.Ok);
+        }
+
+        [Fact]
+        public async Task RepairChangesOnlyTheInvalidFieldInTheOriginalDraft()
+        {
+            int calls = 0;
+            var ai = new CapturingProvider(request =>
+            {
+                if (++calls == 1) return Invalid.Replace("Block", "Keep this family name");
+                Assert.Contains("\"repair\"", request.Prompt);
+                Assert.Contains("Keep this family name", request.Prompt);
+                return "{\"repair\":[{\"op\":\"replace\",\"path\":\"/solids/0/x\",\"value\":[-100,100]}]}";
+            });
+            var result = await new FamilyGenerator(ai, null, maxRepairs: 1)
+                .GenerateAsync(new GenerationRequest { Description = "a block", Mode = SpecModes.Complex }, CancellationToken.None);
+            Assert.Equal(2, result.Attempts);
+            Assert.Equal("Keep this family name", result.Spec.Name);
+            Assert.Equal(-100, (int)result.Spec.Solids.Single().X[0]);
+            Assert.Equal(300, (int)result.Spec.Solids.Single().Z[1]);
         }
 
         [Fact]
@@ -676,6 +715,9 @@ namespace FamilyForge.Core.Tests
         public void FirstAttemptGetsAMatchingExampleAndASelfCheck()
         {
             Assert.Equal("pipe-elbow-angle", Examples.NameFor("Pipe Fittings", "parametric"));
+            Assert.Equal("louvre-blades-angle", Examples.NameFor("Auto", "parametric", "Supply damper with adjustable blades"));
+            Assert.Equal("pipe-elbow-angle", Examples.NameFor("Auto", "parametric", "Create a pipe elbow"));
+            Assert.Equal("base-cabinet-handles", Examples.NameFor("Furniture", "parametric", "Storage box with rotating blades"));
             Assert.Equal("base-cabinet", Examples.NameFor("Auto", "parametric"));
             Assert.Equal("kitchen-faucet", Examples.NameFor("Plumbing Fixtures", "complex"));
             string ex = Examples.For("Pipe Fittings", "parametric");
@@ -1988,6 +2030,45 @@ namespace FamilyForge.Core.Tests
                 Profile = new() { new() { 0, 0, 3 }, new() { 20, 0, 3 }, new() { 20, 20, 3 }, new() { 0, 20, 3 } },
             });
             Assert.True(SpecValidator.Validate(validExtrude).Ok, string.Join("; ", SpecValidator.Validate(validExtrude).Errors));
+        }
+
+        [Fact]
+        public void ExpiredAccessStatusMentionsSupportEmail()
+        {
+            var s = new AppSettings { DeviceId = "dev12345" };
+            string devId = EmailAccess.GetDeviceId(s);
+            s.WriteAccessToken(new AccessToken
+            {
+                Email = "user@example.com",
+                Expires = DateTime.UtcNow.AddDays(-2).ToString("yyyy-MM-dd"),
+                DeviceId = devId,
+                SessionToken = "tok123",
+                VerifiedUtc = DateTime.UtcNow,
+            });
+            var st = EmailAccess.GetStatus(s);
+            Assert.True(st.Required);
+            Assert.False(st.SignedIn);
+            Assert.Contains(EmailAccess.SupportEmail, st.Message);
+        }
+
+        [Fact]
+        public void SanitizeDiagnosticsRedactsSecretsAndImages()
+        {
+            string raw = "Revit error: ShortCurveTolerance on end1\n" +
+                         "Auth: Bearer abcdef1234567890abcdef\n" +
+                         "Anthropic: sk-ant-api03-ABCDEF1234567890\n" +
+                         "OpenAI: sk-proj1234567890abcdef1234\n" +
+                         "Google: AIzaSyD1234567890abcdef1234567890\n" +
+                         "Img: data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAUA";
+            string clean = EmailAccess.SanitizeDiagnostics(raw);
+            Assert.Contains("ShortCurveTolerance on end1", clean);
+            Assert.DoesNotContain("sk-ant-", clean);
+            Assert.DoesNotContain("sk-proj", clean);
+            Assert.DoesNotContain("AIzaSy", clean);
+            Assert.DoesNotContain("abcdef1234567890abcdef", clean);
+            Assert.DoesNotContain("iVBORw0KGgo", clean);
+            Assert.Contains("[REDACTED]", clean);
+            Assert.Contains("[IMAGE_OMITTED]", clean);
         }
 }
 }

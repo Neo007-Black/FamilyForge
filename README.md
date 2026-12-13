@@ -6,6 +6,8 @@ FamilyForge is an AI family creator for Revit 2018–2026. Describe an object, a
 
 ## What's in it
 
+See [What's new in v2.0.7](docs/RELEASE-v2.0.7.md) for the current release features and verification scope.
+
 ![FamilyForge Software UI](docs/images/ui-new-family.png)
 
 - **Describe → Review → Create.** Generate gives a spec, a live 3D preview and checks. Nothing touches Revit until **Create family**.

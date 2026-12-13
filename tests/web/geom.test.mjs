@@ -521,19 +521,97 @@ test('half circle tool: arc stroke becomes an arc symbol, comes back, and the bu
   const [b] = G.strokesToSymbols([left], m);
   assert.deepEqual(b.angle, [90, 270]);
 });
-test('exploded spacing keeps the largest part fixed and never mutates the assembly', () => {
+function assertStraightNonOverlapping(parts, offsets) {
+  const ov = (a, b) =>
+    Math.min(a.max[0], b.max[0]) - Math.max(a.min[0], b.min[0]) > 1e-3 &&
+    Math.min(a.max[1], b.max[1]) - Math.max(a.min[1], b.min[1]) > 1e-3 &&
+    Math.min(a.max[2], b.max[2]) - Math.max(a.min[2], b.min[2]) > 1e-3;
+
+  for (let i = 0; i < parts.length; i++) {
+    const zeros = offsets[i].filter(v => Math.abs(v) < 1e-9).length;
+    assert.ok(zeros >= 2, `part ${i} must explode straight along 1 orthogonal axis, got ${offsets[i]}`);
+  }
+  const shifted = parts.map((p, i) => ({
+    min: p.min.map((v, k) => v + offsets[i][k]),
+    max: p.max.map((v, k) => v + offsets[i][k]),
+  }));
+  for (let i = 0; i < shifted.length; i++) {
+    for (let j = i + 1; j < shifted.length; j++) {
+      assert.ok(!ov(shifted[i], shifted[j]), `parts ${i} (${parts[i].id}) and ${j} (${parts[j].id}) overlap after explode`);
+    }
+  }
+}
+
+test('exploded spacing is straight along face normals, never overlaps, and preserves bolt rings', () => {
   const parts = [
-    { min: [-10, -10, -10], max: [10, 10, 10] },
-    { min: [-3, -3, -3], max: [3, 3, 3] },
-    { min: [-2, -2, -2], max: [2, 2, 2] },
-    { min: [8, -2, -2], max: [12, 2, 2] },
+    { id: 'body', min: [-10, -10, -10], max: [10, 10, 10] },
+    { id: 'innerA', min: [-3, -3, -3], max: [3, 3, 3] },
+    { id: 'innerB', min: [-2, -2, -2], max: [2, 2, 2] },
+    { id: 'lugRight', min: [8, -2, -2], max: [12, 2, 2] },
   ];
   const original = JSON.stringify(parts);
   assert.deepEqual(G.explodedOffsets(parts, 0), parts.map(() => [0, 0, 0]));
   const spread = G.explodedOffsets(parts, 1);
   assert.deepEqual(spread[0], [0, 0, 0]);
   assert.notDeepEqual(spread[1], spread[2]);
-  assert.ok(spread[3][0] > 0);
-  assert.deepEqual(G.explodedOffsets(parts, 2), spread.map(offset => offset.map(x => x * 2)));
+  assert.ok(spread[3][0] > 0 && spread[3][1] === 0 && spread[3][2] === 0);
+  assertStraightNonOverlapping(parts, spread);
+
+  const tight = G.explodedOffsets(parts, 0.25);
+  const wide = G.explodedOffsets(parts, 2);
+  assertStraightNonOverlapping(parts, tight);
+  assertStraightNonOverlapping(parts, wide);
+  for (let i = 1; i < parts.length; i++) {
+    assert.ok(Math.hypot(...wide[i]) > Math.hypot(...spread[i]));
+    assert.ok(Math.hypot(...spread[i]) > Math.hypot(...tight[i]));
+  }
   assert.equal(JSON.stringify(parts), original);
+
+  // Realistic butterfly valve assembly (body + coaxial disc/seat + stacked top/bottom hardware & bolt rings)
+  const valve = [
+    { id: 'body', min: [-140, -35, -140], max: [140, 35, 140] },
+    { id: 'disc', axis: 'y', min: [-95, -9, -95], max: [95, 9, 95] },
+    { id: 'seat', axis: 'y', min: [-105, -36, -105], max: [105, 36, 105] },
+    { id: 'topBearing', axis: 'z', min: [-18, -18, 125], max: [18, 18, 150] },
+    { id: 'stem', axis: 'z', min: [-14, -14, 140], max: [14, 14, 210] },
+    { id: 'topFlange', axis: 'z', min: [-55, -55, 200], max: [55, 55, 216] },
+    { id: 'topBolt#1', sourceId: 'topBolt', axis: 'z', min: [-44, -44, 216], max: [-34, -34, 232] },
+    { id: 'topBolt#2', sourceId: 'topBolt', axis: 'z', min: [34, -44, 216], max: [44, -34, 232] },
+    { id: 'topBolt#3', sourceId: 'topBolt', axis: 'z', min: [34, 34, 216], max: [44, 44, 232] },
+    { id: 'topBolt#4', sourceId: 'topBolt', axis: 'z', min: [-44, 34, 216], max: [-34, 44, 232] },
+    { id: 'handle', axis: 'z', min: [-30, -25, 225], max: [180, 25, 252] },
+    { id: 'handleWasher', axis: 'z', min: [-12, -12, 252], max: [12, 12, 256] },
+    { id: 'handleBolt', axis: 'z', min: [-8, -8, 256], max: [8, 8, 270] },
+    { id: 'botBearing', axis: 'z', min: [-18, -18, -150], max: [18, 18, -125] },
+    { id: 'botFlange', axis: 'z', min: [-50, -50, -172], max: [50, 50, -150] },
+    { id: 'botBolt#1', sourceId: 'botBolt', axis: 'z', min: [-40, -40, -188], max: [-30, -30, -172] },
+    { id: 'botBolt#2', sourceId: 'botBolt', axis: 'z', min: [30, -40, -188], max: [40, -30, -172] },
+    { id: 'botBolt#3', sourceId: 'botBolt', axis: 'z', min: [30, 30, -188], max: [40, 40, -172] },
+    { id: 'botBolt#4', sourceId: 'botBolt', axis: 'z', min: [-40, 30, -188], max: [-30, 40, -172] },
+  ];
+
+  const zBox = i => [valve[i].min[2] + off[i][2], valve[i].max[2] + off[i][2]];
+  for (const sp of [0.2, 0.5, 1, 1.5, 2]) {
+    var off = G.explodedOffsets(valve, sp);
+    assert.deepEqual(off[0], [0, 0, 0]);
+    assertStraightNonOverlapping(valve, off);
+    // Disc and seat ring explode straight along Y
+    assert.ok(off[1][1] !== 0 && off[1][0] === 0 && off[1][2] === 0);
+    assert.ok(off[2][1] !== 0 && off[2][0] === 0 && off[2][2] === 0);
+    // Top parts explode straight +Z and keep strict world stacking order
+    for (const i of [3, 4, 5, 6, 10, 11, 12]) assert.ok(off[i][2] > 0);
+    assert.ok(zBox(4)[0] > zBox(3)[1]);   // stem above topBearing
+    assert.ok(zBox(5)[0] > zBox(4)[1]);   // topFlange above stem
+    assert.ok(zBox(6)[0] > zBox(5)[1]);   // topBolt above topFlange
+    assert.ok(zBox(10)[0] > zBox(5)[1]);  // handle above topFlange
+    assert.ok(zBox(11)[0] > zBox(10)[1]); // washer above handle
+    assert.ok(zBox(12)[0] > zBox(11)[1]); // handleBolt above washer
+    // Co-planar top bolt ring shares identical offset
+    assert.deepEqual(off[7], off[6]); assert.deepEqual(off[8], off[6]); assert.deepEqual(off[9], off[6]);
+    // Bottom parts explode straight -Z and keep world stacking order + co-planar bolt ring
+    for (const i of [13, 14, 15]) assert.ok(off[i][2] < 0);
+    assert.ok(zBox(14)[1] < zBox(13)[0]); // botFlange below botBearing
+    assert.ok(zBox(15)[1] < zBox(14)[0]); // botBolt below botFlange
+    assert.deepEqual(off[16], off[15]); assert.deepEqual(off[17], off[15]); assert.deepEqual(off[18], off[15]);
+  }
 });

@@ -32,6 +32,53 @@ namespace FamilyForge.Core.Spec
         private static bool HasPart(FamilySpec spec, PartSelection part) =>
             Solids(spec, part)?.Any(s => s.Id == part.Id) == true;
 
+        public static bool HasChangesOutsideSelection(FamilySpec original, FamilySpec revised, List<PartSelection> selection)
+        {
+            var outside = revised.Clone();
+            foreach (var part in selection)
+            {
+                var originals = Solids(original, part);
+                var candidates = Solids(outside, part);
+                candidates[candidates.FindIndex(s => s.Id == part.Id)] = originals.First(s => s.Id == part.Id);
+            }
+            return !JToken.DeepEquals(JObject.FromObject(original), JObject.FromObject(outside));
+        }
+
+        public static List<string> ApplyParameterEdits(FamilySpec revised, JArray edits)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var changed = new List<string>();
+            foreach (var entry in edits ?? new JArray())
+            {
+                if (!(entry is JObject edit) || edit["name"]?.Type != JTokenType.String ||
+                    edit.Properties().Any(p => p.Name != "name" && p.Name != "type" && p.Name != "value") ||
+                    (edit["type"] != null && edit["type"].Type != JTokenType.String))
+                    throw new FormatException("A shared parameter edit must specify its name, value, and optionally an existing family type.");
+
+                string name = (string)edit["name"];
+                string typeName = (string)edit["type"];
+                if (!seen.Add($"{typeName}\n{name}")) throw new FormatException($"Shared parameter '{name}' was edited twice for the same scope.");
+                var param = revised.Parameters.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+                var value = edit["value"];
+                if (param == null || !string.IsNullOrWhiteSpace(param.Formula) ||
+                    (revised.Lookups?.Any(l => l.Columns?.Any(c => string.Equals(c, name, StringComparison.OrdinalIgnoreCase)) == true) ?? false) ||
+                    !(param.Kind == ParamKinds.YesNo ? value?.Type == JTokenType.Boolean
+                        : SpecResolver.IsNumericKind(param.Kind) && SpecResolver.TryNumber(value, out _)
+                          && (value.Type == JTokenType.Integer || (param.Kind != ParamKinds.Integer && value.Type == JTokenType.Float))))
+                    throw new FormatException($"'{name}' must be an editable parent Yes/No or numeric parameter with a matching value.");
+
+                var type = typeName == null ? null : revised.Types.FirstOrDefault(t => string.Equals(t.Name, typeName, StringComparison.OrdinalIgnoreCase));
+                if (typeName != null && type == null) throw new FormatException($"Unknown family type '{typeName}'.");
+                var key = type?.Values.Keys.FirstOrDefault(k => string.Equals(k, param.Name, StringComparison.OrdinalIgnoreCase)) ?? param.Name;
+                var before = type != null && type.Values.TryGetValue(key, out var previous) ? previous : param.Value;
+                if (JToken.DeepEquals(before, value)) continue;
+                if (type == null) param.Value = value.DeepClone();
+                else type.Values[key] = value.DeepClone();
+                changed.Add($"Shared parameter {param.Name} ({type?.Name ?? "default"}) · {Display(before)} → {Display(value)}");
+            }
+            return changed;
+        }
+
         public static FamilySpec Apply(FamilySpec spec, List<PartSelection> selection, List<PartEdit> edits, out List<string> changed)
         {
             CheckSelection(spec, selection);

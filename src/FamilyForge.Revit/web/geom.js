@@ -24,22 +24,223 @@
     const offsets = objects.map(() => [0, 0, 0]);
     const parts = objects.map((o, index) => ({ o, index })).filter(({ o }) => !o.hidden && !o.void);
     if (spacing <= 0 || parts.length < 2) return offsets;
-    const centerOf = o => o.min.map((v, i) => (v + o.max[i]) / 2);
-    const volume = o => o.min.reduce((v, lo, i) => v * (o.max[i] - lo), 1);
-    const anchor = parts.reduce((largest, part) => volume(part.o) > volume(largest.o) ? part : largest);
-    const center = centerOf(anchor.o);
-    const radius = Math.max(fitBox(parts.map(p => p.o)).radius, 1);
-    parts.forEach(({ o, index }, order) => {
-      if (index === anchor.index) return;
-      const delta = centerOf(o).map((v, i) => v - center[i]);
-      const distance = Math.hypot(...delta);
-      const z = 1 - 2 * (order + 0.5) / parts.length;
-      const arm = Math.sqrt(1 - z * z);
-      const phi = order * 2.399963229728653;
-      const fallback = [arm * Math.cos(phi), arm * Math.sin(phi), z];
-      const direction = distance > radius * 0.015 ? delta.map(v => v / distance) : fallback;
-      offsets[index] = direction.map(v => v * spacing * (radius * 0.48 + distance * 0.35));
+
+    const ov1 = (lo1, hi1, lo2, hi2, eps = 0) => Math.min(hi1, hi2) - Math.max(lo1, lo2) + eps;
+    const natAxisOf = (o, sz) => {
+      if (o.axis === 'x' || o.plane === 'yz') return 0;
+      if (o.axis === 'y' || o.plane === 'xz') return 1;
+      if (o.axis === 'z' || o.plane === 'xy') return 2;
+      const ord = [0, 1, 2].map(k => ({ k, s: sz[k] })).sort((a, b) => a.s - b.s);
+      return ord[0].s < ord[1].s * 0.65 ? ord[0].k : -1;
+    };
+
+    const nestGroups = new Map();
+    for (const p of parts) {
+      const n = p.o.nest;
+      const key = n
+        ? `nest:${n.id}@${(n.at || [0, 0, 0]).map(v => Number(v).toFixed(3)).join(',')}#${n.rotation || 0}`
+        : `part:${p.index}`;
+      if (!nestGroups.has(key)) nestGroups.set(key, []);
+      nestGroups.get(key).push(p);
+    }
+
+    const rawGroups = nestGroups.size >= 2 ? [...nestGroups.values()] : parts.map(p => [p]);
+    const units = rawGroups.map((members, uid) => {
+      const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+      for (const m of members) {
+        for (let k = 0; k < 3; k++) {
+          min[k] = Math.min(min[k], m.o.min[k]);
+          max[k] = Math.max(max[k], m.o.max[k]);
+        }
+      }
+      const size = [0, 1, 2].map(k => Math.max(0, max[k] - min[k]));
+      const center = [0, 1, 2].map(k => (min[k] + max[k]) / 2);
+      const vol = Math.max(size[0], 0.1) * Math.max(size[1], 0.1) * Math.max(size[2], 0.1);
+      const first = members[0].o;
+      return {
+        uid, members, min, max, size, center, vol,
+        sourceGroup: first.nest?.id || first.sourceId || '',
+        natAxis: natAxisOf(first, size),
+        axis: 2, sign: 1, d: 0, isAnchor: false, batchId: -1,
+      };
     });
+
+    const anchor = units.reduce((best, u) => (u.vol > best.vol ? u : best));
+    anchor.isAnchor = true;
+
+    const box = fitBox(parts.map(p => p.o));
+    const maxDim = Math.max(box.size[0], box.size[1], box.size[2], 1);
+    const gap = Math.max(maxDim * 0.08, box.radius * 0.09, 1) * spacing;
+    const transTol = Math.min(gap * 0.05, 0.25);
+
+    const aMin = anchor.min, aMax = anchor.max, aCenter = anchor.center, aSize = anchor.size;
+    const transRatio = (u, k) => {
+      let r = 1;
+      for (let m = 0; m < 3; m++) {
+        if (m === k) continue;
+        const ov = Math.max(0, ov1(u.min[m], u.max[m], aMin[m], aMax[m]));
+        const denom = Math.max(1e-3, Math.min(u.size[m], aSize[m]));
+        r *= Math.min(1, ov / denom);
+      }
+      return r;
+    };
+
+    const fallbackCycle = [[2, 1], [2, -1], [1, 1], [1, -1], [0, 1], [0, -1]];
+    let fallbackIdx = 0;
+    const enclosedAxisCount = [0, 0, 0];
+
+    for (const u of units) {
+      if (u.isAnchor) continue;
+      let bestA = null, bestB = null;
+      for (let k = 0; k < 3; k++) {
+        const halfA = Math.max(aSize[k] / 2, 1e-3);
+        const tol = Math.min(aSize[k], u.size[k]) * 0.25 + 1e-3;
+        const tOv = transRatio(u, k);
+        const natBonus = u.natAxis === k ? 0.35 : 0;
+        for (const s of [1, -1]) {
+          const facePos = s > 0 ? aMax[k] : aMin[k];
+          const uNear = s > 0 ? u.min[k] : u.max[k];
+          const uFar = s > 0 ? u.max[k] : u.min[k];
+          const signedNear = s * (uNear - facePos);
+          const protrusion = s * (uFar - facePos);
+          const normOffset = s * (u.center[k] - aCenter[k]) / halfA;
+
+          if (signedNear >= -tol) {
+            const score = tOv * 2.0 + Math.min(normOffset, 3.0) * 0.5 + natBonus;
+            if (!bestA || score > bestA.score) bestA = { axis: k, sign: s, score };
+          } else if (protrusion > 1e-3) {
+            const score = normOffset + 0.5 * (protrusion / Math.max(aSize[k], 1e-3)) + natBonus;
+            if (!bestB || score > bestB.score) bestB = { axis: k, sign: s, score };
+          }
+        }
+      }
+
+      if (bestA) {
+        u.axis = bestA.axis; u.sign = bestA.sign;
+      } else if (bestB) {
+        u.axis = bestB.axis; u.sign = bestB.sign;
+      } else {
+        let bestK = -1, bestNorm = 0;
+        for (let k = 0; k < 3; k++) {
+          const n = Math.abs(u.center[k] - aCenter[k]) / Math.max(aSize[k] / 2, 1e-3);
+          if (n > bestNorm) { bestNorm = n; bestK = k; }
+        }
+        if (bestNorm > 0.15 && bestK >= 0) {
+          u.axis = bestK;
+          u.sign = u.center[bestK] >= aCenter[bestK] ? 1 : -1;
+        } else if (u.natAxis >= 0) {
+          u.axis = u.natAxis;
+          u.sign = (enclosedAxisCount[u.natAxis]++ % 2 === 0) ? 1 : -1;
+        } else {
+          const pick = fallbackCycle[fallbackIdx++ % fallbackCycle.length];
+          u.axis = pick[0]; u.sign = pick[1];
+        }
+      }
+    }
+
+    const shiftedBounds = (u, d) => {
+      const min = u.min.slice(), max = u.max.slice();
+      min[u.axis] += u.sign * d;
+      max[u.axis] += u.sign * d;
+      return { min, max };
+    };
+    const overlapTransverse = (b1, b2, ax, tol) => {
+      for (let m = 0; m < 3; m++) {
+        if (m === ax) continue;
+        if (ov1(b1.min[m], b1.max[m], b2.min[m], b2.max[m], tol) <= 0) return false;
+      }
+      return true;
+    };
+    const pushPast = (u, blkBounds) => u.sign > 0
+      ? blkBounds.max[u.axis] + gap - u.min[u.axis]
+      : u.max[u.axis] - (blkBounds.min[u.axis] - gap);
+
+    // Group co-planar identical siblings (e.g. bolt circles, corner legs) so they move together cleanly.
+    const batches = [];
+    const movable = units.filter(u => !u.isAnchor).sort((a, b) => (a.sign * a.center[a.axis]) - (b.sign * b.center[b.axis]));
+    for (const u of movable) {
+      let target = null;
+      if (u.sourceGroup) {
+        for (const batch of batches) {
+          const f = batch[0];
+          if (f.sourceGroup !== u.sourceGroup || f.axis !== u.axis || f.sign !== u.sign) continue;
+          if (Math.abs(f.min[u.axis] - u.min[u.axis]) >= 0.5 || Math.abs(f.max[u.axis] - u.max[u.axis]) >= 0.5) continue;
+          if (batch.some(m => overlapTransverse(m, u, u.axis, transTol))) continue;
+          target = batch;
+          break;
+        }
+      }
+      if (!target) { target = []; batches.push(target); }
+      u.batchId = batches.indexOf(target);
+      target.push(u);
+    }
+
+    const placed = [{ u: anchor, b: { min: anchor.min.slice(), max: anchor.max.slice() } }];
+    for (const batch of batches) {
+      let d = gap;
+      let changed = true, guard = 0;
+      while (changed && guard++ < 64) {
+        changed = false;
+        for (const u of batch) {
+          const ub = shiftedBounds(u, d);
+          const ax = u.axis;
+          for (const p of placed) {
+            if (!overlapTransverse(ub, p.b, ax, transTol)) continue;
+            const sameRay = p.u.isAnchor || (p.u.axis === ax && p.u.sign === u.sign);
+            const tooClose = sameRay
+              ? (u.sign > 0 ? ub.min[ax] < p.b.max[ax] + gap - 1e-6 : ub.max[ax] > p.b.min[ax] - gap + 1e-6)
+              : ov1(ub.min[ax], ub.max[ax], p.b.min[ax], p.b.max[ax], gap - 1e-6) > 0;
+            if (tooClose) {
+              const need = pushPast(u, p.b);
+              if (need > d + 1e-6) { d = need; changed = true; }
+            }
+          }
+        }
+      }
+      for (const u of batch) {
+        u.d = d;
+        placed.push({ u, b: shiftedBounds(u, d) });
+      }
+    }
+
+    // Global cross-axis zero-overlap guarantee pass.
+    const aabbOverlap3D = (b1, b2) =>
+      ov1(b1.min[0], b1.max[0], b2.min[0], b2.max[0], 1e-3) > 0 &&
+      ov1(b1.min[1], b1.max[1], b2.min[1], b2.max[1], 1e-3) > 0 &&
+      ov1(b1.min[2], b1.max[2], b2.min[2], b2.max[2], 1e-3) > 0;
+
+    for (let pass = 0; pass < placed.length * 4; pass++) {
+      let any = false;
+      for (let i = 0; i < placed.length; i++) {
+        for (let j = i + 1; j < placed.length; j++) {
+          const p1 = placed[i], p2 = placed[j];
+          if (!aabbOverlap3D(p1.b, p2.b)) continue;
+          const mover = p1.u.isAnchor ? p2.u
+            : p2.u.isAnchor ? p1.u
+            : (p2.u.d > p1.u.d + 1e-6 || (Math.abs(p2.u.d - p1.u.d) <= 1e-6 && p2.u.vol <= p1.u.vol)) ? p2.u : p1.u;
+          const blk = mover === p1.u ? p2 : p1;
+          const need = pushPast(mover, blk.b);
+          if (need > mover.d + 1e-6) {
+            const bid = mover.batchId;
+            for (const item of placed) {
+              if (!item.u.isAnchor && (item.u === mover || (bid >= 0 && item.u.batchId === bid))) {
+                item.u.d = Math.max(item.u.d, need);
+                item.b = shiftedBounds(item.u, item.u.d);
+              }
+            }
+            any = true;
+          }
+        }
+      }
+      if (!any) break;
+    }
+
+    for (const u of units) {
+      if (u.isAnchor || u.d <= 0) continue;
+      for (const m of u.members) {
+        offsets[m.index][u.axis] = u.sign * u.d;
+      }
+    }
     return offsets;
   }
 

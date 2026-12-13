@@ -236,8 +236,10 @@ Before you answer, check your spec silently and fix anything that fails:
             "\n=== EXISTING SKELETON SPEC JSON (parameters, materials, planes, types) ===\n" + skeletonJson +
             "\n\n=== WHAT THINGS NEED TO UPDATE (USER REQUEST) ===\n" + (string.IsNullOrWhiteSpace(change) ? "(see the attached reference images)" : change.Trim());
 
-        public static string Repair(string previousJson, IEnumerable<string> errors) =>
-            "Your previous spec failed validation. Fix every error and return the complete corrected JSON object.\n\nErrors:\n" +
+        public static string Repair(string previousJson, IEnumerable<string> errors, bool allowPatch = false) =>
+            (allowPatch
+                ? "Fix the validation errors with the smallest possible JSON patch. Return one object with a repair array, e.g. {\"repair\":[{\"op\":\"replace\",\"path\":\"/solids/0/x\",\"value\":[-100,100]}]}. Use JSON Pointer paths (zero-based indices); operations are add, replace, remove in order. Leave unrelated fields untouched. If a patch is impractical, return the complete corrected family JSON instead."
+                : "Your previous spec failed validation. Fix every error and return the complete corrected JSON object.") + "\n\nErrors:\n" +
             string.Join("\n", errors.Take(30).Select(e => "- " + e)) +
             "\n\nPrevious spec:\n" + previousJson;
 
