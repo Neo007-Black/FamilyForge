@@ -21,6 +21,8 @@ namespace FamilyForge.Core.Spec
         public const int MaxSolids = 400;
         private const double Tol = 0.5; // mm
         private static readonly Regex Hex = new Regex("^#[0-9A-Fa-f]{6}$");
+        private static readonly Regex BuiltInCategoryName = new Regex(@"\AOST_[a-z][a-z0-9_]{0,127}\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         /// <summary>Fill in safe defaults so the AI is not sent back for trivia.</summary>
         public static void Normalize(FamilySpec s, ValidationResult r, string requestedMode = null)
@@ -54,7 +56,8 @@ namespace FamilyForge.Core.Spec
             Lookups.Normalize(s);
             Fittings.Normalize(s);
             TwoD.Normalize(s);
-            s.TemplateKind = TwoD.Is2D(s) ? null : FamilyTemplates.Normalize(s.TemplateKind);
+            s.BuiltInCategory = string.IsNullOrWhiteSpace(s.BuiltInCategory) ? null : s.BuiltInCategory.Trim();
+            s.TemplateKind = string.IsNullOrWhiteSpace(s.TemplateKind) ? null : FamilyTemplates.Normalize(s.TemplateKind) ?? s.TemplateKind.Trim();
             PlanSymbols.Normalize(s);
             s.Mode = (s.Mode ?? "").Trim().ToLowerInvariant();
             if (!string.IsNullOrEmpty(requestedMode) && s.Mode != requestedMode)
@@ -164,6 +167,15 @@ namespace FamilyForge.Core.Spec
             Normalize(s, r, requestedMode);
 
             if (string.IsNullOrWhiteSpace(s.Name)) r.Errors.Add("'name' is required.");
+            if (s.BuiltInCategory != null && !BuiltInCategoryName.IsMatch(s.BuiltInCategory))
+                r.Errors.Add("'builtInCategory' must be a Revit built-in category name such as OST_DuctTerminal.");
+            if (s.TemplateKind != null)
+            {
+                if (FamilyTemplates.Normalize(s.TemplateKind) == null)
+                    r.Errors.Add($"Unknown 'templateKind' '{s.TemplateKind}'.");
+                else if (TwoD.Is2D(s) && s.TemplateKind != (s.FamilyKind == TwoD.Detail ? "detail item" : "annotation"))
+                    r.Errors.Add($"Template placement '{s.TemplateKind}' is incompatible with a 2D {s.FamilyKind} family.");
+            }
             if (s.Mode != SpecModes.Parametric && s.Mode != SpecModes.Complex) r.Errors.Add("'mode' must be 'parametric' or 'complex'.");
             if (s.Solids.Count == 0 && !TwoD.Is2D(s) && !LineArrays.IsArrayFamily(s) && !s.EditExisting) r.Errors.Add("At least one solid is required.");
             if (s.Solids.Count > MaxSolids) r.Errors.Add($"Too many solids ({s.Solids.Count}); the limit is {MaxSolids}. Merge small details.");

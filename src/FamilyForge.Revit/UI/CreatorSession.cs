@@ -31,6 +31,10 @@ namespace FamilyForge.Revit.UI
         private readonly Action<string> _post;
         private readonly ConcurrentDictionary<string, TaskCompletionSource<JToken>> _pending = new ConcurrentDictionary<string, TaskCompletionSource<JToken>>();
         private CancellationTokenSource _cts;
+        private readonly HashSet<string> _pickedTemplates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private HashSet<string> _installedTemplates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private int _templateInventoryRequest;
+        private int _templateMetadataRequest;
         private readonly Stopwatch _clock = new Stopwatch();
         /// <summary>Edit existing .rfa: the open family being added to (its title and file), or null for a new family.</summary>
         private string _editTitle, _editPath;
@@ -119,6 +123,7 @@ namespace FamilyForge.Revit.UI
                     case "suggestSymbols": await RunAsync(() => SuggestSymbolsAsync(m)); break;
                     case "listModels": await ListModelsAsync((string)m["provider"]); break;
                     case "templateInfo": await TemplateInfoAsync(); break;
+                    case "inspectTemplateMetadata": await InspectTemplateMetadataAsync(m); break;
                     case "browseTemplate": BrowseTemplate(); break;
                     case "openHistory": OpenHistory((string)m["id"]); break;
                     case "deleteHistory": _historyStore.Delete((string)m["id"] ?? ""); SendHistory(); break;
@@ -494,7 +499,12 @@ namespace FamilyForge.Revit.UI
                 Description = request, Mode = _mode, Units = _units, Category = _category,
                 References = _references.Concat(_symbolRefs).ToList(), Model = settings.Model, OwnExamples = own,
             }, _cts.Token);
-            r.Spec.TemplateKind = TwoD.Is2D(r.Spec) ? null : templateKind;
+            r.Spec.TemplateKind = TwoD.Is2D(r.Spec) ? null : templateKind ?? r.Spec.TemplateKind;
+            if (!TwoD.Is2D(r.Spec) && Categories.TryGet(_category, null, out var targetCategory))
+            {
+                r.Spec.Category = _category;
+                r.Spec.BuiltInCategory = targetCategory.ToString();
+            }
             try { var fresh = AppSettings.Load(); fresh.RecordDesignTime(designClock.Elapsed.TotalSeconds); fresh.Save(); } catch { /* the estimate is a nicety */ }
             if (saved != null)
             {
@@ -981,11 +991,8 @@ namespace FamilyForge.Revit.UI
             }
             string templatePath = intoActive ? null : ((string)m["templatePath"] ?? "").Trim();
             if (string.IsNullOrEmpty(templatePath)) templatePath = null;
-            if (templatePath != null && draft.Spec.TemplateKind == null)
-            {
-                settings.TemplateByCategory[TemplateKey(draft.Spec.Category ?? "Generic Models")] = templatePath;
-                settings.Save();
-            }
+            if (templatePath != null) templatePath = RequireKnownTemplate(templatePath);
+            var policy = ReadTemplatePolicy(intoActive ? null : (string)m["categoryPolicy"], templatePath);
 
             var spec = draft.Spec;
             string templateName = templatePath != null ? Path.GetFileName(templatePath)
@@ -993,7 +1000,7 @@ namespace FamilyForge.Revit.UI
             var opt = new BuildOptions
             {
                 Imperial = _units == "imperial", SimplifiedPlan = _simplifiedPlan, SaveFolder = folder, FileName = name,
-                ExportImage = false, TemplatePath = templatePath, CutVoids = settings.CutVoids,
+                ExportImage = false, TemplatePath = templatePath, CutVoids = settings.CutVoids, CategoryPolicy = policy,
             };
             Step("Preparing geometry and checking family types…");
             var builder = await Task.Run(() =>
@@ -1029,6 +1036,17 @@ namespace FamilyForge.Revit.UI
             {
                 Step("Revit could not build it. The problems are listed under Checks; press Refine to let the AI fix them.", "error");
                 return;
+            }
+            if (templatePath != null && spec.TemplateKind == null && policy == TemplateCategoryPolicy.Target)
+            {
+                try
+                {
+                    var fresh = AppSettings.Load();
+                    fresh.TemplateByCategory[TemplateKey(spec.BuiltInCategory ?? spec.Category ?? "Generic Models")] = templatePath;
+                    fresh.Save();
+                }
+                catch (IOException e) { Send("toast", new { message = "Could not remember the template: " + e.Message }); }
+                catch (UnauthorizedAccessException e) { Send("toast", new { message = "Could not remember the template: " + e.Message }); }
             }
             Step($"Saved {Path.GetFileName(build.RfaPath)} · {build.FormCount} forms", "done");
 
@@ -1092,9 +1110,10 @@ namespace FamilyForge.Revit.UI
             catch (Exception e) { Send("models", new { provider = s.Provider.ToString(), models = new string[0], error = e.Message }); }
         }
 
-        /// <summary>What the "Build into" control needs: the open family (if any) and the .rft files on this PC.</summary>
+        /// <summary>Inventory and cached metadata for Review. Revit is only used on the dispatcher.</summary>
         private async Task TemplateInfoAsync()
         {
+            int request = ++_templateInventoryRequest;
             var info = await App.Dispatcher.InvokeAsync(app =>
             {
                 var doc = app.ActiveUIDocument?.Document;
@@ -1106,38 +1125,104 @@ namespace FamilyForge.Revit.UI
                     activeTitle = doc != null && doc.IsFamilyDocument ? doc.Title : null,
                     activeForms = forms,
                     root = app.Application.FamilyTemplatePath,
+                    version = app.Application.VersionNumber,
                 };
             });
-            var templates = await Task.Run(() => FindTemplates(info.root));
-            var settings = AppSettings.Load();
+            var installed = await Task.Run(() => TemplateResolver.Inventory(info.root, info.version));
+            if (request != _templateInventoryRequest) return;
+            _installedTemplates = new HashSet<string>(installed, StringComparer.OrdinalIgnoreCase);
+            var paths = installed.Concat(_pickedTemplates).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var templates = await App.Dispatcher.InvokeAsync(_ => paths.Select(path =>
+            {
+                var metadata = TemplateResolver.Cached(path, info.version);
+                return new
+                {
+                    name = Path.GetFileNameWithoutExtension(path), folder = Path.GetFileName(Path.GetDirectoryName(path)), path,
+                    category = metadata?.Category, placement = metadata?.Placement, capability = metadata?.Capability,
+                };
+            }).ToArray());
+            if (request != _templateInventoryRequest) return;
             string remembered = null;
-            if (_current?.Spec?.Category != null && _current.Spec.TemplateKind == null)
-                settings.TemplateByCategory.TryGetValue(TemplateKey(_current.Spec.Category), out remembered);
-            // A template remembered from another Revit version may be too new to open here: only offer ones under this Revit's template folders.
-            if (remembered != null && !templates.Any(t => string.Equals((string)t.GetType().GetProperty("path").GetValue(t), remembered, StringComparison.OrdinalIgnoreCase))) remembered = null;
+            var spec = _current?.Spec;
+            if (spec?.Category != null && spec.TemplateKind == null)
+            {
+                var configured = AppSettings.Load().TemplateByCategory;
+                if (!configured.TryGetValue(TemplateKey(spec.BuiltInCategory ?? spec.Category), out remembered))
+                    configured.TryGetValue(TemplateKey(spec.Category), out remembered);
+                if (remembered != null && !paths.Contains(remembered, StringComparer.OrdinalIgnoreCase)) remembered = null;
+            }
             Send("templates", new { active = info.activeTitle, activeForms = info.activeForms, templates, remembered });
         }
 
-        private static List<object> FindTemplates(string root)
+        private static TemplateCategoryPolicy ReadTemplatePolicy(string value, string path)
         {
-            var list = new List<object>();
+            if (value == null || value == "target") return TemplateCategoryPolicy.Target;
+            if (value == "preserve" && path != null) return TemplateCategoryPolicy.Preserve;
+            throw new InvalidOperationException("Choose a valid template category policy.");
+        }
+
+        private async Task InspectTemplateMetadataAsync(JObject message)
+        {
+            int request = ++_templateMetadataRequest;
+            string requestId = (string)message["requestId"];
+            if (string.IsNullOrEmpty(requestId) || requestId.Length > 80) return;
             try
             {
-                if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) return list;
-                var parent = Directory.GetParent(root.TrimEnd('\\'))?.FullName ?? root;
-                foreach (var f in Directory.EnumerateFiles(parent, "*.rft", SearchOption.AllDirectories).Take(600))
-                    list.Add(new { name = Path.GetFileNameWithoutExtension(f), folder = Path.GetFileName(Path.GetDirectoryName(f)), path = f });
+                string path = RequireKnownTemplate((string)message["path"]);
+                var policy = ReadTemplatePolicy((string)message["categoryPolicy"], path);
+                var spec = _current?.Spec?.Clone();
+                var result = await App.Dispatcher.InvokeAsync(app =>
+                {
+                    var application = app.Application;
+                    var metadata = TemplateResolver.Cached(path, application.VersionNumber);
+                    Autodesk.Revit.DB.Document temporary = null;
+                    string error = null;
+                    try
+                    {
+                        if (metadata == null) temporary = TemplateResolver.Open(application, path, out metadata);
+                        if (spec != null)
+                        {
+                            var target = TemplateResolver.TargetCategory(spec);
+                            string placement = TemplateResolver.RequiredPlacement(spec, target, automatic: false);
+                            error = TemplateResolver.CompatibilityError(metadata, target, placement, policy,
+                                TemplateResolver.AllowsGeneric(target, placement), spec.BuiltInCategory != null);
+                            if (error == null && policy == TemplateCategoryPolicy.Target && metadata.BuiltInCategory != target.ToString())
+                            {
+                                if (temporary == null) temporary = TemplateResolver.Open(application, path, out metadata);
+                                try { TemplateResolver.CheckCategory(temporary, target, metadata, application.VersionNumber); }
+                                catch (Exception e) { error = $"Revit rejected category '{target}' with this template. {e.Message}"; }
+                            }
+                        }
+                        return new { requestId, path, category = metadata.Category, placement = metadata.Placement,
+                            capability = metadata.Capability, version = metadata.RevitVersion, error };
+                    }
+                    finally { TemplateResolver.Close(temporary); }
+                });
+                if (request == _templateMetadataRequest) Send("templateMetadata", result);
             }
-            catch { /* unreadable folders are skipped */ }
-            return list;
+            catch (Exception e)
+            {
+                if (request == _templateMetadataRequest) Send("templateMetadata", new { requestId, capability = "unavailable", error = e.Message });
+            }
+        }
+
+        private string RequireKnownTemplate(string path)
+        {
+            if (path == null || path.Length > 32767) throw new InvalidOperationException("Select an installed or custom .rft first.");
+            string canonical = TemplateResolver.CanonicalPath(path);
+            if (!_installedTemplates.Contains(canonical) && !_pickedTemplates.Contains(canonical))
+                throw new InvalidOperationException("Select an installed template or browse to choose a custom .rft first.");
+            return canonical;
         }
 
         private void BrowseTemplate()
         {
             using (var dlg = new System.Windows.Forms.OpenFileDialog { Filter = "Revit family template (*.rft)|*.rft", Title = "Choose a family template" })
             {
-                if (dlg.ShowDialog() == System.Windows.Forms.DialogResult.OK)
-                    Send("templatePicked", new { path = dlg.FileName, name = Path.GetFileNameWithoutExtension(dlg.FileName) });
+                if (dlg.ShowDialog() != System.Windows.Forms.DialogResult.OK) return;
+                string path = TemplateResolver.CanonicalPath(dlg.FileName);
+                _pickedTemplates.Add(path);
+                Send("templatePicked", new { path, name = Path.GetFileNameWithoutExtension(path) });
             }
         }
 
@@ -1171,6 +1256,8 @@ namespace FamilyForge.Revit.UI
             Send("result", new
             {
                 spec = JObject.FromObject(d.Spec),
+                targetCategory = Categories.TryGet(d.Spec.Category, d.Spec.BuiltInCategory, out var targetCategory)
+                    ? Categories.DisplayName(targetCategory) : d.Spec.BuiltInCategory ?? d.Spec.Category,
                 scene = PreviewScene.Build(d.Spec),
                 checks = d.Checks,
                 build = d.Build?.ToJson(),

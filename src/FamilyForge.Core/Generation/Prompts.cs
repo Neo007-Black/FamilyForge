@@ -12,7 +12,7 @@ namespace FamilyForge.Core.Generation
             "Generic Models", "Furniture", "Casework", "Furniture Systems", "Specialty Equipment", "Electrical Equipment",
             "Electrical Fixtures", "Mechanical Equipment", "Plumbing Fixtures", "Lighting Fixtures", "Planting", "Entourage",
             "Site", "Parking", "Air Terminals", "Duct Fittings", "Duct Accessories", "Pipe Fittings", "Pipe Accessories",
-            "Cable Tray Fittings", "Conduit Fittings",
+            "Cable Tray Fittings", "Conduit Fittings", "Doors", "Windows",
         };
 
         public static string DesignSystem(string mode, string units, string standards)

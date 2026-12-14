@@ -2,9 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using Autodesk.Revit.ApplicationServices;
 using Autodesk.Revit.DB;
-using FamilyForge.Core.Spec;
 
 namespace FamilyForge.Revit.RevitOps
 {
@@ -110,6 +108,8 @@ namespace FamilyForge.Revit.RevitOps
                 ["Plumbing Fixtures"] = (BuiltInCategory.OST_PlumbingFixtures, "Metric Plumbing Fixture.rft", "Plumbing Fixture.rft"),
                 // Lighting templates add a light source; build from Generic Model and switch category instead.
                 ["Lighting Fixtures"] = (BuiltInCategory.OST_LightingFixtures, null, null),
+                ["Doors"] = (BuiltInCategory.OST_Doors, "Metric Door.rft", "Door.rft"),
+                ["Windows"] = (BuiltInCategory.OST_Windows, "Metric Window.rft", "Window.rft"),
                 ["Planting"] = (BuiltInCategory.OST_Planting, "Metric Planting.rft", "Planting.rft"),
                 ["Entourage"] = (BuiltInCategory.OST_Entourage, "Metric Entourage.rft", "Entourage.rft"),
                 ["Site"] = (BuiltInCategory.OST_Site, null, null),
@@ -129,69 +129,51 @@ namespace FamilyForge.Revit.RevitOps
                 ["Generic Annotations"] = (BuiltInCategory.OST_GenericAnnotation, "Metric Generic Annotation.rft", "Generic Annotation.rft"),
             };
 
-        public static BuiltInCategory Get(string name) =>
-            Map.TryGetValue(name ?? "", out var v) ? v.cat : BuiltInCategory.OST_GenericModel;
-
-        public static string FindTemplate(Application app, string category, bool imperial, List<string> warnings,
-            ICollection<string> exclude = null, string templateKind = null)
+        public static bool TryGet(string name, string stableId, out BuiltInCategory category)
         {
-            Map.TryGetValue(category ?? "", out var v);
-            var names = new List<string>();
-            templateKind = FamilyTemplates.Normalize(templateKind);
-            if (templateKind != null)
+            category = BuiltInCategory.INVALID;
+            if (!string.IsNullOrWhiteSpace(stableId))
             {
-                string categoryName = Path.GetFileNameWithoutExtension(v.imperial);
-                switch (v.cat)
-                {
-                    case BuiltInCategory.OST_MechanicalEquipment: categoryName = "Mechanical Equipment"; break;
-                    case BuiltInCategory.OST_ElectricalFixtures: categoryName = "Electrical Fixture"; break;
-                    case BuiltInCategory.OST_LightingFixtures: categoryName = "Lighting Fixture"; break;
-                }
-                string generic = $"Generic Model {templateKind}.rft";
-                string categoryTemplate = string.IsNullOrEmpty(categoryName) || categoryName == "Generic Model"
-                    || string.Equals(category, LineArrays.Category, StringComparison.OrdinalIgnoreCase)
-                    ? null : $"{categoryName} {templateKind}.rft";
-                foreach (var prefix in imperial ? new[] { "", "Metric " } : new[] { "Metric ", "" })
-                {
-                    if (categoryTemplate != null) names.Add(prefix + categoryTemplate);
-                    names.Add(prefix + generic);
-                }
+                if (!stableId.StartsWith("OST_", StringComparison.OrdinalIgnoreCase)
+                    || !Enum.TryParse(stableId, true, out BuiltInCategory parsed)
+                    || !Map.Values.Any(entry => entry.cat == parsed)) return false;
+                category = parsed;
+                return true;
             }
-            else
-            {
-                string specific = imperial ? v.imperial : v.metric;
-                if (!string.IsNullOrEmpty(specific)) names.Add(specific);
-                names.Add(imperial ? "Generic Model.rft" : "Metric Generic Model.rft");
-                names.Add(imperial ? "Metric Generic Model.rft" : "Generic Model.rft");
-            }
-
-            var roots = new List<string>();
-            if (!string.IsNullOrEmpty(app.FamilyTemplatePath))
-            {
-                roots.Add(app.FamilyTemplatePath);
-                var parent = Directory.GetParent(app.FamilyTemplatePath.TrimEnd('\\'));
-                if (parent != null) roots.Add(parent.FullName); // sibling language folders (English, English_I)
-            }
-            roots.Add($@"C:\ProgramData\Autodesk\RVT {app.VersionNumber}\Family Templates");
-
-            foreach (var n in names)
-                foreach (var root in roots.Where(Directory.Exists))
-                {
-                    try
-                    {
-                        var hit = Directory.GetFiles(root, n, SearchOption.AllDirectories).FirstOrDefault(f => exclude == null || !exclude.Contains(f));
-                        if (hit != null)
-                        {
-                            if (n != names[0]) warnings.Add($"Template '{names[0]}' not found; used '{Path.GetFileName(hit)}' and set the category.");
-                            return hit;
-                        }
-                    }
-                    catch (UnauthorizedAccessException) { }
-                }
-            if (templateKind != null)
-                throw new InvalidOperationException($"Revit {app.VersionNumber} has no usable {templateKind} family template. Install the Revit family templates or select a compatible template under Build into → Template.");
-            throw new InvalidOperationException("No Generic Model family template was found. Install Revit's family templates or set the template path in Revit Options → File Locations.");
+            if (!Map.TryGetValue(name?.Trim() ?? "", out var entryByName)) return false;
+            category = entryByName.cat;
+            return true;
         }
+
+        public static string DisplayName(BuiltInCategory category) => Map.Where(entry => entry.Value.cat == category)
+            .OrderBy(entry => entry.Key.Length).Select(entry => entry.Key).FirstOrDefault() ?? category.ToString();
+
+        public static IReadOnlyList<string> TemplateNames(BuiltInCategory category, string placement, bool imperial)
+        {
+            if (category == BuiltInCategory.OST_GenericModel && placement == "line based")
+                return InUnitOrder("Generic Model line based", imperial);
+            if (category == BuiltInCategory.OST_Doors || category == BuiltInCategory.OST_Windows)
+            {
+                var name = category == BuiltInCategory.OST_Doors ? "Door" : "Window";
+                if (placement == "wall based") return InUnitOrder(name, imperial);
+                if (placement == "curtain panel") return InUnitOrder(name + " - Curtain Wall", imperial);
+                return Array.Empty<string>();
+            }
+            var entry = Map.Values.FirstOrDefault(candidate => candidate.cat == category);
+            if (placement == "non hosted" || placement == "detail item" || placement == "annotation")
+                return new[] { imperial ? entry.imperial : entry.metric, imperial ? entry.metric : entry.imperial }
+                    .Where(name => name != null).ToArray();
+
+            string stem = entry.imperial == null ? null : Path.GetFileNameWithoutExtension(entry.imperial);
+            if (category == BuiltInCategory.OST_LightingFixtures) stem = "Lighting Fixture";
+            if (category == BuiltInCategory.OST_ElectricalFixtures) stem = "Electrical Fixture";
+            return stem == null ? Array.Empty<string>() : InUnitOrder(stem + " " + placement, imperial);
+        }
+
+        private static string[] InUnitOrder(string stem, bool imperial) => imperial
+            ? new[] { $"{stem}.rft", $"Metric {stem}.rft" }
+            : new[] { $"Metric {stem}.rft", $"{stem}.rft" };
+
     }
 
     /// <summary>Collects warnings and errors instead of showing Revit dialogs; errors roll the transaction back.</summary>

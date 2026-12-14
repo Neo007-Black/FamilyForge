@@ -21,6 +21,10 @@ const state = {
   view: 'describe',
   history: [],
   templates: null,       // { active, activeForms, templates, remembered }
+  templateChoice: null,  // null until explicitly changed, including a choice of Automatic ('')
+  pickedTemplate: null,
+  templateMetadata: null,
+  templateMetadataSequence: 0,
   editAnalysis: null,    // FamilyReader structured analysis of the open .rfa
   models: {},            // provider → [names]
   closedGroups: new Set(),
@@ -95,6 +99,7 @@ function onMessage(m) {
     case 'emailCodeSent': onEmailCodeSent(m); break;
     case 'rfaOpened': send('templateInfo'); break;
     case 'templatePicked': onTemplatePicked(m); break;
+    case 'templateMetadata': onTemplateMetadata(m); break;
     case 'models': onModels(m); break;
   }
 }
@@ -401,7 +406,11 @@ function onPartProposal(m) {
 
 function onResult(m) {
   const first = !state.result;
-  const templateChanged = state.result?.spec?.templateKind !== m.spec.templateKind;
+  const previousSpec = state.result?.spec;
+  const templateChanged = previousSpec?.templateKind !== m.spec.templateKind
+    || previousSpec?.category !== m.spec.category
+    || previousSpec?.builtInCategory !== m.spec.builtInCategory
+    || previousSpec?.familyKind !== m.spec.familyKind;
   state.result = m;
   state.review = m.review || null;
   $('refineBox').classList.add('hidden'); $('revitSizeBox').classList.add('hidden');
@@ -437,8 +446,8 @@ function onResult(m) {
   renderSizeCheck();
   updateHud(m.scene.scenes[state.typeName]);
   if (templateChanged) {
-    $('templateSelect').value = '';
-    if (state.templates) onTemplates(state.templates);
+    $('templateCategoryPolicy').value = 'target';
+    renderTemplateOptions();
   }
   if (first || templateChanged || !state.templates) send('templateInfo');
   syncActions();
@@ -446,7 +455,7 @@ function onResult(m) {
 
 function renderFamilyMeta() {
   const { spec: s, build } = state.result;
-  $('familyMeta').textContent = `${s.category} · ${s.mode === 'complex' ? 'Complex 3D' : 'Parametric'} · ${s.solids.length} solids` +
+  $('familyMeta').textContent = `${state.result.targetCategory || s.builtInCategory || s.category || 'Generic Models'} · ${s.mode === 'complex' ? 'Complex 3D' : 'Parametric'} · ${s.solids.length} solids` +
     (s.deleteElements?.length ? ` · ${s.deleteElements.length} deleted` : '') +
     (s.planSymbol ? ' · 2D symbol' : '') +
     (build?.template ? ` · ${build.template}` : '');
@@ -1162,52 +1171,111 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 
 function onTemplates(m) {
   state.templates = m;
-  const sel = $('templateSelect');
-  const kind = state.result?.spec?.templateKind;
-  const keep = sel.value || (!kind && m.remembered) || '';
-  sel.innerHTML = '';
-  sel.add(new Option(kind ? `Automatic · ${kind}` : 'Default for the category', ''));
-  for (const t of m.templates || []) sel.add(new Option(`${t.name}  ·  ${t.folder}`, t.path));
-  if (keep && ![...sel.options].some(o => o.value === keep)) sel.add(new Option(keep.split(/[\\/]/).pop(), keep));
-  sel.value = keep;
   if (m.active) {
     $('activeInfo').textContent = `Open in Revit: ${m.active}` + (m.activeForms ? ` · already has ${m.activeForms} forms` : '');
   } else {
     $('activeInfo').textContent = 'No family is open in Revit. Open a family template to build into it.';
     if ($('biActive').checked) $('biTemplate').checked = true;
   }
+  renderTemplateOptions(true);
+}
+
+const sameTemplatePath = (a, b) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
+
+function renderTemplateOptions(allowRemembered = false) {
+  const sel = $('templateSelect');
+  const spec = state.result?.spec;
+  const kind = spec?.templateKind;
+  const templates = state.templates?.templates || [];
+  const remembered = allowRemembered && !kind && templates.find(t =>
+    sameTemplatePath(t.path, state.templates?.remembered) && t.placement?.toLowerCase() === 'non hosted'
+    && ['supported', 'experimental'].includes(t.capability));
+  const path = state.templateChoice ?? (remembered ? remembered.path : '');
+  const previousPath = sel.value;
+  const automatic = new Option(kind ? `Automatic · ${kind}` : 'Automatic · default for the category', '');
+  sel.replaceChildren(automatic);
+  for (const t of templates) sel.add(templateOption(t));
+  if (path && !templates.some(t => sameTemplatePath(t.path, path))) {
+    const picked = state.pickedTemplate;
+    sel.add(templateOption(sameTemplatePath(picked?.path, path) ? picked : { name: path.split(/[\\/]/).pop(), path }));
+  }
+  sel.value = templates.find(t => sameTemplatePath(t.path, path))?.path ?? path;
+  if (previousPath !== sel.value) $('templateCategoryPolicy').value = 'target';
   syncBuildInto();
 }
 
+function templateOption(t) {
+  const label = [t.name, t.folder, t.placement, t.capability || 'Inspection pending'].filter(Boolean).join(' · ');
+  const option = new Option(label, t.path);
+  option.title = t.path;
+  return option;
+}
+
+const isActiveBuild = () => !!state.editTitle || $('biActive').checked;
+
 function syncBuildInto() {
-  const active = $('biActive').checked;
+  const active = isActiveBuild();
+  const path = $('templateSelect').value;
+  $('buildIntoOptions').classList.toggle('hidden', !!state.editTitle);
   $('templateRow').classList.toggle('hidden', active);
   $('activeInfo').classList.toggle('hidden', !active && !!state.templates?.active);
+  $('templatePolicyRow').classList.toggle('hidden', active || !path);
+  const spec = state.result?.spec;
+  const category = state.result?.targetCategory || spec?.builtInCategory || spec?.category || 'Generic Models';
+  const target = $('templateCategoryPolicy').options[0];
+  target.textContent = `Apply ${category}`;
+  target.title = spec?.builtInCategory || category;
+  const template = (state.templates?.templates || []).find(t => sameTemplatePath(t.path, path))
+    ?? (sameTemplatePath(state.pickedTemplate?.path, path) ? state.pickedTemplate : null);
+  const hint = $('templateBuildHint');
+  if (active || !path || !spec) {
+    state.templateMetadata = null;
+    hint.classList.add('hidden');
+    return;
+  }
+  const categoryPolicy = $('templateCategoryPolicy').value;
+  const key = JSON.stringify([path, categoryPolicy, spec.category, spec.builtInCategory, spec.familyKind, spec.templateKind]);
+  if (state.templateMetadata?.key !== key) {
+    const requestId = String(++state.templateMetadataSequence);
+    state.templateMetadata = { key, requestId };
+    send('inspectTemplateMetadata', { requestId, path, categoryPolicy });
+  }
+  const metadata = state.templateMetadata.result ?? template;
+  hint.textContent = [metadata?.category, metadata?.placement, metadata?.capability, metadata?.error]
+    .filter(Boolean).join(' · ') || 'Inspecting template…';
+  hint.classList.remove('hidden');
+}
+
+function onTemplateMetadata(m) {
+  if (m.requestId !== state.templateMetadata?.requestId) return;
+  state.templateMetadata.result = m;
+  syncBuildInto();
 }
 
 function onTemplatePicked(m) {
-  const sel = $('templateSelect');
-  if (![...sel.options].some(o => o.value === m.path)) sel.add(new Option(m.name + '  ·  chosen', m.path));
-  sel.value = m.path;
+  state.templateChoice = m.path;
+  state.pickedTemplate = m;
   $('biTemplate').checked = true;
-  syncBuildInto();
+  renderTemplateOptions();
 }
 
 function create() {
   if (state.busy || !state.result) return;
-  const active = $('biActive').checked;
-  if (active) {
+  const active = isActiveBuild();
+  if (active && !state.editTitle) {
     if (!state.templates?.active) { toast('Open a family template in Revit first, or choose Template.'); return; }
     if (state.templates.activeForms > 0 && !confirm(`"${state.templates.active}" already has ${state.templates.activeForms} forms. Add this family to it anyway?`)) return;
   }
   const firstScene = state.result?.scene?.scenes?.[state.result.scene.types[0]];
   const fb = firstScene ? G.fitBox(firstScene.objects) : null;
   $('revitSizeBox').classList.add('hidden');
+  const templatePath = active ? '' : $('templateSelect').value;
   send('create', {
     expectedSize: fb && !fb.empty ? fb.size.map(v => Math.round(v * 10) / 10) : null,
     simplifiedPlan: $('simplifiedPlan').checked,
     familyName: $('familyName').value, folder: $('saveFolder').value,
-    buildInto: active ? 'active' : 'template', templatePath: active ? '' : $('templateSelect').value,
+    buildInto: active ? 'active' : 'template', templatePath,
+    ...(!active && { categoryPolicy: templatePath ? $('templateCategoryPolicy').value : 'target' }),
   });
 }
 
@@ -1768,6 +1836,12 @@ function wire() {
   // review: inspector
   $('familyName').oninput = () => { $('familyName').dataset.touched = '1'; $('crumbReview').textContent = $('familyName').value; };
   document.querySelectorAll('input[name=buildInto]').forEach(r => r.onchange = () => { syncBuildInto(); send('templateInfo'); });
+  $('templateSelect').onchange = e => {
+    state.templateChoice = e.target.value;
+    $('templateCategoryPolicy').value = 'target';
+    syncBuildInto();
+  };
+  $('templateCategoryPolicy').onchange = syncBuildInto;
   $('btnBrowseTemplate').onclick = () => send('browseTemplate');
   $('btnChangeRef').onclick = () => $('fileChangeRef').click();
   $('fileChangeRef').onchange = e => { readFiles(e.target.files, state.changeRefs, renderChangeThumbs); e.target.value = ''; };
@@ -2127,4 +2201,5 @@ function syncEditMode() {
   const t = state.editTitle;
   $('btnCreate').textContent = t ? `Apply updates to ${t}` : 'Create family';
   $('btnCreate').title = t ? `Applies updates, replacements, deletions and additions to ${t} (open in Revit) and saves it` : '';
+  syncBuildInto();
 }

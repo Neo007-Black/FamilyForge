@@ -14,9 +14,15 @@ namespace FamilyForge.Core.Spec
             ("floor based", @"floor"),
             ("roof based", @"roof"),
             ("face based", @"face|surface"),
+            ("work plane based", @"work[\s-]+plane"),
             ("line based", @"line"),
             ("two level based", @"(?:two|2)[\s-]+levels?"),
             ("Pattern Based", @"pattern"),
+        };
+
+        private static readonly string[] OtherKinds =
+        {
+            "non hosted", "adaptive", "curtain panel", "profile", "detail item", "tag", "annotation", "title block",
         };
 
         private static readonly Regex Negation = new Regex(
@@ -57,7 +63,43 @@ namespace FamilyForge.Core.Spec
             return null;
         }
 
-        public static string Normalize(string kind) =>
-            Kinds.FirstOrDefault(x => string.Equals(x.Name, kind?.Trim(), StringComparison.OrdinalIgnoreCase)).Name;
+        public static string Normalize(string kind)
+        {
+            if (string.IsNullOrWhiteSpace(kind)) return null;
+            string spelling = Regex.Replace(kind.Trim(), @"[\s_\-\u2010-\u2015]+", " ");
+            if (string.Equals(spelling, "unhosted", StringComparison.OrdinalIgnoreCase)) return "non hosted";
+            return Kinds.Select(x => x.Name).Concat(OtherKinds)
+                .FirstOrDefault(name => string.Equals(name, spelling, StringComparison.OrdinalIgnoreCase));
+        }
+
+        public static string PlacementError(string requestedKind, string actualKind)
+        {
+            if (string.IsNullOrWhiteSpace(requestedKind)) return null;
+            string requested = Normalize(requestedKind);
+            if (requested == null) return $"Unknown template placement '{requestedKind}'.";
+            string actual = Normalize(actualKind);
+            if (actual == null) return $"The template's placement could not be verified as '{requested}'.";
+            return requested == actual ? null : $"The template has '{actual}' placement. The family requires '{requested}'.";
+        }
+
+        /// <summary>Return ordered candidate groups. Paths within a group have equal priority.</summary>
+        public static IReadOnlyList<IReadOnlyList<string>> RankTemplatePaths(IEnumerable<string> paths,
+            IReadOnlyList<string> nativeNames, IReadOnlyList<string> genericNames, bool allowGeneric, string preferredRoot)
+        {
+            var comparer = StringComparer.OrdinalIgnoreCase;
+            var byName = paths.Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(comparer).ToLookup(path =>
+            {
+                string normalized = path.Replace('\\', '/');
+                return normalized.Substring(normalized.LastIndexOf('/') + 1);
+            }, comparer);
+            string rootPrefix = string.IsNullOrWhiteSpace(preferredRoot) ? null : preferredRoot.Replace('\\', '/').TrimEnd('/') + "/";
+            var names = allowGeneric ? nativeNames.Concat(genericNames) : nativeNames;
+            var ranked = new List<IReadOnlyList<string>>();
+            foreach (string name in names.Where(name => !string.IsNullOrWhiteSpace(name)).Distinct(comparer))
+                foreach (var group in byName[name].GroupBy(path => rootPrefix == null ||
+                    path.Replace('\\', '/').StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase)).OrderByDescending(group => group.Key))
+                    ranked.Add(group.OrderBy(path => path, comparer).ToArray());
+            return ranked;
+        }
     }
 }

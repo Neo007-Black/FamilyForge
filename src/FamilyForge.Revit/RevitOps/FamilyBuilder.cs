@@ -23,7 +23,8 @@ namespace FamilyForge.Revit.RevitOps
         public string TemplatePath { get; set; }
         /// <summary>Build into this open family document (the user's own template); it is never closed.</summary>
         public Document TargetDocument { get; set; }
-        internal bool KeepTemplateCategory => TargetDocument != null || !string.IsNullOrEmpty(TemplatePath);
+        public TemplateCategoryPolicy CategoryPolicy { get; set; }
+        public bool AllowGenericTemplateFallback { get; set; } = true;
     }
 
     public class BuildReport
@@ -166,6 +167,8 @@ namespace FamilyForge.Revit.RevitOps
             if (_res == null && _rep.Errors.Count == 0) Prepare();
             if (_rep.Errors.Count > 0) return _rep;
             _app = app;
+            BuiltInCategory target = BuiltInCategory.INVALID;
+            TemplateMetadata templateMetadata = null;
             if (_opt.TargetDocument != null)
             {
                 if (!_opt.TargetDocument.IsFamilyDocument) { _rep.Errors.Add("The active document is not a family. Open a family template first."); return _rep; }
@@ -175,42 +178,13 @@ namespace FamilyForge.Revit.RevitOps
             }
             else
             {
-                string template;
-                if (!string.IsNullOrEmpty(_opt.TemplatePath))
+                try
                 {
-                    if (!File.Exists(_opt.TemplatePath)) { _rep.Errors.Add($"Template not found: {_opt.TemplatePath}"); return _rep; }
-                    template = _opt.TemplatePath;
+                    target = TemplateResolver.TargetCategory(_spec);
+                    _doc = TemplateResolver.OpenForBuild(_app, _spec, target, _opt, _rep.Warnings, out string template, out templateMetadata);
+                    _rep.Template = Path.GetFileName(template);
                 }
-                else
-                {
-                    try { template = Categories.FindTemplate(_app, _spec.Category, _opt.Imperial, _rep.Warnings, templateKind: _spec.TemplateKind); }
-                    catch (Exception e) { _rep.Errors.Add(e.Message); return _rep; }
-                    if (_spec.Category == LineArrays.Category && Path.GetFileName(template).IndexOf("line based", StringComparison.OrdinalIgnoreCase) < 0)
-                    { _rep.Errors.Add("The Generic Model line based template was not found."); return _rep; }
-                    if (TwoD.Is2D(_spec) && Path.GetFileName(template).IndexOf(_spec.FamilyKind == TwoD.Detail ? "Detail" : "Annotation", StringComparison.OrdinalIgnoreCase) < 0)
-                    { _rep.Errors.Add($"The {(_spec.FamilyKind == TwoD.Detail ? "Detail Item" : "Generic Annotation")} template was not found. Pick it with Build into → Template."); return _rep; }
-                }
-                // Retry only automatically selected templates. A selected template defines placement behavior
-                // that a default template with the same category may not share.
-                var rejected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                for (int attempt = 0; ; attempt++)
-                {
-                    try { _doc = _app.NewFamilyDocument(template); break; }
-                    catch (Exception e)
-                    {
-                        if (!string.IsNullOrEmpty(_opt.TemplatePath))
-                        {
-                            _rep.Errors.Add($"Revit {_app.VersionNumber} could not open the selected template '{Path.GetFileName(template)}': {e.Message.Trim()} Choose a compatible template under Build into → Template.");
-                            return _rep;
-                        }
-                        if (attempt >= 4) throw;
-                        rejected.Add(template);
-                        _rep.Warnings.Add($"Template '{Path.GetFileName(template)}' could not be opened in Revit {_app.VersionNumber} ({e.Message.Trim()}); using one from this Revit instead.");
-                        try { template = Categories.FindTemplate(_app, _spec.Category, _opt.Imperial, _rep.Warnings, rejected, _spec.TemplateKind); }
-                        catch (Exception retryError) { _rep.Errors.Add(retryError.Message); return _rep; }
-                    }
-                }
-                _rep.Template = Path.GetFileName(template);
+                catch (Exception e) { _rep.Errors.Add(e.Message); return _rep; }
             }
             try
             {
@@ -229,13 +203,20 @@ namespace FamilyForge.Revit.RevitOps
                             DeleteExistingParameters();
                         }
                         FindViews();
-                        bool explicitCatChange = _spec.EditExisting && !string.IsNullOrWhiteSpace(_spec.Category)
-                            && !string.Equals(_spec.Category, _doc.OwnerFamily.FamilyCategory?.Name, StringComparison.OrdinalIgnoreCase);
-                        if ((_opt.KeepTemplateCategory || TwoD.Is2D(_spec)) && !explicitCatChange)
-                            _rep.Passed.Add($"Kept the template's category ({_doc.OwnerFamily.FamilyCategory?.Name}).");
-                        else SetCategory();
+                        if (_ownsDoc)
+                        {
+                            if (_opt.CategoryPolicy == TemplateCategoryPolicy.Target) SetCategory(target);
+                            else _rep.Passed.Add($"Kept the template's category ({templateMetadata.Category}).");
+                        }
+                        else if (_spec.EditExisting && (!string.IsNullOrWhiteSpace(_spec.BuiltInCategory) ||
+                            (!string.IsNullOrWhiteSpace(_spec.Category) && !string.Equals(_spec.Category, _doc.OwnerFamily.FamilyCategory?.Name, StringComparison.OrdinalIgnoreCase))))
+                        {
+                            SetCategory(TemplateResolver.TargetCategory(_spec));
+                        }
+                        else _rep.Passed.Add($"Kept the open family's category ({_doc.OwnerFamily.FamilyCategory?.Name}).");
                         SetPartType();
-                        SetFamilyBehavior();
+                        SetFamilyBehavior(templateMetadata);
+                        if (_ownsDoc) VerifyTemplateResult(target, templateMetadata);
                         CreateMaterials();
                         CreateParameters();
                         SetTypeValues(_spec.Types[0], first: true);
@@ -265,6 +246,7 @@ namespace FamilyForge.Revit.RevitOps
                             if (!PlanSymbols.AsComponent(_spec)) DrawSymbols();
                             CreateConnectors();
                         }
+                        if (_ownsDoc) VerifyTemplateResult(target, templateMetadata);
                     }
                     catch (Exception e)
                     {
@@ -839,16 +821,24 @@ namespace FamilyForge.Revit.RevitOps
             }
         }
 
-        private void SetCategory()
+        private void SetCategory(BuiltInCategory target)
         {
-            var bic = Categories.Get(_spec.Category);
-            var cat = Category.GetCategory(_doc, bic);
-            if (cat == null) { _rep.Warnings.Add($"Category '{_spec.Category}' is not available; kept the template category."); return; }
-            if (_doc.OwnerFamily.FamilyCategory?.Id != cat.Id)
-            {
-                try { _doc.OwnerFamily.FamilyCategory = cat; }
-                catch (Exception e) { _rep.Warnings.Add($"Could not set category '{_spec.Category}': {e.Message}"); }
-            }
+            bool changed = U.IdValue(_doc.OwnerFamily.FamilyCategory?.Id) != (long)target;
+            TemplateResolver.ApplyCategory(_doc, target);
+            if (changed) _rep.Passed.Add($"Set the family category to '{_doc.OwnerFamily.FamilyCategory.Name}'.");
+        }
+
+        private void VerifyTemplateResult(BuiltInCategory target, TemplateMetadata source)
+        {
+            var actual = TemplateResolver.Read(_doc, _app.VersionNumber);
+            string expectedCategory = _opt.CategoryPolicy == TemplateCategoryPolicy.Target ? target.ToString() : source.BuiltInCategory;
+            if (actual.BuiltInCategory != expectedCategory)
+                throw new InvalidOperationException($"The resulting category '{actual.Category}' differs from '{expectedCategory}'.");
+            string expectedPlacement = source.Placement;
+            if (_spec.TemplateKind == null && source.Placement == "non hosted" && _spec.WorkPlaneBased == true)
+                expectedPlacement = "work plane based";
+            var error = FamilyTemplates.PlacementError(expectedPlacement, actual.Placement);
+            if (error != null) throw new InvalidOperationException(error);
         }
 
         /// <summary>Part Type for fittings and accessories (Elbow, Tee, ValveNormal…), so Revit treats the family as one.</summary>
@@ -866,7 +856,7 @@ namespace FamilyForge.Revit.RevitOps
             catch (Exception e) { _rep.Warnings.Add($"Part Type '{_spec.PartType}' was not set: {e.Message}"); }
         }
 
-        private void SetFamilyBehavior()
+        private void SetFamilyBehavior(TemplateMetadata source)
         {
             void SetFlag(bool? flag, BuiltInParameter bip, string label)
             {
@@ -880,8 +870,10 @@ namespace FamilyForge.Revit.RevitOps
                 }
                 catch (Exception e) { _rep.Warnings.Add($"Could not set {label}: {e.Message}"); }
             }
-            if (_opt.KeepTemplateCategory || _spec.TemplateKind == null)
+            if (!_ownsDoc || (_spec.TemplateKind == null && source?.Placement == "non hosted"))
                 SetFlag(_spec.WorkPlaneBased, BuiltInParameter.FAMILY_WORK_PLANE_BASED, "Work-plane based");
+            else if (_spec.WorkPlaneBased.HasValue && _spec.WorkPlaneBased.Value != (source?.Placement == "work plane based" || source?.Placement == "face based"))
+                throw new InvalidOperationException("The workPlaneBased flag conflicts with the template's placement.");
             SetFlag(_spec.AlwaysVertical, BuiltInParameter.FAMILY_ALWAYS_VERTICAL, "Always vertical");
             SetFlag(_spec.Shared, BuiltInParameter.FAMILY_SHARED, "Shared family");
         }

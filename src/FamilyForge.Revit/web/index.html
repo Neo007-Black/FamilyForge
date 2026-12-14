@@ -275,15 +275,23 @@
 
         <div class="section">
           <div class="label">Build into</div>
-          <div class="seg">
+          <div class="seg" id="buildIntoOptions">
             <label><input type="radio" name="buildInto" value="active" id="biActive"><span>Open family</span></label>
             <label><input type="radio" name="buildInto" value="template" id="biTemplate" checked><span>Template</span></label>
           </div>
           <div class="hint" id="activeInfo"></div>
           <div class="inline gap" id="templateRow">
-            <select id="templateSelect"><option value="">Default for the category</option></select>
+            <select id="templateSelect" aria-label="Family template"><option value="">Automatic · default for the category</option></select>
             <button class="ghost-btn sm" id="btnBrowseTemplate" title="Choose a .rft file">…</button>
           </div>
+          <div class="inline gap hidden" id="templatePolicyRow">
+            <label class="hint" for="templateCategoryPolicy">Build category</label>
+            <select id="templateCategoryPolicy">
+              <option value="target">Apply spec category</option>
+              <option value="preserve">Keep template category</option>
+            </select>
+          </div>
+          <div class="hint hidden" id="templateBuildHint" aria-live="polite"></div>
           <div class="inline gap">
             <input id="saveFolder" placeholder="Save to Documents\FamilyForge" title="Folder for the .rfa file">
             <button class="ghost-btn sm" data-browse="save" title="Choose folder">…</button>

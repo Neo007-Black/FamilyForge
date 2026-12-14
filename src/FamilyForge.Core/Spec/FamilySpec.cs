@@ -14,6 +14,8 @@ namespace FamilyForge.Core.Spec
     {
         [JsonProperty("name")] public string Name { get; set; } = "";
         [JsonProperty("category")] public string Category { get; set; } = "Generic Models";
+        /// <summary>Optional stable Revit BuiltInCategory name, such as OST_DuctTerminal. Omit to resolve the legacy category name.</summary>
+        [JsonProperty("builtInCategory", NullValueHandling = NullValueHandling.Ignore)] public string BuiltInCategory { get; set; }
         /// <summary>"parametric" (reference planes + labelled dimensions) or "complex" (fixed free-form solids).</summary>
         [JsonProperty("mode")] public string Mode { get; set; } = SpecModes.Parametric;
         /// <summary>Modifications and additions to a family that is open in Revit ("Edit existing .rfa"): its parameters and planes are reused, existing elements/parameters/types can be updated or deleted, and new elements added.</summary>
@@ -29,7 +31,7 @@ namespace FamilyForge.Core.Spec
         [JsonProperty("alwaysVertical", NullValueHandling = NullValueHandling.Ignore)] public bool? AlwaysVertical { get; set; }
         [JsonProperty("shared", NullValueHandling = NullValueHandling.Ignore)] public bool? Shared { get; set; }
         [JsonProperty("description")] public string Description { get; set; } = "";
-        /// <summary>Revit placement template requested for this 3D family, independent of its category.</summary>
+        /// <summary>Optional required Revit placement, independent of category and the selected template file.</summary>
         [JsonProperty("templateKind", NullValueHandling = NullValueHandling.Ignore)] public string TemplateKind { get; set; }
         [JsonProperty("parameters")] public List<ParamSpec> Parameters { get; set; } = new List<ParamSpec>();
         [JsonProperty("materials")] public List<MaterialSpec> Materials { get; set; } = new List<MaterialSpec>();
