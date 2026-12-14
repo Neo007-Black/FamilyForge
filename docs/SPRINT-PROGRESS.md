@@ -84,3 +84,6 @@ The reported freeze was investigated from the source. A Revit ExternalEvent that
 ### Create Family button approval fix
 
 The live Revit 2024 Review selected the stock Metric Door template and displayed successful inspection metadata, but Create Family stayed disabled after reinspection. Reproduced the root cause against the shipped Json.NET DLL. A JValue created from a null string serializes as null but has type String, so the old token predicate rejected a successful review. Approval now uses the typed inspection error before serialization. Review also displays a template blocker within reach of Create Family. One bridge regression covers the disabled state, reason and successful reinspection. The user's draft was exported privately in the original workspace. The updated add-in has not been loaded into that live session.
+### Review Move control removed
+
+Removed the standalone XYZ Move option and its preview handles. Resize, supported rotation, Align & Lock, and snap-to-template-plane still use the existing validated editor. The browser chose Resize face as the default operation. All 56 web tests passed.

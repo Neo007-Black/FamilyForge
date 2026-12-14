@@ -632,7 +632,7 @@ export function createPreview(container, onPartPick) {
     setView: v => setView(v, true),
     setSelectedParts(indices) { selected = new Set(indices); applySelection(); },
     setExplosion(on, value, refit = true) {
-        const previous = layoutBox;
+      const previous = layoutBox;
       const wasExploded = exploded;
       exploded = !!(on && value > 0);
       spacing = value;
