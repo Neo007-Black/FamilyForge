@@ -438,3 +438,5 @@ body.viewer .viewer-explode input[type=range] { width: 96px; flex: none; }
 .drawer.help ol, .drawer.help ul { margin: 0; padding-left: 18px; color: var(--soft); font-size: 12.5px; line-height: 1.6; }
 .drawer.help li { margin-bottom: 4px; }
 .drawer.help b { color: var(--text); font-weight: 500; }
+
+.create-template-blocker { right: 14px; bottom: 77px; max-width: min(440px, calc(100% - 28px)); text-align: left; white-space: normal; z-index: 5; }

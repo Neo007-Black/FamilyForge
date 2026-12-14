@@ -223,7 +223,17 @@ function syncActions() {
   $('btnRedoGeometry').disabled = state.busy || state.geometryEditPending || !state.canRedo;
   $('btnRedoGeometry').classList.toggle('hidden', !state.canRedo);
   $('btnOpenFamily').disabled = state.busy;
-  $('btnCreate').disabled = state.busy || state.geometryEditPending || !state.result || (!isActiveBuild() && !templateReviewToken());
+  const build = $('btnCreate');
+  const templateBlocked = !isActiveBuild() && !!state.result && !templateReviewToken();
+  build.disabled = state.busy || state.geometryEditPending || !state.result || templateBlocked;
+  const info = $('createTemplateBlocker');
+  const inspection = state.templateMetadata;
+  info.classList.toggle('hidden', !templateBlocked || state.busy);
+  info.textContent = !templateBlocked ? '' : inspection?.result?.error
+    || (inspection?.cancelled ? 'Template inspection cancelled. Choose Inspect again.' :
+      inspection?.result ? 'Template inspection did not approve this build. Choose Inspect again or select a different template.' :
+        'Inspecting the template…');
+  info.title = info.textContent;
   syncPartActions();
 }
 
@@ -2106,6 +2116,10 @@ function wire() {
   $('btnStop').onclick = () => send('stop');
   $('btnBrowser').onclick = () => send('openInBrowser', { typeName: state.typeName });
   $('btnCreate').onclick = create;
+  $('createTemplateBlocker').onclick = () => {
+    $('templateSelect').scrollIntoView({ block: 'center' });
+    $('templateInspectionCancel').focus();
+  };
   $('btnOpenFamily').onclick = () => send('openFamily');
   $('btnLearn').onclick = () => {
     const name = prompt('Name for this example (similar requests will follow it):', state.result?.spec?.name || state.result?.name || 'My family');

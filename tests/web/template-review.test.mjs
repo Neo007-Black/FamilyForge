@@ -276,3 +276,17 @@ test('geometry snap accepts actual coplanar points and ignores tilted or malform
   assert.deepEqual(targets, [{ axis: 'y', coordinate: 12, label: 'Host surface' }]);
   assert.deepEqual(geometryReview.snapOffset({ min: [0, -5, 0], max: [1, 2, 1] }, 'max', targets[0]), [0, 10, 0]);
 });
+
+test('Create Family shows the template blocker near the button and clears it on approval', () => {
+  const { find, receive, select, accept } = fixture();
+  const request = select('');
+  assert.match(find('createTemplateBlocker').textContent, /Inspecting/);
+  receive({ type: 'templateMetadata', requestId: request.requestId, path: wall, capability: 'experimental',
+    error: 'The template category conflicts with the requested Doors category.' });
+  assert.equal(find('btnCreate').disabled, true);
+  assert.match(find('createTemplateBlocker').textContent, /conflicts/);
+  const accepted = select(wall);
+  accept(accepted, wall, 'native-template-approved');
+  assert.equal(find('btnCreate').disabled, false);
+  assert.equal(find('createTemplateBlocker').classList.contains('hidden'), true);
+});

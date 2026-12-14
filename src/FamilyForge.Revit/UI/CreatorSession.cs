@@ -77,6 +77,7 @@ namespace FamilyForge.Revit.UI
             public string Key;
             public string ResolvedPath;
             public string Revision;
+            public string Error;
             public double[] OriginMm;
             public JObject Result;
         }
@@ -201,7 +202,7 @@ namespace FamilyForge.Revit.UI
             var s = AppSettings.Load();
             Send("init", new
             {
-                version = typeof(CreatorSession).Assembly.GetName().Version.ToString(3),
+                version = typeof(CreatorSession).Assembly.GetName().Version is Version v ? v.ToString(v.Revision > 0 ? 4 : 3) : "",
                 revit = _uiapp.Application.VersionNumber,
                 categories = new[] { "Auto" }.Concat(Prompts.Categories),
                 settings = SettingsView(s),
@@ -1325,7 +1326,7 @@ namespace FamilyForge.Revit.UI
                 cancellation.ThrowIfCancellationRequested();
                 if (_templateInspection != inspection || _current?.Spec == null ||
                     key != TemplateReviewKey(path, policy, _units == "imperial", _current.Spec)) return;
-                if (review.Result["error"].Type == JTokenType.Null)
+                if (review.Error == null)
                 {
                     if (_templateReviews.Count >= MaxCachedTemplateReviews && !_templateReviews.ContainsKey(key))
                         _templateReviews.Remove(_templateReviews.Keys.First());
@@ -1399,7 +1400,7 @@ namespace FamilyForge.Revit.UI
 
                 return new TemplateReview
                 {
-                    Key = key, ResolvedPath = resolvedPath, Revision = metadata.ReviewRevision, OriginMm = originMm,
+                    Key = key, ResolvedPath = resolvedPath, Revision = metadata.ReviewRevision, Error = error, OriginMm = originMm,
                     Result = new JObject
                     {
                         ["path"] = resolvedPath, ["category"] = metadata.Category, ["placement"] = metadata.Placement,
