@@ -32,7 +32,7 @@ const state = {
   templateMetadataSequence: 0,
   templateReviewScene: null,
   editAnalysis: null,    // FamilyReader structured analysis of the open .rfa
-  models: {},            // provider â†’ [names]
+  models: {},            // provider → [names]
   closedGroups: new Set(),
   exploded: false,
   explodeSpacing: 100,
@@ -113,10 +113,10 @@ function onMessage(m) {
 }
 
 function onInit(m) {
-  $('versionLabel').textContent = `v${m.version} Â· Revit ${m.revit}`;
+  $('versionLabel').textContent = `v${m.version} · Revit ${m.revit}`;
   const cat = $('category');
   cat.innerHTML = '';
-  for (const c of m.categories) cat.add(new Option(c === 'Auto' ? 'Auto Â· AI picks' : c, c));
+  for (const c of m.categories) cat.add(new Option(c === 'Auto' ? 'Auto · AI picks' : c, c));
   const mep = /Fittings|Accessories/;
   cat.addEventListener('change', () => $('partTypeBox').classList.toggle('hidden', !mep.test(cat.value)));
   applySettings(m.settings);
@@ -148,12 +148,12 @@ function onEmailCodeSent(m) {
   $('authCode').focus();
 }
 
-const providerLabels = { ClaudeCode: 'Claude Code', Codex: 'ChatGPT Â· Codex', Antigravity: 'Antigravity', AnthropicApi: 'Anthropic API', OpenAiApi: 'OpenAI API' };
+const providerLabels = { ClaudeCode: 'Claude Code', Codex: 'ChatGPT · Codex', Antigravity: 'Antigravity', AnthropicApi: 'Anthropic API', OpenAiApi: 'OpenAI API' };
 
 function applySettings(s) {
   state.settings = s;
   $('providerName').textContent = providerLabels[s.provider] || s.provider;
-  $('providerModel').textContent = s.model ? 'Â· ' + s.model : '';
+  $('providerModel').textContent = s.model ? '· ' + s.model : '';
   $('standardsFolder').value = s.standardsFolder || '';
   if (!$('saveFolder').value) $('saveFolder').value = s.saveFolder || '';
   $('cutVoids').checked = !!s.cutVoids;
@@ -232,7 +232,7 @@ function syncActions() {
   info.textContent = !templateBlocked ? '' : inspection?.result?.error
     || (inspection?.cancelled ? 'Template inspection cancelled. Choose Inspect again.' :
       inspection?.result ? 'Template inspection did not approve this build. Choose Inspect again or select a different template.' :
-        'Inspecting the templateâ€¦');
+        'Inspecting the template…');
   info.title = info.textContent;
   syncPartActions();
 }
@@ -458,7 +458,7 @@ function submitGeometryOperation(operation) {
   const revision = state.result?.revision;
   if (state.busy || state.geometryEditPending || !revision || !editableBoxes(state.result?.spec, parts)) return;
   state.geometryEditPending = true;
-  $('geometryStatus').textContent = 'Applying geometry editâ€¦';
+  $('geometryStatus').textContent = 'Applying geometry edit…';
   syncActions();
   send('geometryEdit', { revision, edit: { ...operation, parts } });
 }
@@ -502,7 +502,7 @@ function updateGeometrySnapTargets(scene) {
   const select = $('geometrySnapTarget');
   const targets = state.geometrySnapTargets = templateSnapTargets(scene);
   select.replaceChildren(...targets.map((target, index) => new Option(
-    `${target.label} Â· ${target.axis.toUpperCase()} = ${Math.round(target.coordinate * 100) / 100} mm`, String(index))));
+    `${target.label} · ${target.axis.toUpperCase()} = ${Math.round(target.coordinate * 100) / 100} mm`, String(index))));
   if ($('geometryAction').value === 'snap' && !targets.length) $('geometryAction').value = 'resize';
 }
 
@@ -581,16 +581,16 @@ function onResult(m) {
 
 function renderFamilyMeta() {
   const { spec: s, build } = state.result;
-  $('familyMeta').textContent = `${state.result.targetCategory || s.builtInCategory || s.category || 'Generic Models'} Â· ${s.mode === 'complex' ? 'Complex 3D' : 'Parametric'} Â· ${s.solids.length} solids` +
-    (s.deleteElements?.length ? ` Â· ${s.deleteElements.length} deleted` : '') +
-    (s.planSymbol ? ' Â· 2D symbol' : '') +
-    (build?.template ? ` Â· ${build.template}` : '');
+  $('familyMeta').textContent = `${state.result.targetCategory || s.builtInCategory || s.category || 'Generic Models'} · ${s.mode === 'complex' ? 'Complex 3D' : 'Parametric'} · ${s.solids.length} solids` +
+    (s.deleteElements?.length ? ` · ${s.deleteElements.length} deleted` : '') +
+    (s.planSymbol ? ' · 2D symbol' : '') +
+    (build?.template ? ` · ${build.template}` : '');
 }
 
 function updateHud(scene) {
   const b = G.fitBox(scene.objects);
-  const f = v => (units() === 'imperial' ? G.formatLength(v, 'imperial') : Math.round(v).toLocaleString('en-US').replace(/,/g, 'â€‰'));
-  $('sizeHud').textContent = b.empty ? '' : `W ${f(b.size[0])}  Â·  D ${f(b.size[1])}  Â·  H ${f(b.size[2])}`;
+  const f = v => (units() === 'imperial' ? G.formatLength(v, 'imperial') : Math.round(v).toLocaleString('en-US').replace(/,/g, ' '));
+  $('sizeHud').textContent = b.empty ? '' : `W ${f(b.size[0])}  ·  D ${f(b.size[1])}  ·  H ${f(b.size[2])}`;
 }
 
 function setType(name) {
@@ -653,7 +653,7 @@ function renderSymbolCard() {
   if (!s) return;
   const ps = s.planSymbol, n = (s.symbols || []).length;
   $('symbolSummary').textContent = ps
-    ? `${n} item${n === 1 ? '' : 's'} Â· ${ps.show === 'with3d' ? 'symbol and 3D' : 'symbol only'} in plan Â· ${{ detail: 'detail item', annotation: 'generic annotation (printed size)' }[ps.as] || 'symbolic lines'}`
+    ? `${n} item${n === 1 ? '' : 's'} · ${ps.show === 'with3d' ? 'symbol and 3D' : 'symbol only'} in plan · ${{ detail: 'detail item', annotation: 'generic annotation (printed size)' }[ps.as] || 'symbolic lines'}`
     : n ? `${n} plan line${n === 1 ? '' : 's'} (swings, marks)` : 'none';
   $('symbolSettings').classList.toggle('hidden', !ps);
   if (ps) {
@@ -774,7 +774,7 @@ function niceBar(mm) { const e = Math.pow(10, Math.floor(Math.log10(mm))); retur
 
 
 
-/** Ready-made symbols (asked for with the button): thumbnails; click uses one, âœŽ opens it in the sketch. */
+/** Ready-made symbols (asked for with the button): thumbnails; click uses one, ✎ opens it in the sketch. */
 function renderSuggestions() {
   const items = state.suggestions || [];
   $('symbolSuggest').classList.toggle('hidden', !items.length);
@@ -784,9 +784,9 @@ function renderSuggestions() {
     const card = document.createElement('div');
     card.className = 'suggest-card';
     card.title = `Use ${it.name}`;
-    card.innerHTML = `${symbolsSvg(it.symbols)}<div class="nm">${esc(it.name)}</div><div class="src ${it.source === 'mine' ? 'mine' : ''}">${it.source === 'mine' ? 'My symbol' : 'Suggested'}</div><span class="edit" title="Edit in the sketch">âœŽ</span>`;
+    card.innerHTML = `${symbolsSvg(it.symbols)}<div class="nm">${esc(it.name)}</div><div class="src ${it.source === 'mine' ? 'mine' : ''}">${it.source === 'mine' ? 'My symbol' : 'Suggested'}</div><span class="edit" title="Edit in the sketch">✎</span>`;
     card.onclick = e => {
-      if (state.busy) { toast('Busy Â· try again when the AI is done.'); return; }
+      if (state.busy) { toast('Busy · try again when the AI is done.'); return; }
       if (e.target.classList.contains('edit')) {
         const map = symbolMap(it.as === 'annotation');
         sketch.open(null, (url, strokes) => {
@@ -855,7 +855,7 @@ function symbolChoice() {
 }
 
 function sendSymbol(action, extra = {}) {
-  if (state.busy) { toast('Busy Â· try again when the AI is done.'); return; }
+  if (state.busy) { toast('Busy · try again when the AI is done.'); return; }
   send('symbol', { action, ...symbolChoice(), ...extra });
 }
 
@@ -888,7 +888,7 @@ function renderParams() {
     if (!ps.length) continue;
     const head = document.createElement('button');
     head.className = 'pgroup' + (state.closedGroups.has(label) ? ' closed' : '');
-    head.innerHTML = `<span>${label} Â· ${ps.length}</span>`;
+    head.innerHTML = `<span>${label} · ${ps.length}</span>`;
     head.onclick = () => { head.classList.toggle('closed'); state.closedGroups[head.classList.contains('closed') ? 'add' : 'delete'](label); };
     const body = document.createElement('div');
     body.className = 'pbody';
@@ -903,7 +903,7 @@ function paramRow(p) {
   row.dataset.param = p.name;
   const v = currentValue(p);
   const fromTable = (state.result.spec.lookups || []).find(l => (l.columns || []).some(c => String(c).toLowerCase() === p.name.toLowerCase()));
-  const tag = p.formula ? '<span class="fx">Æ’x</span>' : fromTable ? '<span class="fx" title="From the lookup table">Table</span>' : p.instance ? '<span class="inst">Instance</span>' : '';
+  const tag = p.formula ? '<span class="fx">ƒx</span>' : fromTable ? '<span class="fx" title="From the lookup table">Table</span>' : p.instance ? '<span class="inst">Instance</span>' : '';
   row.innerHTML = `<div class="ptop"><span class="pname"><span class="rename"></span></span><span class="pval"></span>${tag}</div>`;
   const nameEl = row.querySelector('.rename');
   nameEl.textContent = p.name; nameEl.title = 'Click to rename';
@@ -924,7 +924,7 @@ function paramRow(p) {
     sw.className = 'sw pswitch' + (on ? '' : ' off'); sw.setAttribute('aria-label', p.name); sw.setAttribute('role', 'switch'); sw.setAttribute('aria-checked', String(on));
     row.querySelector('.pval').replaceWith(sw);
     sw.onclick = () => {
-      if (state.busy) { toast('Busy Â· try again when the AI is done.'); return; }
+      if (state.busy) { toast('Busy · try again when the AI is done.'); return; }
       const next = sw.classList.contains('off');
       sw.classList.toggle('off', !next); sw.setAttribute('aria-checked', String(next));
       state.overrides[p.name] = next;
@@ -947,14 +947,14 @@ function paramRow(p) {
   ctl.append(slider, box);
   row.appendChild(ctl);
   if (typeof p.min === 'number' || typeof p.max === 'number') {
-    const unit = p.kind === 'angle' ? 'Â°' : p.kind === 'length' ? (units() === 'imperial' ? '"' : ' mm') : '';
-    const f = x => (typeof x === 'number' ? round(toDisplay(p, x)) + unit : 'â€¦');
-    const hint = document.createElement('div'); hint.className = 'pformula'; hint.textContent = `Safe range ${f(p.min)} â€“ ${f(p.max)}`;
+    const unit = p.kind === 'angle' ? '°' : p.kind === 'length' ? (units() === 'imperial' ? '"' : ' mm') : '';
+    const f = x => (typeof x === 'number' ? round(toDisplay(p, x)) + unit : '…');
+    const hint = document.createElement('div'); hint.className = 'pformula'; hint.textContent = `Safe range ${f(p.min)} – ${f(p.max)}`;
     row.appendChild(hint);
   }
   if (keyOf) {
     const hint = document.createElement('div'); hint.className = 'pformula';
-    hint.textContent = `Sizes ${Object.keys(keyOf.rows || {}).join(', ')} Â· drives ${(keyOf.columns || []).join(', ')}`;
+    hint.textContent = `Sizes ${Object.keys(keyOf.rows || {}).join(', ')} · drives ${(keyOf.columns || []).join(', ')}`;
     row.appendChild(hint);
   }
   paintFill(slider);
@@ -992,13 +992,13 @@ function liveUpdate() {
       if (el && scene.values[p.name] !== undefined) el.textContent = G.formatValue(p, scene.values[p.name], units());
     }
     document.querySelectorAll('.prow').forEach(r => r.classList.toggle('bad', scene.errors.length > 0 && r.dataset.param in state.overrides));
-    $('statusLine').textContent = scene.errors.length ? `This value breaks the family: ${scene.errors[0]}` : 'Live preview Â· release to keep the value';
+    $('statusLine').textContent = scene.errors.length ? `This value breaks the family: ${scene.errors[0]}` : 'Live preview · release to keep the value';
   });
 }
 
 function commit(p, mm) {
   if (!isFinite(mm)) return;
-  if (state.busy) { toast('Busy Â· try again when the AI is done.'); return; }
+  if (state.busy) { toast('Busy · try again when the AI is done.'); return; }
   send('setParam', { type: state.typeName, name: p.name, value: mm });
 }
 
@@ -1018,13 +1018,13 @@ function renderConnectors() {
     const domain = String(c.domain || 'duct').toLowerCase();
     const title = { duct: 'Duct', pipe: 'Pipe', electrical: 'Electrical', cabletray: 'Cable tray', conduit: 'Conduit' }[domain] || domain;
     const sys = c.label || (c.system ? String(c.system).replace(/([a-z])([A-Z])/g, '$1 $2') : '');
-    const size = r.diameter ? `Ã˜ ${Math.round(r.diameter)}` : r.width ? `${Math.round(r.width)} Ã— ${Math.round(r.height)}` : '';
+    const size = r.diameter ? `Ø ${Math.round(r.diameter)}` : r.width ? `${Math.round(r.width)} × ${Math.round(r.height)}` : '';
     const params = [c.diameter, c.width, c.height].filter(v => typeof v === 'string' && isNaN(Number(v)));
     const row = document.createElement('div'); row.className = 'mrow';
     row.innerHTML = '<span class="swatch round"></span><div class="mtext"><span></span><small></small></div>';
     row.querySelector('.swatch').style.background = CONNECTOR_COLORS[domain] || '#378ADD';
-    row.querySelector('.mtext span').textContent = sys ? `${title} Â· ${sys}` : title;
-    row.querySelector('small').textContent = [size, params.join(', '), typeof c.direction === 'string' ? `faces ${c.direction}` : c.direction ? 'faces along its end' : ''].filter(Boolean).join(' Â· ');
+    row.querySelector('.mtext span').textContent = sys ? `${title} · ${sys}` : title;
+    row.querySelector('small').textContent = [size, params.join(', '), typeof c.direction === 'string' ? `faces ${c.direction}` : c.direction ? 'faces along its end' : ''].filter(Boolean).join(' · ');
     list.appendChild(row);
   });
 }
@@ -1042,7 +1042,7 @@ function renderMaterials() {
     const n = row.querySelector('.rename'); n.textContent = m.name; n.title = 'Click to rename';
     n.onclick = () => renamePrompt('renameMaterial', m.name);
     const u = use[m.name] || [];
-    row.querySelector('small').textContent = `${m.param ? m.param + ' Â· ' : ''}${u.length > 3 ? u.slice(0, 3).join(', ') + ` +${u.length - 3}` : u.join(', ') || 'unused'}`;
+    row.querySelector('small').textContent = `${m.param ? m.param + ' · ' : ''}${u.length > 3 ? u.slice(0, 3).join(', ') + ` +${u.length - 3}` : u.join(', ') || 'unused'}`;
     list.appendChild(row);
   }
 }
@@ -1119,7 +1119,7 @@ function renderQuestions() {
           const on = opt === ALL_MANUAL_OPTION ? allManual : (!allManual && picked.has(opt));
           btn.classList.toggle('on', on);
           const mark = btn.querySelector('.qcheck');
-          if (mark) mark.textContent = on ? 'âœ“ ' : '+ ';
+          if (mark) mark.textContent = on ? '✓ ' : '+ ';
         }
         const extraText = !other.classList.contains('hidden') ? other.value.trim() : '';
         let answer = '';
@@ -1153,7 +1153,7 @@ function renderQuestions() {
       }
       const ob = document.createElement('button');
       ob.dataset.other = '1';
-      ob.textContent = '+ Customâ€¦';
+      ob.textContent = '+ Custom…';
       ob.onclick = () => {
         const open = other.classList.toggle('hidden');
         ob.classList.toggle('on', !open);
@@ -1181,7 +1181,7 @@ function renderQuestions() {
     }
     const ob = document.createElement('button');
     ob.dataset.other = '1';
-    ob.textContent = 'Otherâ€¦';
+    ob.textContent = 'Other…';
     ob.onclick = () => { other.classList.remove('hidden'); other.focus(); pick(ob, other.value.trim()); };
     opts.appendChild(ob);
     other.oninput = () => { state.answers[q.id] = { id: q.id, question: q.question, answer: other.value.trim() }; };
@@ -1234,7 +1234,7 @@ function renderChanges() {
   note.classList.toggle('hidden', !met);
   if (met) {
     note.className = 'request-note ' + (r.requestMet ? 'ok' : 'bad');
-    note.textContent = (r.requestMet ? 'âœ“ ' : 'âš  ') + (r.requestNote || (r.requestMet ? 'Matches your request.' : "Doesn't fully match your request."));
+    note.textContent = (r.requestMet ? '✓ ' : '⚠ ') + (r.requestNote || (r.requestMet ? 'Matches your request.' : "Doesn't fully match your request."));
   }
 }
 
@@ -1250,23 +1250,23 @@ function renderSizeCheck(scene) {
   $('sizeBadge').classList.toggle('hidden', !bad);
   $('sizeCount').textContent = bad ? '' : `${rows.length} match`;
   if (bad && !state.sizeFoldTouched) $('sizeFold').open = true;
-  const f = (v, r) => (v === null || v === undefined ? 'â€“' : /\.count$/i.test(r.measure || '') ? String(v) : G.formatLength(v, units()));
+  const f = (v, r) => (v === null || v === undefined ? '–' : /\.count$/i.test(r.measure || '') ? String(v) : G.formatLength(v, units()));
   $('sizeTable').innerHTML = `<colgroup><col style="width:40%"><col><col><col style="width:22px"></colgroup>
     <tr><th>Dimension</th><th style="text-align:right">Drawing</th><th style="text-align:right">Family</th><th></th></tr>` +
     rows.map(r => `<tr class="${r.ok ? '' : 'bad'}" title="${esc(r.measure)}"><td>${esc(r.label)}${r.note ? `<small>${esc(r.note)}</small>` : ''}</td>
-      <td class="num">${f(r.drawing, r)}</td><td class="num">${f(r.family, r)}</td><td class="st ${r.ok ? 'ok' : 'bad'}">${r.ok ? 'âœ“' : 'âš '}</td></tr>`).join('');
+      <td class="num">${f(r.drawing, r)}</td><td class="num">${f(r.family, r)}</td><td class="st ${r.ok ? 'ok' : 'bad'}">${r.ok ? '✓' : '⚠'}</td></tr>`).join('');
   $('sizeHint').textContent = bad ? 'Change with AI can fix the mismatches.' : '';
 }
 
 function renderChecks() {
   if (!state.result) return;
   const b = state.result.build, c = state.result.checks, r = state.review;
-  const size = c.overallSize ? c.overallSize.map(v => G.formatLength(v, units())).join(' Ã— ') : 'â€“';
+  const size = c.overallSize ? c.overallSize.map(v => G.formatLength(v, units())).join(' × ') : '–';
   $('buildFacts').innerHTML = b
-    ? `<b>Revit</b><span style="color:var(${b.ok ? '--ok' : '--err'})">${b.ok ? 'Built' : 'Failed'} Â· ${(b.fileBytes / 1048576).toFixed(2)} MB</span>
-       <b>Overall</b><span>${size}</span><b>Forms</b><span>${b.formCount}${state.result.spec.mode === 'parametric' ? ` Â· ${b.lockedFaces} faces locked` : ''}</span>
+    ? `<b>Revit</b><span style="color:var(${b.ok ? '--ok' : '--err'})">${b.ok ? 'Built' : 'Failed'} · ${(b.fileBytes / 1048576).toFixed(2)} MB</span>
+       <b>Overall</b><span>${size}</span><b>Forms</b><span>${b.formCount}${state.result.spec.mode === 'parametric' ? ` · ${b.lockedFaces} faces locked` : ''}</span>
        <b>Types</b><span>${b.typeCount}</span><b>Template</b><span>${esc(b.template || '')}</span>`
-    : `<b>Revit</b><span>Preview only Â· not built yet</span><b>Overall</b><span>${size}</span>
+    : `<b>Revit</b><span>Preview only · not built yet</span><b>Overall</b><span>${size}</span>
        <b>Solids</b><span>${c.solidCount}</span><b>Types</b><span>${c.typeCount}</span><b>Params</b><span>${c.parameterCount} (${c.formulaCount} formulas)</span>`;
   const bb = b || { errors: [], warnings: [], passed: [] };
   const list = (cls, title, items) => items && items.length ? `<div class="${cls}"><h4>${title}</h4><ul>${items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></div>` : '';
@@ -1275,7 +1275,7 @@ function renderChecks() {
     (bb.errors?.length ? '<div class="gap-top"><button type="button" class="ghost-btn sm accent" id="btnReportBuildErr">Send error to support</button></div>' : '') +
     (r ? list('note', 'Could be better', r.issues) : '') +
     list('note', 'Notes', [...(c.notes || []), ...(bb.warnings || [])]) +
-    (bb.toCut?.length ? list('cut', 'To cut in Revit Â· Modify â†’ Cut Geometry', bb.toCut) : '') +
+    (bb.toCut?.length ? list('cut', 'To cut in Revit · Modify → Cut Geometry', bb.toCut) : '') +
     (r ? list('', 'Good', r.good) : '') +
     list('', 'Passed', [...(c.passed || []), ...(bb.passed || [])]);
   const repBtn = $('btnReportBuildErr');
@@ -1298,7 +1298,7 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 function onTemplates(m) {
   state.templates = m;
   if (m.active) {
-    $('activeInfo').textContent = `Open in Revit: ${m.active}` + (m.activeForms ? ` Â· already has ${m.activeForms} forms` : '');
+    $('activeInfo').textContent = `Open in Revit: ${m.active}` + (m.activeForms ? ` · already has ${m.activeForms} forms` : '');
   } else {
     $('activeInfo').textContent = 'No family is open in Revit. Open a family template to build into it.';
     if ($('biActive').checked) $('biTemplate').checked = true;
@@ -1318,7 +1318,7 @@ function renderTemplateOptions(allowRemembered = false) {
     && ['supported', 'experimental'].includes(t.capability));
   const path = state.templateChoice ?? (remembered ? remembered.path : '');
   const previousPath = sel.value;
-  const automatic = new Option(kind ? `Automatic Â· ${kind}` : 'Automatic Â· default for the category', '');
+  const automatic = new Option(kind ? `Automatic · ${kind}` : 'Automatic · default for the category', '');
   sel.replaceChildren(automatic);
   for (const t of templates) sel.add(templateOption(t));
   if (path && !templates.some(t => sameTemplatePath(t.path, path))) {
@@ -1331,7 +1331,7 @@ function renderTemplateOptions(allowRemembered = false) {
 }
 
 function templateOption(t) {
-  const label = [t.name, t.folder, t.placement, t.capability || 'Inspection pending'].filter(Boolean).join(' Â· ');
+  const label = [t.name, t.folder, t.placement, t.capability || 'Inspection pending'].filter(Boolean).join(' · ');
   const option = new Option(label, t.path);
   option.title = t.path;
   return option;
@@ -1446,9 +1446,9 @@ function syncBuildInto() {
   if (result) {
     const name = result.path?.split(/[\\/]/).pop() || template?.name;
     hint.textContent = [name, result.category, result.placement, result.capability, result.error]
-      .filter(Boolean).join(' Â· ');
+      .filter(Boolean).join(' · ');
   } else {
-    hint.textContent = cancelled ? 'Template inspection cancelled.' : 'Inspecting templateâ€¦';
+    hint.textContent = cancelled ? 'Template inspection cancelled.' : 'Inspecting template…';
   }
   const button = $('templateInspectionCancel');
   button.textContent = result || cancelled ? 'Inspect again' : 'Cancel inspection';
@@ -1518,9 +1518,9 @@ function renderHistory() {
       text.style.minWidth = '0';
       const n = document.createElement('div'); n.className = 'n'; n.textContent = h.name;
       const d = document.createElement('div'); d.className = 'd';
-      d.textContent = `${h.category || ''} Â· ${new Date(h.savedAt).toLocaleDateString()}`;
+      d.textContent = `${h.category || ''} · ${new Date(h.savedAt).toLocaleDateString()}`;
       text.append(n, d);
-      const x = document.createElement('button'); x.className = 'x'; x.textContent = 'âœ•'; x.title = 'Remove from history';
+      const x = document.createElement('button'); x.className = 'x'; x.textContent = '✕'; x.title = 'Remove from history';
       x.onclick = e => { e.stopPropagation(); if (confirm(`Remove "${h.name}" from history? The .rfa file is not deleted.`)) send('deleteHistory', { id: h.id }); };
       card.append(img, text, x);
       card.onclick = () => send('openHistory', { id: h.id });
@@ -1572,7 +1572,7 @@ function renderThumbs(listEl, refs, countEl) {
   refs.forEach((r, i) => {
     const d = document.createElement('div'); d.className = 'thumb'; d.title = r.name;
     const img = document.createElement('img'); img.src = r.dataUrl; d.appendChild(img);
-    const x = document.createElement('button'); x.textContent = 'âœ•'; x.title = 'Remove';
+    const x = document.createElement('button'); x.textContent = '✕'; x.title = 'Remove';
     x.onclick = () => { refs.splice(i, 1); renderThumbs(listEl, refs, countEl); };
     d.appendChild(x); listEl.appendChild(d);
   });
@@ -1795,8 +1795,8 @@ function openSettings() {
   $('setCodexPath').value = s.codexPath || '';
   $('setAntigravityPath').value = s.antigravityPath || '';
   $('setAnthropicKey').value = ''; $('setOpenAiKey').value = '';
-  $('anthropicKeyState').textContent = s.hasAnthropicKey ? 'Â· saved' : 'Â· not set';
-  $('openAiKeyState').textContent = s.hasOpenAiKey ? 'Â· saved' : 'Â· not set';
+  $('anthropicKeyState').textContent = s.hasAnthropicKey ? '· saved' : '· not set';
+  $('openAiKeyState').textContent = s.hasOpenAiKey ? '· saved' : '· not set';
   $('setTimeout').value = s.timeoutMinutes || 10;
   const th = document.querySelector(`input[name=setTheme][value=${s.theme || 'dark'}]`); if (th) th.checked = true;
   $('checkResult').textContent = '';
@@ -1812,7 +1812,7 @@ function showProviderFields() {
 }
 
 function requestModels() {
-  $('modelsHint').textContent = 'Asking the provider for its modelsâ€¦';
+  $('modelsHint').textContent = 'Asking the provider for its models…';
   send('listModels', { provider: $('setProvider').value });
 }
 
@@ -1833,7 +1833,7 @@ function renderModelSelect(current) {
   sel.add(new Option('Provider default', ''));
   for (const id of models) sel.add(new Option(id, id));
   if (current && !models.includes(current)) sel.add(new Option(current, current));
-  sel.add(new Option('Customâ€¦', '__custom'));
+  sel.add(new Option('Custom…', '__custom'));
   sel.value = current || '';
   $('setModel').classList.add('hidden');
 }
@@ -1928,8 +1928,8 @@ function wire() {
   $('btnCheck').onclick = () => { send('saveSettings', { settings: collectSettings() }); send('checkProvider'); };
   $('btnCheckAccess').onclick = () => send('checkEmailAccess');
   $('btnSignOutEmail').onclick = () => { $('settingsModal').classList.add('hidden'); send('signOutEmail'); };
-  $('btnAuthSendCode').onclick = () => { $('authStatusMsg').textContent = 'Sending codeâ€¦'; send('requestEmailCode', { email: $('authEmail').value }); };
-  $('btnAuthVerify').onclick = () => { $('authStatusMsg').textContent = 'Verifyingâ€¦'; send('verifyEmailCode', { email: $('authEmail').value, code: $('authCode').value }); };
+  $('btnAuthSendCode').onclick = () => { $('authStatusMsg').textContent = 'Sending code…'; send('requestEmailCode', { email: $('authEmail').value }); };
+  $('btnAuthVerify').onclick = () => { $('authStatusMsg').textContent = 'Verifying…'; send('verifyEmailCode', { email: $('authEmail').value, code: $('authCode').value }); };
   $('btnActivity').onclick = () => send('openActivity');
   document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => {
     b.closest('.modal, .drawer-scrim').classList.add('hidden');
@@ -2009,13 +2009,13 @@ function wire() {
   $('btnSymbolSuggest').onclick = () => { if (!state.busy) send('suggestSymbols', { as: suggestAs(), more: false }); };
   $('btnSymbolMore').onclick = () => { if (!state.busy) send('suggestSymbols', { as: suggestAs(), more: true }); };
   $('btnSymbolSave').onclick = () => {
-    if (state.busy) { toast('Busy Â· try again when the AI is done.'); return; }
-    const guess = String(state.result?.spec?.name || '').replace(/\s*[-â€“].*$/, '').trim();
+    if (state.busy) { toast('Busy · try again when the AI is done.'); return; }
+    const guess = String(state.result?.spec?.name || '').replace(/\s*[-–].*$/, '').trim();
     const name = prompt('Save the symbol as (families whose description has these words will use it):', guess);
     if (name && name.trim()) send('saveSymbol', { name: name.trim() });
   };
   document.querySelectorAll('input[name=cardShow], input[name=cardAs]').forEach(r => r.addEventListener('change', () => {
-    if (state.busy) { toast('Busy Â· try again when the AI is done.'); renderSymbolCard(); return; }
+    if (state.busy) { toast('Busy · try again when the AI is done.'); renderSymbolCard(); return; }
     send('symbol', {
       action: 'settings',
       show: document.querySelector('input[name=cardShow]:checked')?.value || 'only',
@@ -2033,8 +2033,8 @@ function wire() {
   $('reportIssueModal').addEventListener('click', e => { if (e.target === $('reportIssueModal')) $('reportIssueModal').classList.add('hidden'); });
   $('btnSendReport').onclick = () => {
     $('btnSendReport').disabled = true;
-    $('btnSendReport').textContent = 'Sendingâ€¦';
-    $('reportStatusMsg').textContent = 'Sending report to supportâ€¦';
+    $('btnSendReport').textContent = 'Sending…';
+    $('reportStatusMsg').textContent = 'Sending report to support…';
     send('reportIssue', {
       errorSummary: $('reportErrorText').value.trim(),
       userNote: $('reportUserNote').value.trim(),
@@ -2088,7 +2088,7 @@ function wire() {
   // refine: one check on request, then one fix pass
   $('btnRefine').onclick = () => {
     $('refineBox').classList.remove('hidden'); $('refineBox').open = true;
-    $('refineHint').textContent = 'Checking the current JSON specâ€¦';
+    $('refineHint').textContent = 'Checking the current JSON spec…';
     $('refineList').innerHTML = ''; $('refineNotes').value = '';
     $('btnRefineFix').disabled = true;
     send('refine');
@@ -2123,7 +2123,7 @@ function wire() {
   $('batchStart').onclick = () => {
     const lines = batchLines();
     if (!lines.length) { toast('Write at least one family, one per line.'); return; }
-    if (state.busy) { toast('Busy â€” wait or press Stop.'); return; }
+    if (state.busy) { toast('Busy — wait or press Stop.'); return; }
     state.batch = { items: lines.map(d => ({ desc: d, status: 'wait' })), running: true };
     $('batchModal').classList.add('hidden');
     renderBatch(); batchNext();
@@ -2167,12 +2167,12 @@ send('ready');
 /** Refine's check result: strengths, then each mismatch with a tick box (all ticked to start). */
 function onRefineResult(m) {
   const list = $('refineList'); list.innerHTML = '';
-  for (const g of m.good || []) { const li = document.createElement('li'); li.className = 'ok'; li.textContent = 'âœ“ ' + g; list.appendChild(li); }
+  for (const g of m.good || []) { const li = document.createElement('li'); li.className = 'ok'; li.textContent = '✓ ' + g; list.appendChild(li); }
   for (const t of m.issues || []) {
     const li = document.createElement('li'); li.className = 'warn';
     const lab = document.createElement('label'), cb = document.createElement('input');
     cb.type = 'checkbox'; cb.checked = true; cb.dataset.issue = t;
-    lab.append(cb, ' âš  ' + t); li.appendChild(lab); list.appendChild(li);
+    lab.append(cb, ' ⚠ ' + t); li.appendChild(lab); list.appendChild(li);
   }
   const n = (m.issues || []).length;
   $('refineBadge').textContent = n; $('refineBadge').classList.toggle('hidden', n === 0);
@@ -2189,7 +2189,7 @@ function renderExamples() {
     const row = document.createElement('div'); row.className = 'example-row';
     const t = document.createElement('div'); t.style.minWidth = '0';
     const n = document.createElement('div'); n.className = 'n'; n.textContent = x.name;
-    const d = document.createElement('div'); d.className = 'd'; d.textContent = `${x.category || ''} Â· ${x.mode || ''} Â· ${new Date(x.saved).toLocaleDateString()}`;
+    const d = document.createElement('div'); d.className = 'd'; d.textContent = `${x.category || ''} · ${x.mode || ''} · ${new Date(x.saved).toLocaleDateString()}`;
     t.append(n, d);
     const del = document.createElement('button'); del.className = 'ghost-btn sm'; del.textContent = 'Remove';
     del.onclick = () => { if (confirm(`Stop learning from "${x.name}"?`)) send('deleteExample', { name: x.name }); };
@@ -2204,7 +2204,7 @@ function onRevitSize(m) {
   const f = v => units() === 'imperial' ? G.formatLength(v, 'imperial') : `${Math.round(v * 10) / 10} mm`;
   for (const it of m.items || []) {
     const li = document.createElement('li'); li.className = it.ok ? 'ok' : 'bad';
-    li.textContent = it.ok ? `âœ“ ${it.name} ${f(it.revit)} matches` : `âœ• ${it.name} ${f(it.revit)} in Revit, preview says ${f(it.preview)}`;
+    li.textContent = it.ok ? `✓ ${it.name} ${f(it.revit)} matches` : `✕ ${it.name} ${f(it.revit)} in Revit, preview says ${f(it.preview)}`;
     list.appendChild(li);
   }
   $('revitSizeHint').textContent = m.ok ? `Type "${m.type || ''}" as built in Revit.` : 'Press Refine and add a note about the size that differs, or fix it in Revit.';
@@ -2225,8 +2225,8 @@ function renderTypeTable() {
   const t = parseTypeTable($('typeTableText').value), el = $('typeTablePreview');
   if (!t) { el.innerHTML = $('typeTableText').value.trim() ? '<p class="hint">Needs a header row and at least one type row.</p>' : ''; return; }
   const rows = t.rows.slice(0, 8);
-  el.innerHTML = `<p class="hint">${t.rows.length} type(s) Â· ${t.head.length - 1} parameter(s)</p><table><tr>${t.head.map(h => `<th>${esc(h)}</th>`).join('')}</tr>` +
-    rows.map(r => `<tr>${t.head.map((_, i) => `<td>${esc(r[i] || '')}</td>`).join('')}</tr>`).join('') + '</table>' + (t.rows.length > 8 ? '<p class="hint">â€¦</p>' : '');
+  el.innerHTML = `<p class="hint">${t.rows.length} type(s) · ${t.head.length - 1} parameter(s)</p><table><tr>${t.head.map(h => `<th>${esc(h)}</th>`).join('')}</tr>` +
+    rows.map(r => `<tr>${t.head.map((_, i) => `<td>${esc(r[i] || '')}</td>`).join('')}</tr>`).join('') + '</table>' + (t.rows.length > 8 ? '<p class="hint">…</p>' : '');
 }
 
 // ---------------------------------------------------------------- batch from list
@@ -2272,12 +2272,12 @@ function renderBatch() {
   const el = $('batchList'); el.innerHTML = '';
   b.items.forEach((x, i) => {
     const li = document.createElement('li'); li.className = x.status;
-    const mark = { wait: 'â—‹', run: 'â—Œ', ok: 'âœ“', error: 'âœ•' }[x.status];
+    const mark = { wait: '○', run: '◌', ok: '✓', error: '✕' }[x.status];
     li.textContent = `${mark} ${i + 1}. ${x.name || x.desc}`;
     if (x.status === 'error') li.title = x.msg || '';
     if (x.status === 'ok') {
       li.title = 'Open this one to review and create it';
-      li.onclick = () => { if (state.busy) { toast('Busy â€” wait for the batch to finish this one.'); return; } send('loadSpec', { json: JSON.stringify(x.spec), description: x.desc }); state.created = false; syncActions(); };
+      li.onclick = () => { if (state.busy) { toast('Busy — wait for the batch to finish this one.'); return; } send('loadSpec', { json: JSON.stringify(x.spec), description: x.desc }); state.created = false; syncActions(); };
     }
     el.appendChild(li);
   });
@@ -2315,8 +2315,8 @@ function syncDescribePrompt() {
     $('description').placeholder = 'e.g. Change Width to 1500 mm, add formula Depth = Width / 2, replace solid #1234 with a filleted extrusion, add a 25 mm pipe connector on the right face, or update the 2D plan symbol.';
   } else {
     $('describeTitle').textContent = 'Select an existing family first';
-    $('describeLead').textContent = 'Press "Open .rfaâ€¦" or switch to an open family in Revit and press "Analyse active family". FamilyForge will analyse its geometry, parameters and behaviour first, then ask what things need to update.';
-    $('description').placeholder = 'Select or open an .rfa above first â€” once analysed, tell FamilyForge what things need to update.';
+    $('describeLead').textContent = 'Press "Open .rfa…" or switch to an open family in Revit and press "Analyse active family". FamilyForge will analyse its geometry, parameters and behaviour first, then ask what things need to update.';
+    $('description').placeholder = 'Select or open an .rfa above first — once analysed, tell FamilyForge what things need to update.';
   }
 }
 
@@ -2334,7 +2334,7 @@ function onFamilyAnalyzed(a) {
 function renderEditAnalysis(a) {
   if (!a) return;
   $('analysisName').textContent = a.title || a.name || '';
-  const sz = a.overallSize ? ` Â· ${Math.round(a.overallSize[0])} Ã— ${Math.round(a.overallSize[1])} Ã— ${Math.round(a.overallSize[2])} mm` : '';
+  const sz = a.overallSize ? ` · ${Math.round(a.overallSize[0])} × ${Math.round(a.overallSize[1])} × ${Math.round(a.overallSize[2])} mm` : '';
   $('analysisSub').textContent = `${a.category || 'Family'}${sz}`;
 
   const tagsEl = $('analysisTags'); tagsEl.innerHTML = '';
@@ -2347,10 +2347,10 @@ function renderEditAnalysis(a) {
 
   const c = a.counts || {};
   const stats = [
-    `${c.solids || 0} solid${c.solids === 1 ? '' : 's'}${c.voids ? ` Â· ${c.voids} void${c.voids === 1 ? '' : 's'}` : ''}`,
+    `${c.solids || 0} solid${c.solids === 1 ? '' : 's'}${c.voids ? ` · ${c.voids} void${c.voids === 1 ? '' : 's'}` : ''}`,
     `${c.params || 0} param${c.params === 1 ? '' : 's'}${c.formulas ? ` (${c.formulas} fx)` : ''}`,
     `${c.types || 0} type${c.types === 1 ? '' : 's'}`,
-    `${c.planes || 0} plane${c.planes === 1 ? '' : 's'} Â· ${c.labelledDims || 0} dim${c.labelledDims === 1 ? '' : 's'}${c.equalities ? ` Â· ${c.equalities} EQ` : ''}`,
+    `${c.planes || 0} plane${c.planes === 1 ? '' : 's'} · ${c.labelledDims || 0} dim${c.labelledDims === 1 ? '' : 's'}${c.equalities ? ` · ${c.equalities} EQ` : ''}`,
   ];
   if (c.arrays) stats.push(`${c.arrays} array${c.arrays === 1 ? '' : 's'}`);
   if (c.connectors) stats.push(`${c.connectors} connector${c.connectors === 1 ? '' : 's'}`);
@@ -2384,8 +2384,8 @@ function renderEditAnalysis(a) {
   };
 
   const geomRows = (a.geometry || []).map(g => {
-    const extras = [g.size, g.subcategory ? `[${g.subcategory}]` : '', g.material || '', g.visibility || ''].filter(Boolean).join(' Â· ');
-    return { head: `#${g.id} ${g.isVoid ? 'Void ' : ''}${g.kind}`, sub: extras ? 'Â· ' + extras : '' };
+    const extras = [g.size, g.subcategory ? `[${g.subcategory}]` : '', g.material || '', g.visibility || ''].filter(Boolean).join(' · ');
+    return { head: `#${g.id} ${g.isVoid ? 'Void ' : ''}${g.kind}`, sub: extras ? '· ' + extras : '' };
   });
   fillList($('analysisGeom'), geomRows, 'No 3D solid/void forms in this family.');
 
@@ -2396,7 +2396,7 @@ function renderEditAnalysis(a) {
   for (const p of (a.parameters || [])) {
     const scope = p.instance ? 'inst' : 'type';
     const valOrFx = p.formula ? `= ${p.formula} (${p.value})` : p.value;
-    paramRows.push({ head: p.name, sub: `(${p.kind}, ${scope}) Â· ${valOrFx}` });
+    paramRows.push({ head: p.name, sub: `(${p.kind}, ${scope}) · ${valOrFx}` });
   }
   fillList($('analysisParams'), paramRows, 'No custom parameters.');
 
@@ -2410,7 +2410,7 @@ function renderEditAnalysis(a) {
 
 function updateEditBar() {
   const t = state.editAnalysis?.title || state.templates?.active;
-  $('editTarget').textContent = t || 'none open â€” press Open .rfaâ€¦ or Analyse active family';
+  $('editTarget').textContent = t || 'none open — press Open .rfa… or Analyse active family';
 }
 
 function startEdit(extra = {}) {
