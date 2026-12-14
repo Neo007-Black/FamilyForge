@@ -225,6 +225,13 @@ input[type=range]:active::-webkit-slider-thumb { transform: scale(1.25); cursor:
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 12px; padding: 4px 0 6px; }
 .facts b { font-weight: 400; color: var(--muted); }
 .facts .wide { grid-column: span 2; }
+.template-layer-toggles { flex-wrap: wrap; }
+.template-layer-control { display: grid; grid-template-columns: 1fr minmax(74px, 100px); align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; }
+.template-layer-control input { width: 100%; }
+.template-scene-facts { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; margin: 8px 0 0; font-size: 11px; color: var(--muted); }
+.template-scene-facts:empty { display: none; }
+.template-scene-facts dd { margin: 0; overflow-wrap: anywhere; text-align: right; }
+.template-label { color: var(--text); letter-spacing: 0; }
 .checks { font-size: 12px; line-height: 1.55; }
 .checks h4 { margin: 10px 0 3px; font-weight: 400; font-size: 10.5px; letter-spacing: 1.5px; text-transform: uppercase; color: var(--muted); }
 .checks ul { margin: 0; padding-left: 16px; color: var(--soft); }

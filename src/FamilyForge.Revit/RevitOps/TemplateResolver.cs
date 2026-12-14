@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Threading;
 using Autodesk.Revit.ApplicationServices;
 using Autodesk.Revit.DB;
 using FamilyForge.Core.Spec;
@@ -22,6 +24,7 @@ namespace FamilyForge.Revit.RevitOps
         public string NativePlacement { get; set; }
         public string Capability { get; set; }
         public string RevitVersion { get; set; }
+        public string ReviewRevision { get; set; }
     }
 
     /// <summary>Opens and validates templates on the Revit dispatcher. Cached values hold no Revit objects.</summary>
@@ -83,6 +86,15 @@ namespace FamilyForge.Revit.RevitOps
             var file = new FileInfo(path);
             if (!file.Exists) return null;
             return $"1:{version}:{file.Length}:{file.LastWriteTimeUtc.Ticks}";
+        }
+
+        internal static string ReviewRevision(string path, string version)
+        {
+            string quick = Revision(path, version);
+            if (quick == null) return null;
+            using (var stream = File.OpenRead(path))
+            using (var sha = SHA256.Create())
+                return $"scene{TemplateSceneReader.Schema}:{quick}:{BitConverter.ToString(sha.ComputeHash(stream))}";
         }
 
         public static TemplateMetadata Cached(string path, string version)
@@ -188,6 +200,27 @@ namespace FamilyForge.Revit.RevitOps
             }
         }
 
+        internal static Document OpenReviewed(Application app, string path, out TemplateMetadata metadata, string expectedRevision = null)
+        {
+            path = CanonicalPath(path);
+            string revision = ReviewRevision(path, app.VersionNumber);
+            if (revision == null || expectedRevision != null && expectedRevision != revision)
+                throw new InvalidOperationException("The reviewed template file changed. Inspect it again before building.");
+            var document = Open(app, path, out metadata);
+            try
+            {
+                if (revision != ReviewRevision(path, app.VersionNumber))
+                    throw new InvalidOperationException("The template file changed while Revit opened it. Inspect it again.");
+                metadata.ReviewRevision = revision;
+                return document;
+            }
+            catch
+            {
+                Close(document);
+                throw;
+            }
+        }
+
         public static void Close(Document document)
         {
             if (document != null && document.IsValidObject && !document.Close(false))
@@ -233,11 +266,69 @@ namespace FamilyForge.Revit.RevitOps
             return target;
         }
 
+        internal static ReferencePlane PlacementSidePlane(Document doc, FamilySpec spec, IEnumerable<ReferencePlane> planes)
+        {
+            if (spec.EditExisting || TwoD.Is2D(spec)) return null;
+            bool hasWall = new FilteredElementCollector(doc).OfClass(typeof(Wall)).Any();
+            if (!hasWall && !string.Equals(spec.TemplateKind, "wall based", StringComparison.OrdinalIgnoreCase)) return null;
+            return planes.FirstOrDefault(plane =>
+                       string.Equals(plane.Name?.Trim(), BuiltInPlanes.PlacementSide, StringComparison.OrdinalIgnoreCase))
+                   ?? planes.Where(plane => Math.Abs(Math.Abs(plane.Normal.Y) - 1) < 1e-6 && U.ToMm(plane.BubbleEnd.Y) < -1.0)
+                       .OrderBy(plane => plane.BubbleEnd.Y).FirstOrDefault();
+        }
+
+        internal static XYZ BuildOrigin(Document doc, FamilySpec spec, TemplateMetadata metadata)
+        {
+            if (spec.EditExisting || TwoD.Is2D(spec)) return XYZ.Zero;
+            var planes = new FilteredElementCollector(doc).OfClass(typeof(ReferencePlane)).Cast<ReferencePlane>().ToArray();
+            var namedPlanes = planes.Where(plane => !string.IsNullOrEmpty(plane.Name))
+                .GroupBy(plane => plane.Name, StringComparer.OrdinalIgnoreCase).Select(group => group.First()).ToArray();
+            string placement = metadata.Placement;
+            if (placement != "wall based" && placement != "floor based" && placement != "ceiling based" &&
+                placement != "roof based" && placement != "face based")
+            {
+                var legacyPlane = PlacementSidePlane(doc, spec, namedPlanes);
+                return legacyPlane == null ? XYZ.Zero : new XYZ(0, legacyPlane.BubbleEnd.Y, 0);
+            }
+
+            var originPlanes = planes.Where(plane =>
+                plane.get_Parameter(BuiltInParameter.DATUM_PLANE_DEFINES_ORIGIN)?.AsInteger() == 1).ToArray();
+            double x = OriginCoordinate(originPlanes, 0);
+            double y = OriginCoordinate(originPlanes, 1);
+            double z = OriginCoordinate(originPlanes, 2);
+            if (placement == "wall based")
+            {
+                var placementSide = namedPlanes.FirstOrDefault(plane => Math.Abs(Math.Abs(plane.Normal.Y) - 1) < 1e-6 &&
+                    string.Equals(plane.Name.Trim(), BuiltInPlanes.PlacementSide, StringComparison.OrdinalIgnoreCase));
+                if (placementSide != null) y = placementSide.BubbleEnd.Y;
+                else
+                {
+                    // For a single straight template wall parallel to X, the -Y face is the placement side.
+                    var walls = new FilteredElementCollector(doc).OfClass(typeof(Wall)).Cast<Wall>().Take(2).ToArray();
+                    if (walls.Length == 1 && walls[0].Location is LocationCurve location && location.Curve is Line line &&
+                        Math.Abs(Math.Abs(line.Direction.X) - 1) < 1e-6 && walls[0].WallType.Kind == WallKind.Basic)
+                    {
+                        var bounds = walls[0].get_BoundingBox(null);
+                        if (bounds != null && bounds.Transform.IsIdentity) y = bounds.Min.Y;
+                    }
+                }
+            }
+            return new XYZ(x, y, z);
+        }
+
+        private static double OriginCoordinate(IEnumerable<ReferencePlane> planes, int axis)
+        {
+            var matches = planes.Where(plane => Math.Abs(Math.Abs(plane.Normal[axis]) - 1) < 1e-6)
+                .Select(plane => plane.BubbleEnd[axis]).ToArray();
+            return matches.Length > 0 && matches.All(value => Math.Abs(value - matches[0]) < 1e-6) ? matches[0] : 0;
+        }
+
         public static Document OpenForBuild(Application app, FamilySpec spec, BuiltInCategory target, BuildOptions options,
-            List<string> warnings, out string selectedPath, out TemplateMetadata metadata)
+            List<string> warnings, out string selectedPath, out TemplateMetadata metadata, bool inspect = false,
+            CancellationToken cancellation = default)
         {
             bool automatic = string.IsNullOrEmpty(options.TemplatePath);
-            string placement = RequiredPlacement(spec, target, automatic);
+            string placement = RequiredPlacement(spec, target, automatic || options.ReviewedTemplateWasAutomatic);
             bool generic = options.AllowGenericTemplateFallback && AllowsGeneric(target, placement);
             var paths = automatic ? Candidates(app, target, placement, options.Imperial, generic)
                 : new IReadOnlyList<string>[] { new[] { CanonicalPath(options.TemplatePath) } };
@@ -245,11 +336,18 @@ namespace FamilyForge.Revit.RevitOps
             metadata = null;
             foreach (var group in paths)
             {
+                cancellation.ThrowIfCancellationRequested();
                 if (group.Count > 1)
                     throw new InvalidOperationException($"Multiple template candidates have equal priority. Choose one under Build into → Template: {string.Join(", ", group.Select(Path.GetFileName))}.");
                 string path = group[0];
+                string reviewedRevision = options.ReviewedTemplateRevision;
                 Document doc;
-                try { doc = Open(app, path, out metadata); }
+                try
+                {
+                    doc = inspect || reviewedRevision != null
+                        ? OpenReviewed(app, path, out metadata, reviewedRevision)
+                        : Open(app, path, out metadata);
+                }
                 catch (Exception e)
                 {
                     string message = $"Revit {app.VersionNumber} could not open template '{Path.GetFileName(path)}': {e.Message}";
@@ -257,19 +355,30 @@ namespace FamilyForge.Revit.RevitOps
                     warnings.Add(message);
                     continue;
                 }
-                string error = CompatibilityError(metadata, target, placement, options.CategoryPolicy, generic, spec.BuiltInCategory != null);
-                if (error != null)
+                bool keep = false;
+                try
                 {
-                    Close(doc);
-                    if (!automatic) throw new InvalidOperationException(error);
-                    warnings.Add($"Skipped '{Path.GetFileName(path)}'. {error}");
-                    continue;
+                    cancellation.ThrowIfCancellationRequested();
+                    string error = CompatibilityError(metadata, target, placement, options.CategoryPolicy, generic, spec.BuiltInCategory != null);
+                    if (error == null && inspect && options.CategoryPolicy == TemplateCategoryPolicy.Target)
+                    {
+                        try { CheckCategory(doc, target, metadata, app.VersionNumber); }
+                        catch (Exception e) { error = $"Revit rejected category '{target}' with this template. {e.Message}"; }
+                    }
+                    if (error != null)
+                    {
+                        if (!automatic) throw new InvalidOperationException(error);
+                        warnings.Add($"Skipped '{Path.GetFileName(path)}'. {error}");
+                        continue;
+                    }
+                    if (metadata.BuiltInCategory == nameof(BuiltInCategory.OST_GenericModel) && target != BuiltInCategory.OST_GenericModel)
+                        warnings.Add($"Using '{Path.GetFileName(path)}' as the compatible generic template for {Categories.DisplayName(target)}.");
+                    if (metadata.Capability == "experimental") warnings.Add("This native template combination is experimental. Validate it in a disposable Revit project.");
+                    selectedPath = path;
+                    keep = true;
+                    return doc;
                 }
-                if (metadata.BuiltInCategory == nameof(BuiltInCategory.OST_GenericModel) && target != BuiltInCategory.OST_GenericModel)
-                    warnings.Add($"Using '{Path.GetFileName(path)}' as the compatible generic template for {Categories.DisplayName(target)}.");
-                if (metadata.Capability == "experimental") warnings.Add("This native template combination is experimental. Validate it in a disposable Revit project.");
-                selectedPath = path;
-                return doc;
+                finally { if (!keep) Close(doc); }
             }
             string details = warnings.Count > 0 ? " " + warnings[warnings.Count - 1] : "";
             throw new InvalidOperationException($"No compatible {placement} template for '{target}' was found in Revit {app.VersionNumber}. Select an installed or custom .rft under Build into → Template.{details}");

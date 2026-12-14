@@ -21,6 +21,9 @@ namespace FamilyForge.Revit.RevitOps
         public bool ExportImage { get; set; } = true;
         /// <summary>Build from this .rft instead of the category default.</summary>
         public string TemplatePath { get; set; }
+        internal string ReviewedTemplateRevision { get; set; }
+        internal bool ReviewedTemplateWasAutomatic { get; set; }
+        internal double[] ReviewedOriginMm { get; set; }
         /// <summary>Build into this open family document (the user's own template); it is never closed.</summary>
         public Document TargetDocument { get; set; }
         public TemplateCategoryPolicy CategoryPolicy { get; set; }
@@ -77,8 +80,7 @@ namespace FamilyForge.Revit.RevitOps
         private readonly Dictionary<string, List<GenericForm>> _copyForms = new Dictionary<string, List<GenericForm>>(StringComparer.OrdinalIgnoreCase);
         private SpecResolver _res;
         private double[] _extMin = { -500, -500, 0 }, _extMax = { 500, 500, 1000 };
-        private double _wallYShiftMm;
-        private ReferencePlane _placementSidePlane;
+        private double[] _templateOriginMm = new double[3];
         private bool _ownsDoc = true;
         private readonly Dictionary<string, ReferencePlane> _templatePlanes = new Dictionary<string, ReferencePlane>(StringComparer.OrdinalIgnoreCase);
         /// <summary>The ReferencePlane behind each spec plane name (for fresh references after regeneration).</summary>
@@ -96,7 +98,10 @@ namespace FamilyForge.Revit.RevitOps
         private double ShortTolFt => Math.Max(_app != null ? _app.ShortCurveTolerance * 1.15 : 0.00295, U.Mm(0.9));
 
         private double ShiftedOffset(string planeName, int axis) =>
-            _res.PlaneOffset(planeName) + (axis == 1 ? _wallYShiftMm : 0.0);
+            _res.PlaneOffset(planeName) + _templateOriginMm[axis];
+
+        private XYZ AtTemplatePoint(double[] point) =>
+            U.P(point[0] + _templateOriginMm[0], point[1] + _templateOriginMm[1], point[2] + _templateOriginMm[2]);
 
         public FamilyBuilder(Application app, FamilySpec spec, BuildOptions opt)
         {
@@ -202,7 +207,7 @@ namespace FamilyForge.Revit.RevitOps
                             DeleteExistingTypes();
                             DeleteExistingParameters();
                         }
-                        FindViews();
+                        FindViews(templateMetadata);
                         if (_ownsDoc)
                         {
                             if (_opt.CategoryPolicy == TemplateCategoryPolicy.Target) SetCategory(target);
@@ -225,7 +230,7 @@ namespace FamilyForge.Revit.RevitOps
                         if (_spec.Mode == SpecModes.Parametric)
                         {
                             _doc.Regenerate();
-                            CreatePlanes();
+                            CreatePlanes(_opt.ReviewedOriginMm != null && templateMetadata?.Placement == "wall based");
                             _doc.Regenerate();
                             foreach (var kv in _planeElems) _planeRefs[kv.Key] = kv.Value.GetReference();
                             CreateDimensions();
@@ -551,8 +556,8 @@ namespace FamilyForge.Revit.RevitOps
                             FamilyInstance firstInst = null;
                             foreach (var (atMm, rotDeg) in asArray ? spots.Take(1) : spots)
                             {
-                            var shiftedMm = new[] { atMm[0], atMm[1] + _wallYShiftMm, atMm[2] };
-                            XYZ at = U.P(shiftedMm[0], shiftedMm[1], shiftedMm[2]);
+                            var shiftedMm = new[] { atMm[0] + _templateOriginMm[0], atMm[1] + _templateOriginMm[1], atMm[2] + _templateOriginMm[2] };
+                            XYZ at = AtTemplatePoint(atMm);
                             FamilyInstance inst;
                             if (pl.Along != null) inst = PlaceLineBased(n.Id, pl, shiftedMm, symbol);
                             else try { inst = _doc.FamilyCreate.NewFamilyInstance(at, symbol, Autodesk.Revit.DB.Structure.StructuralType.NonStructural); }
@@ -760,7 +765,7 @@ namespace FamilyForge.Revit.RevitOps
             for (int i = 0; i < 3; i++) { _extMin[i] = solids.Min(s => s.Min[i]); _extMax[i] = solids.Max(s => s.Max[i]); }
         }
 
-        private void FindViews()
+        private void FindViews(TemplateMetadata templateMetadata)
         {
             var views = new FilteredElementCollector(_doc).OfClass(typeof(View)).Cast<View>().Where(x => !x.IsTemplate).ToList();
             _plan = views.OfType<ViewPlan>().FirstOrDefault(x => x.ViewType == ViewType.FloorPlan) ?? views.OfType<ViewPlan>().FirstOrDefault();
@@ -790,35 +795,35 @@ namespace FamilyForge.Revit.RevitOps
             {
                 try { if (d.FamilyLabel != null) _labelledParams.Add(d.FamilyLabel.Definition.Name); } catch { }
             }
-            var level = new FilteredElementCollector(_doc).OfClass(typeof(Level)).Cast<Level>().OrderBy(l => Math.Abs(l.Elevation)).FirstOrDefault();
-            if (level != null) _planeRefs[BuiltInPlanes.RefLevel] = level.GetPlaneReference();
-
-            if (!_spec.EditExisting && !TwoD.Is2D(_spec))
+            var placementSidePlane = TemplateResolver.PlacementSidePlane(_doc, _spec, _templatePlanes.Values);
+            var origin = _opt.ReviewedOriginMm != null
+                ? TemplateResolver.BuildOrigin(_doc, _spec, templateMetadata)
+                : new XYZ(0, placementSidePlane?.BubbleEnd.Y ?? 0, 0);
+            _templateOriginMm = new[] { U.ToMm(origin.X), U.ToMm(origin.Y), U.ToMm(origin.Z) };
+            if (_opt.ReviewedOriginMm != null && _templateOriginMm.Where((value, axis) =>
+                    Math.Abs(value - _opt.ReviewedOriginMm[axis]) > 1e-6).Any())
+                throw new InvalidOperationException("The template origin changed since Review. Inspect the template again before building.");
+            for (int axis = 0; axis < 3; axis++)
             {
-                bool hasWall = new FilteredElementCollector(_doc).OfClass(typeof(Wall)).Any();
-                bool isWallBased = hasWall || string.Equals(_spec.TemplateKind, "wall based", StringComparison.OrdinalIgnoreCase);
-                if (isWallBased)
-                {
-                    _placementSidePlane = _templatePlanes.Values.FirstOrDefault(rp =>
-                        string.Equals(rp.Name?.Trim(), BuiltInPlanes.PlacementSide, StringComparison.OrdinalIgnoreCase))
-                        ?? _templatePlanes.Values
-                            .Where(rp => Math.Abs(Math.Abs(rp.Normal.Y) - 1) < 1e-6 && U.ToMm(rp.BubbleEnd.Y) < -1.0)
-                            .OrderBy(rp => rp.BubbleEnd.Y)
-                            .FirstOrDefault();
-                    if (_placementSidePlane != null)
-                    {
-                        _wallYShiftMm = U.ToMm(_placementSidePlane.BubbleEnd.Y);
-                        _extMin[1] += _wallYShiftMm;
-                        _extMax[1] += _wallYShiftMm;
-                        var psRef = _placementSidePlane.GetReference();
-                        _planeRefs[BuiltInPlanes.PlacementSide] = psRef;
-                        _planeElems[BuiltInPlanes.PlacementSide] = _placementSidePlane;
-                        _planeRefs[BuiltInPlanes.CenterFB] = psRef;
-                        _planeElems[BuiltInPlanes.CenterFB] = _placementSidePlane;
-                        _rep.Passed.Add($"Wall-based family anchored to '{_placementSidePlane.Name}' (Y = {_wallYShiftMm:0.#} mm).");
-                    }
-                }
+                _extMin[axis] += _templateOriginMm[axis];
+                _extMax[axis] += _templateOriginMm[axis];
             }
+            var level = new FilteredElementCollector(_doc).OfClass(typeof(Level)).Cast<Level>()
+                .OrderBy(l => Math.Abs(l.ProjectElevation - origin.Z)).FirstOrDefault();
+            if (level != null && (origin.Z == 0 || Math.Abs(level.ProjectElevation - origin.Z) < 1e-6))
+                _planeRefs[BuiltInPlanes.RefLevel] = level.GetPlaneReference();
+
+            if (placementSidePlane != null && Math.Abs(placementSidePlane.BubbleEnd.Y - origin.Y) < 1e-6)
+            {
+                var psRef = placementSidePlane.GetReference();
+                _planeRefs[BuiltInPlanes.PlacementSide] = psRef;
+                _planeElems[BuiltInPlanes.PlacementSide] = placementSidePlane;
+                _planeRefs[BuiltInPlanes.CenterFB] = psRef;
+                _planeElems[BuiltInPlanes.CenterFB] = placementSidePlane;
+                _rep.Passed.Add($"Wall-based family anchored to '{placementSidePlane.Name}' (Y = {_templateOriginMm[1]:0.#} mm).");
+            }
+            if (_opt.ReviewedOriginMm != null && !origin.IsAlmostEqualTo(XYZ.Zero))
+                _rep.Passed.Add($"Used the reviewed template origin (X {_templateOriginMm[0]:0.#}, Y {_templateOriginMm[1]:0.#}, Z {_templateOriginMm[2]:0.#} mm).");
         }
 
         private void SetCategory(BuiltInCategory target)
@@ -1044,11 +1049,19 @@ namespace FamilyForge.Revit.RevitOps
 
         // ------------------------------------------------------------------ planes and dimensions
 
-        private void CreatePlanes()
+        private void CreatePlanes(bool reviewedWall)
         {
             double len = Math.Max(_extMax[0] - _extMin[0], Math.Max(_extMax[1] - _extMin[1], _extMax[2] - _extMin[2])) / 2 + 600;
             EnsureCenterPlane(BuiltInPlanes.CenterLR, 0, len);
             EnsureCenterPlane(BuiltInPlanes.CenterFB, 1, len);
+            if (reviewedWall && _planeRefs.TryGetValue(BuiltInPlanes.CenterFB, out var wallReference))
+            {
+                _planeRefs[BuiltInPlanes.PlacementSide] = wallReference;
+                if (_planeElems.TryGetValue(BuiltInPlanes.CenterFB, out var wallPlane))
+                    _planeElems[BuiltInPlanes.PlacementSide] = wallPlane;
+            }
+            if (Math.Abs(_templateOriginMm[2]) > 1e-6 && !_planeRefs.ContainsKey(BuiltInPlanes.RefLevel))
+                EnsureCenterPlane(BuiltInPlanes.RefLevel, 2, len);
             foreach (var p in _spec.Planes)
             {
                 int axis = SpecResolver.AxisIndex(p.Axis);
@@ -1082,15 +1095,15 @@ namespace FamilyForge.Revit.RevitOps
             }
         }
 
-        /// <summary>
-        /// Some templates (Casework, Door, Window…) have no "Center (Left/Right)" or "Center (Front/Back)" plane.
-        /// Use the template's plane that lies there under another name (e.g. "Back" at y = 0), otherwise create the centre plane.
-        /// </summary>
+        /// <summary>Bind design datums to the reviewed origin without moving the template's own datums.</summary>
         private void EnsureCenterPlane(string name, int axis, double len)
         {
-            if (_planeRefs.ContainsKey(name)) return;
-            var match = _templatePlanes.Values.FirstOrDefault(rp =>
-                Math.Abs(Math.Abs(rp.Normal[axis]) - 1) < 1e-6 && Math.Abs(U.ToMm(rp.BubbleEnd[axis])) < 0.5);
+            double offset = _templateOriginMm[axis];
+            if (_planeRefs.ContainsKey(name) && (Math.Abs(offset) < 1e-6 ||
+                _planeElems.TryGetValue(name, out var current) && OnDatum(current))) return;
+            bool OnDatum(ReferencePlane plane) =>
+                Math.Abs(Math.Abs(plane.Normal[axis]) - 1) < 1e-6 && Math.Abs(U.ToMm(plane.BubbleEnd[axis]) - offset) < 0.5;
+            var match = _templatePlanes.Values.FirstOrDefault(OnDatum);
             if (match != null)
             {
                 _planeRefs[name] = match.GetReference();
@@ -1098,15 +1111,19 @@ namespace FamilyForge.Revit.RevitOps
                 _rep.Passed.Add($"Used the template's plane '{match.Name}' as '{name}'.");
                 return;
             }
-            var created = axis == 0
-                ? _doc.FamilyCreate.NewReferencePlane(U.P(0, len, 0), U.P(0, -len, 0), XYZ.BasisZ, _plan)
-                : _doc.FamilyCreate.NewReferencePlane(U.P(-len, 0, 0), U.P(len, 0, 0), XYZ.BasisZ, _plan);
-            created.Name = name;
+            ReferencePlane created;
+            switch (axis)
+            {
+                case 0: created = _doc.FamilyCreate.NewReferencePlane(U.P(offset, len, 0), U.P(offset, -len, 0), XYZ.BasisZ, _plan); break;
+                case 1: created = _doc.FamilyCreate.NewReferencePlane(U.P(-len, offset, 0), U.P(len, offset, 0), XYZ.BasisZ, _plan); break;
+                default: created = _doc.FamilyCreate.NewReferencePlane(U.P(-len, 0, offset), U.P(len, 0, offset), XYZ.BasisY, _front); break;
+            }
+            created.Name = _templatePlanes.ContainsKey(name) ? UniquePlaneName("FF " + name) : name;
             _planeRefs[name] = created.GetReference();
-            _templatePlanes[name] = created;
+            _templatePlanes[created.Name] = created;
             _planeElems[name] = created;
             SetIsReference(created, name);
-            _rep.Passed.Add($"The template has no '{name}' plane, so one was added.");
+            _rep.Passed.Add($"Added '{created.Name}' for the design datum '{name}'.");
         }
 
         private string UniquePlaneName(string baseName)
@@ -1258,7 +1275,8 @@ namespace FamilyForge.Revit.RevitOps
                 List<ResolvedSolid> copies;
                 try { copies = _res.ResolveAll(s); }
                 catch (Exception e) { _rep.Warnings.Add($"Solid '{s.Id}' was skipped: {e.Message}"); continue; }
-                if (Math.Abs(_wallYShiftMm) > 1e-6) foreach (var cp in copies) cp.Translate(0, _wallYShiftMm, 0);
+                if (_templateOriginMm.Any(value => Math.Abs(value) > 1e-6))
+                    foreach (var copy in copies) copy.Translate(_templateOriginMm[0], _templateOriginMm[1], _templateOriginMm[2]);
                 if (copies.Count > 1 && !s.IsVoid && s.Rotate == null && (s.Kind == SolidKinds.Box || s.Kind == SolidKinds.Cylinder))
                 {
                     var batch = TryNativeCopies(copies);
@@ -2025,12 +2043,12 @@ namespace FamilyForge.Revit.RevitOps
         }
 
         /// <summary>A filled circle (two half arcs) or pie (arc and the two radii), exact.</summary>
-        private static CurveLoop RegionLoop(FamilyForge.Core.Spec.ResolvedSymbol y, double shortTolFt = 0.00295, double yShiftMm = 0) =>
-            y.Sector ? CurveLoop.Create(SectorCurves(y, yShiftMm)) : Loop(y.Points.Select(p => U.P(p[0], p[1] + yShiftMm, 0)).ToList(), shortTolFt);
+        private static CurveLoop RegionLoop(FamilyForge.Core.Spec.ResolvedSymbol y, double shortTolFt = 0.00295, double xShiftMm = 0, double yShiftMm = 0) =>
+            y.Sector ? CurveLoop.Create(SectorCurves(y, xShiftMm, yShiftMm)) : Loop(y.Points.Select(p => U.P(p[0] + xShiftMm, p[1] + yShiftMm, 0)).ToList(), shortTolFt);
 
-        private static List<Curve> SectorCurves(FamilyForge.Core.Spec.ResolvedSymbol y, double yShiftMm = 0)
+        private static List<Curve> SectorCurves(FamilyForge.Core.Spec.ResolvedSymbol y, double xShiftMm = 0, double yShiftMm = 0)
         {
-            var c = U.P(y.Center[0], y.Center[1] + yShiftMm, 0);
+            var c = U.P(y.Center[0] + xShiftMm, y.Center[1] + yShiftMm, 0);
             double r = U.Mm(y.Radius), a0 = y.A0 * Math.PI / 180, a1 = y.A1 * Math.PI / 180;
             var list = new List<Curve>();
             if (y.A1 - y.A0 >= 359.999)
@@ -2545,7 +2563,7 @@ namespace FamilyForge.Revit.RevitOps
             if (axis < 0) return false;
             double at = U.ToMm(axis == 0 ? a.X : a.Y);
             var plane = _spec.Planes.FirstOrDefault(p => p.Axis == "xyz"[axis].ToString() && Math.Abs(ShiftedOffset(p.Name, axis) - at) < 0.5);
-            string name = plane?.Name ?? (Math.Abs(at - (axis == 1 ? _wallYShiftMm : 0)) < 0.5 ? (axis == 0 ? BuiltInPlanes.CenterLR : BuiltInPlanes.CenterFB) : null);
+            string name = plane?.Name ?? (Math.Abs(at - _templateOriginMm[axis]) < 0.5 ? (axis == 0 ? BuiltInPlanes.CenterLR : BuiltInPlanes.CenterFB) : null);
             if (name == null) return false;
             try { _doc.FamilyCreate.NewAlignment(view, PlaneRef(name), dc.GeometryCurve.Reference).IsLocked = true; return true; }
             catch { return false; }
@@ -2606,7 +2624,7 @@ namespace FamilyForge.Revit.RevitOps
                 string label = $"Connector '{c.Id ?? c.Domain}'";
                 try
                 {
-                    var at = U.P(c.At[0], c.At[1] + _wallYShiftMm, c.At[2]);
+                    var at = AtTemplatePoint(c.At);
                     var dir = new XYZ(c.Dir[0], c.Dir[1], c.Dir[2]);
                     var candidateElems = _forms.Where(f => !f.spec.IsVoid).Select(f => (Element)f.form).ToList();
                     if (_spec.EditExisting || _opt.TargetDocument != null)
@@ -2910,7 +2928,7 @@ namespace FamilyForge.Revit.RevitOps
         {
             var (ax, center, stepDeg) = _res.CircularRepeatParams(rep, owner);
             XYZ axisDir = ax == 0 ? XYZ.BasisX : ax == 1 ? XYZ.BasisY : XYZ.BasisZ;
-            XYZ centerPt = U.P(center[0], center[1] + _wallYShiftMm, center[2]);
+            XYZ centerPt = AtTemplatePoint(center);
             var axisLine = Line.CreateBound(centerPt, centerPt + axisDir);
             double totalDeg = rep.Angle == null || rep.Angle.Type == JTokenType.Null ? 360.0 : _res.Eval(rep.Angle, false);
             bool fullCircle = Math.Abs(Math.Abs(totalDeg) - 360.0) < 1e-6;
@@ -3050,17 +3068,17 @@ namespace FamilyForge.Revit.RevitOps
                         _rep.Warnings.Add($"{label}: masking regions need Revit 2024 or later; skipped.");
                         continue;
 #else
-                        var region = FilledRegion.CreateMaskingRegion(_doc, sp, new List<CurveLoop> { RegionLoop(y, ShortTolFt, _wallYShiftMm) });
+                        var region = FilledRegion.CreateMaskingRegion(_doc, sp, new List<CurveLoop> { RegionLoop(y, ShortTolFt, _templateOriginMm[0], _templateOriginMm[1]) });
                         SymbolVisibility(region, y, label);
                         drawn++;
                         continue;
 #endif
                     }
                     var curves = new List<Curve>();
-                    if (y.Sector) curves.AddRange(SectorCurves(y, _wallYShiftMm));   // a filled circle or pie drawn as its outline
+                    if (y.Sector) curves.AddRange(SectorCurves(y, _templateOriginMm[0], _templateOriginMm[1]));   // a filled circle or pie drawn as its outline
                     else if (y.Kind == "arc")
                     {
-                        var c = U.P(y.Center[0], y.Center[1] + _wallYShiftMm, 0);
+                        var c = U.P(y.Center[0] + _templateOriginMm[0], y.Center[1] + _templateOriginMm[1], 0);
                         double r = U.Mm(y.Radius), a0 = y.A0 * Math.PI / 180, a1 = y.A1 * Math.PI / 180;
                         if (y.A1 - y.A0 >= 359.999) { curves.Add(Arc.Create(c, r, 0, Math.PI, XYZ.BasisX, XYZ.BasisY)); curves.Add(Arc.Create(c, r, Math.PI, 2 * Math.PI, XYZ.BasisX, XYZ.BasisY)); }
                         else curves.Add(Arc.Create(c, r, a0, a1, XYZ.BasisX, XYZ.BasisY));
@@ -3070,8 +3088,8 @@ namespace FamilyForge.Revit.RevitOps
                         int n = y.Points.Count;
                         for (int k = 1; k < n + (y.Closed ? 1 : 0); k++)
                         {
-                            XYZ p0 = U.P(y.Points[k - 1][0], y.Points[k - 1][1] + _wallYShiftMm, 0);
-                            XYZ p1 = U.P(y.Points[k % n][0], y.Points[k % n][1] + _wallYShiftMm, 0);
+                            XYZ p0 = U.P(y.Points[k - 1][0] + _templateOriginMm[0], y.Points[k - 1][1] + _templateOriginMm[1], 0);
+                            XYZ p1 = U.P(y.Points[k % n][0] + _templateOriginMm[0], y.Points[k % n][1] + _templateOriginMm[1], 0);
                             if (p0.DistanceTo(p1) >= ShortTolFt) curves.Add(Line.CreateBound(p0, p1));
                         }
                     }

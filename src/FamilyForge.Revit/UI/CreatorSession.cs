@@ -7,6 +7,8 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Document = Autodesk.Revit.DB.Document;
+using XYZ = Autodesk.Revit.DB.XYZ;
 using Autodesk.Revit.UI;
 using FamilyForge.Core.AI;
 using FamilyForge.Core.Generation;
@@ -34,7 +36,12 @@ namespace FamilyForge.Revit.UI
         private readonly HashSet<string> _pickedTemplates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private HashSet<string> _installedTemplates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private int _templateInventoryRequest;
-        private int _templateMetadataRequest;
+        private const int MaxCachedTemplateReviews = 12;
+        private readonly Dictionary<string, TemplateReview> _templateReviews = new Dictionary<string, TemplateReview>(StringComparer.Ordinal);
+        private CancellationTokenSource _templateInspection;
+        private string _templateInspectionId;
+        private TemplateReview _reviewedTemplate;
+        private string _reviewToken;
         private readonly Stopwatch _clock = new Stopwatch();
         /// <summary>Edit existing .rfa: the open family being added to (its title and file), or null for a new family.</summary>
         private string _editTitle, _editPath;
@@ -63,12 +70,25 @@ namespace FamilyForge.Revit.UI
             public string ChangeRequest;    // the user's words for that change
         }
 
+        private sealed class TemplateReview
+        {
+            public string Key;
+            public string ResolvedPath;
+            public string Revision;
+            public double[] OriginMm;
+            public JObject Result;
+        }
+
         public CreatorSession(UIApplication uiapp, FamilyCreatorWindow window, Action<string> post)
         {
             _uiapp = uiapp; _window = window; _post = post;
         }
 
-        public void Dispose() { try { _cts?.Cancel(); } catch { } }
+        public void Dispose()
+        {
+            _cts?.Cancel();
+            CancelTemplateInspection();
+        }
 
         // ------------------------------------------------------------------ messaging
 
@@ -124,6 +144,9 @@ namespace FamilyForge.Revit.UI
                     case "listModels": await ListModelsAsync((string)m["provider"]); break;
                     case "templateInfo": await TemplateInfoAsync(); break;
                     case "inspectTemplateMetadata": await InspectTemplateMetadataAsync(m); break;
+                    case "cancelTemplateInspection":
+                        if ((string)m["requestId"] == _templateInspectionId) CancelTemplateInspection();
+                        break;
                     case "browseTemplate": BrowseTemplate(); break;
                     case "openHistory": OpenHistory((string)m["id"]); break;
                     case "deleteHistory": _historyStore.Delete((string)m["id"] ?? ""); SendHistory(); break;
@@ -995,12 +1018,22 @@ namespace FamilyForge.Revit.UI
             var policy = ReadTemplatePolicy(intoActive ? null : (string)m["categoryPolicy"], templatePath);
 
             var spec = draft.Spec;
-            string templateName = templatePath != null ? Path.GetFileName(templatePath)
-                : spec.TemplateKind != null ? $"the {spec.TemplateKind} template" : "the default template";
+            bool imperial = _units == "imperial";
+            TemplateReview review = null;
+            if (!intoActive)
+            {
+                string context = TemplateReviewKey(templatePath, policy, imperial, spec);
+                if (_reviewedTemplate?.Key != context || string.IsNullOrEmpty(_reviewToken) || (string)m["reviewToken"] != _reviewToken)
+                    throw new InvalidOperationException("Inspect the selected template in Review before creating the family.");
+                review = _reviewedTemplate;
+            }
+            string templateName = review == null ? null : Path.GetFileName(review.ResolvedPath);
             var opt = new BuildOptions
             {
-                Imperial = _units == "imperial", SimplifiedPlan = _simplifiedPlan, SaveFolder = folder, FileName = name,
-                ExportImage = false, TemplatePath = templatePath, CutVoids = settings.CutVoids, CategoryPolicy = policy,
+                Imperial = imperial, SimplifiedPlan = _simplifiedPlan, SaveFolder = folder, FileName = name,
+                ExportImage = false, TemplatePath = review?.ResolvedPath, CutVoids = settings.CutVoids, CategoryPolicy = policy,
+                ReviewedTemplateRevision = review?.Revision, ReviewedTemplateWasAutomatic = templatePath == null,
+                ReviewedOriginMm = review?.OriginMm,
             };
             Step("Preparing geometry and checking family types…");
             var builder = await Task.Run(() =>
@@ -1011,6 +1044,8 @@ namespace FamilyForge.Revit.UI
             }, cancellation);
             cancellation.ThrowIfCancellationRequested();
             if (_current != draft) throw new InvalidOperationException("The draft changed while preparing the family. Create it again from the current draft.");
+            if (!intoActive && (_reviewedTemplate != review || (string)m["reviewToken"] != _reviewToken))
+                throw new InvalidOperationException("The template selection changed while preparing the family. Create it again from Review.");
             Step((intoActive ? "Building into the open family" : $"Building from {templateName}")
                 + "… Revit may be busy while creating geometry.");
             var build = await App.Dispatcher.InvokeAsync(app =>
@@ -1130,7 +1165,11 @@ namespace FamilyForge.Revit.UI
             });
             var installed = await Task.Run(() => TemplateResolver.Inventory(info.root, info.version));
             if (request != _templateInventoryRequest) return;
-            _installedTemplates = new HashSet<string>(installed, StringComparer.OrdinalIgnoreCase);
+            if (!_installedTemplates.SetEquals(installed))
+            {
+                _templateReviews.Clear();
+                _installedTemplates = new HashSet<string>(installed, StringComparer.OrdinalIgnoreCase);
+            }
             var paths = installed.Concat(_pickedTemplates).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var templates = await App.Dispatcher.InvokeAsync(_ => paths.Select(path =>
             {
@@ -1161,49 +1200,136 @@ namespace FamilyForge.Revit.UI
             throw new InvalidOperationException("Choose a valid template category policy.");
         }
 
+        private static string TemplateReviewKey(string path, TemplateCategoryPolicy policy, bool imperial, FamilySpec spec) =>
+            new JArray(path?.ToUpperInvariant(), policy.ToString(), imperial, spec.Category, spec.BuiltInCategory,
+                spec.TemplateKind, spec.FamilyKind, spec.EditExisting).ToString(Formatting.None);
+
+        private void CancelTemplateInspection()
+        {
+            _reviewedTemplate = null;
+            _reviewToken = null;
+            _templateInspectionId = null;
+            _templateInspection?.Cancel();
+            _templateInspection = null;
+        }
+
         private async Task InspectTemplateMetadataAsync(JObject message)
         {
-            int request = ++_templateMetadataRequest;
+            if (message["requestId"]?.Type != JTokenType.String) return;
             string requestId = (string)message["requestId"];
-            if (string.IsNullOrEmpty(requestId) || requestId.Length > 80) return;
+            if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 80) return;
+            CancelTemplateInspection();
+            var inspection = new CancellationTokenSource();
+            _templateInspection = inspection;
+            _templateInspectionId = requestId;
+            var cancellation = inspection.Token;
             try
             {
-                string path = RequireKnownTemplate((string)message["path"]);
+                if (message["path"] != null && message["path"].Type != JTokenType.Null && message["path"].Type != JTokenType.String)
+                    throw new InvalidOperationException("Select an installed or custom .rft.");
+                string path = (string)message["path"];
+                path = string.IsNullOrEmpty(path) ? null : RequireKnownTemplate(path);
                 var policy = ReadTemplatePolicy((string)message["categoryPolicy"], path);
                 var spec = _current?.Spec?.Clone();
-                var result = await App.Dispatcher.InvokeAsync(app =>
+                if (spec == null) throw new InvalidOperationException("Open or generate a family design before inspecting a template.");
+                bool imperial = _units == "imperial";
+                string key = TemplateReviewKey(path, policy, imperial, spec);
+
+                // Give quick selection changes a chance to cancel before queuing native document work.
+                await Task.Delay(100, cancellation);
+                _templateReviews.TryGetValue(key, out var cached);
+                var elapsed = Stopwatch.StartNew();
+                var review = await App.Dispatcher.InvokeAsync(app =>
+                    ReadTemplateReview(app.Application, path, policy, imperial, key, spec, cached, cancellation));
+                elapsed.Stop();
+                cancellation.ThrowIfCancellationRequested();
+                if (_templateInspection != inspection || _current?.Spec == null ||
+                    key != TemplateReviewKey(path, policy, _units == "imperial", _current.Spec)) return;
+                if (review.Result["error"].Type == JTokenType.Null)
                 {
-                    var application = app.Application;
-                    var metadata = TemplateResolver.Cached(path, application.VersionNumber);
-                    Autodesk.Revit.DB.Document temporary = null;
-                    string error = null;
-                    try
-                    {
-                        if (metadata == null) temporary = TemplateResolver.Open(application, path, out metadata);
-                        if (spec != null)
-                        {
-                            var target = TemplateResolver.TargetCategory(spec);
-                            string placement = TemplateResolver.RequiredPlacement(spec, target, automatic: false);
-                            error = TemplateResolver.CompatibilityError(metadata, target, placement, policy,
-                                TemplateResolver.AllowsGeneric(target, placement), spec.BuiltInCategory != null);
-                            if (error == null && policy == TemplateCategoryPolicy.Target && metadata.BuiltInCategory != target.ToString())
-                            {
-                                if (temporary == null) temporary = TemplateResolver.Open(application, path, out metadata);
-                                try { TemplateResolver.CheckCategory(temporary, target, metadata, application.VersionNumber); }
-                                catch (Exception e) { error = $"Revit rejected category '{target}' with this template. {e.Message}"; }
-                            }
-                        }
-                        return new { requestId, path, category = metadata.Category, placement = metadata.Placement,
-                            capability = metadata.Capability, version = metadata.RevitVersion, error };
-                    }
-                    finally { TemplateResolver.Close(temporary); }
-                });
-                if (request == _templateMetadataRequest) Send("templateMetadata", result);
+                    if (_templateReviews.Count >= MaxCachedTemplateReviews && !_templateReviews.ContainsKey(key))
+                        _templateReviews.Remove(_templateReviews.Keys.First());
+                    _templateReviews[key] = review;
+                    _reviewedTemplate = review;
+                    _reviewToken = Guid.NewGuid().ToString("N");
+                }
+                var response = (JObject)review.Result.DeepClone();
+                response["requestId"] = requestId;
+                response["reviewToken"] = _reviewToken;
+                response["cacheHit"] = ReferenceEquals(review, cached);
+                response["elapsedMs"] = elapsed.ElapsedMilliseconds;
+                Send("templateMetadata", response);
             }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             catch (Exception e)
             {
-                if (request == _templateMetadataRequest) Send("templateMetadata", new { requestId, capability = "unavailable", error = e.Message });
+                if (_templateInspection == inspection)
+                    Send("templateMetadata", new { requestId, capability = "unavailable", error = e.Message });
             }
+            finally
+            {
+                if (_templateInspection == inspection) { _templateInspection = null; _templateInspectionId = null; }
+                inspection.Dispose();
+            }
+        }
+
+        private static TemplateReview ReadTemplateReview(Autodesk.Revit.ApplicationServices.Application application,
+            string path, TemplateCategoryPolicy policy, bool imperial, string key, FamilySpec spec, TemplateReview cached,
+            CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (cached != null && cached.Revision == TemplateResolver.ReviewRevision(cached.ResolvedPath, application.VersionNumber))
+                return cached;
+
+            var target = TemplateResolver.TargetCategory(spec);
+            var warnings = new List<string>();
+            TemplateMetadata metadata;
+            Document temporary = null;
+            string resolvedPath = path;
+            string error = null;
+            try
+            {
+                if (path == null)
+                {
+                    var options = new BuildOptions { Imperial = imperial, CategoryPolicy = policy };
+                    temporary = TemplateResolver.OpenForBuild(application, spec, target, options, warnings, out resolvedPath, out metadata,
+                        inspect: true, cancellation: cancellation);
+                }
+                else
+                {
+                    temporary = TemplateResolver.OpenReviewed(application, path, out metadata);
+                    string placement = TemplateResolver.RequiredPlacement(spec, target, automatic: false);
+                    error = TemplateResolver.CompatibilityError(metadata, target, placement, policy,
+                        TemplateResolver.AllowsGeneric(target, placement), spec.BuiltInCategory != null);
+                    if (error == null && policy == TemplateCategoryPolicy.Target)
+                    {
+                        try { TemplateResolver.CheckCategory(temporary, target, metadata, application.VersionNumber); }
+                        catch (Exception e) { error = $"Revit rejected category '{target}' with this template. {e.Message}"; }
+                    }
+                }
+
+                cancellation.ThrowIfCancellationRequested();
+                XYZ origin = TemplateResolver.BuildOrigin(temporary, spec, metadata);
+                var scene = TemplateSceneReader.Read(temporary, metadata, origin, cancellation);
+                var originMm = new[] { U.ToMm(origin.X), U.ToMm(origin.Y), U.ToMm(origin.Z) };
+                if (!origin.IsAlmostEqualTo(XYZ.Zero))
+                    ((JArray)scene["notes"]).Add($"Build origin in the Revit template: X {originMm[0]:0.##}, Y {originMm[1]:0.##}, Z {originMm[2]:0.##} mm. Design coordinates remain relative to this origin.");
+                if (metadata.ReviewRevision != TemplateResolver.ReviewRevision(resolvedPath, application.VersionNumber))
+                    throw new InvalidOperationException("The template file changed during inspection. Inspect it again.");
+
+                return new TemplateReview
+                {
+                    Key = key, ResolvedPath = resolvedPath, Revision = metadata.ReviewRevision, OriginMm = originMm,
+                    Result = new JObject
+                    {
+                        ["path"] = resolvedPath, ["category"] = metadata.Category, ["placement"] = metadata.Placement,
+                        ["nativePlacement"] = metadata.NativePlacement, ["capability"] = metadata.Capability,
+                        ["version"] = metadata.RevitVersion, ["error"] = error, ["scene"] = scene, ["warnings"] = new JArray(warnings),
+                        ["targetCategory"] = policy == TemplateCategoryPolicy.Preserve ? metadata.Category : Categories.DisplayName(target)
+                    },
+                };
+            }
+            finally { TemplateResolver.Close(temporary); }
         }
 
         private string RequireKnownTemplate(string path)

@@ -211,6 +211,7 @@
 
     <div class="view-switch seg float-seg" id="viewModes">
       <button data-view="3d" class="on">3D</button><button data-view="plan">Plan</button><button data-view="front">Front</button><button data-view="side">Side</button>
+      <button data-view="section" class="hidden" id="sectionView" title="Section at X = 0 mm, viewed from the right">Section</button>
       <span class="seg-gap hidden" id="detailGap"></span><button data-detail="coarse" class="hidden" title="Coarse detail level">Coarse</button><button data-detail="medium" class="hidden" title="Medium detail level">Medium</button><button data-detail="fine" class="on hidden" title="Fine detail level">Fine</button>
     </div>
 
@@ -291,7 +292,28 @@
               <option value="preserve">Keep template category</option>
             </select>
           </div>
-          <div class="hint hidden" id="templateBuildHint" aria-live="polite"></div>
+          <div id="templateInspection" class="hidden">
+            <div class="hint" id="templateBuildHint" aria-live="polite"></div>
+            <button type="button" class="ghost-btn sm" id="templateInspectionCancel">Cancel inspection</button>
+          </div>
+          <details class="fold hidden" id="templateReviewLayers">
+            <summary>Template layers</summary>
+            <p class="hint" id="templateSceneSummary"></p>
+            <div class="template-layer-toggles mini-toggles">
+              <label><input type="checkbox" id="templateShowHost" checked>Host</label>
+              <label><input type="checkbox" id="templateShowReferences" checked>References</label>
+              <label><input type="checkbox" id="templateShowOrigin" checked>Origin</label>
+              <label><input type="checkbox" id="templateShowOpenings" checked>Openings</label>
+              <label><input type="checkbox" id="templateShowDimensions">Dimensions</label>
+            </div>
+            <label class="template-layer-control">Host opacity
+              <input type="range" id="templateHostOpacity" min="5" max="85" value="25">
+            </label>
+            <label class="template-layer-control hidden" id="templateThicknessRow">Simulate thickness (mm)
+              <input type="number" id="templateHostThickness" min="1" max="100000" step="any" title="Preview only. Clear to restore the template's actual thickness.">
+            </label>
+            <dl class="template-scene-facts" id="templateSceneFacts"></dl>
+          </details>
           <div class="inline gap">
             <input id="saveFolder" placeholder="Save to Documents\FamilyForge" title="Folder for the .rfa file">
             <button class="ghost-btn sm" data-browse="save" title="Choose folder">…</button>

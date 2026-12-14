@@ -48,3 +48,38 @@ Autodesk documents `WorkPlaneBased` as a family placed on a work plane **or** a 
 | | | | | |
 
 For native geometry checks, attach a screenshot or record the Revit value, its units, and the corresponding Review value. Include the app report, observed host placement, connector test, source-file hashes where applicable, and document counts for the cases that require them. A preview image or Family Editor regeneration alone cannot verify a project host cut or connector connection.
+
+
+## Day 2 P0 template-aware Review
+
+Use a matching development build on a licensed Revit release. Use the disposable project from Day 1 and a scratch folder for custom template copies and saved RFAs. Record the add-in build or commit, template path and SHA-256, Revit build and locale, active document and open-document count, and whether the evidence came from the Review UI or a dispatcher-only test harness.
+
+| ID | Run in Revit | Expected evidence |
+| --- | --- | --- |
+| D2-01 | Browse a copy of a wall-based RFT. Compare it to a fresh native family from the same template in 3D, front, plan, side and section. Compare the wall face, insertion/reference origin, reference planes and one named dimension where exposed. | Host and reference overlays match source geometry and dimensions within the displayed precision. The wall placement face aligns with the build coordinate origin on the host axis. The RFT remains unchanged. Record unavailable data as such. |
+| D2-02 | Repeat with ceiling-, floor-, roof- and face-based RFTs that are installed. Use one metric and one imperial or localized RFT where available. | Distinguish actual host meshes and face data from missing data. Check a real host surface and one measurable offset in each case where Revit exposes them. Link the recorded measurement to the selected RFT. |
+| D2-03 | Use a native Door or Window RFT with an opening. Show the host, origin, references, openings and dimensions separately. Change opacity and, where enabled, the thickness simulation. Switch between views. | Each layer can be toggled independently. Measurable thickness simulation keeps the placement face fixed. Compare the native RFT, construction settings and design JSON before and after. Record any unavailable opening boundary separately from missing host geometry. |
+| D2-04 | In a scratch copy, inspect template A, switch to B while inspection is pending, then cancel and inspect B again. Return to A. Compare with the native templates. Check the active document identity and total open-document count before and after. | The final selection owns the displayed scene. Canceled or stale work stays cleared. Repeated inspections leave the active document and open-document count unchanged. Record warm and cold timings and whether the response reports a cache hit. |
+| D2-05 | Choose **Automatic** for a compatible hosted fixture. Record the resolved template shown in Review, then create using a scratch output folder. Use a custom copy for a separate check and replace or rename that copy after inspection. | The built family uses the exact reviewed template. A removed or changed candidate requires a fresh inspection before building. Confirm that the stale attempt produced no RFA, category change or loaded family. |
+| D2-06 | Change templates and all overlay controls on a loaded spec. Export JSON before and after, inspect the generated-part list, open the standalone generated preview, and compare AI activity before and after. | The design JSON and generated parts stay identical. Generated geometry, standalone export and provider snapshots contain only the generated content expected for those operations. Local template browsing, inspection, cancellation and controls issue zero AI requests. |
+| D2-07 | Load `base-cabinet.spec.json` and `geometry-showcase.spec.json`. Compare generated size and preview with D1. Load `detail-plywood-section.spec.json` and `annotation-equipment-tag.spec.json` and compare 2D output. Test **Open family** using a disposable RFA. | Legacy generated geometry, proper 2D review and active-family creation and editing remain usable. Clearing or leaving template mode removes stale context overlays. |
+
+### Day 2 live observations
+
+| Case | Revit build and template | Result | Evidence |
+| --- | --- | --- | --- |
+| D2-01–D2-07 | Pending | Not run | Automated bridge and geometry tests and reference-assembly builds are recorded separately in [sprint progress](SPRINT-PROGRESS.md). |
+
+### Recorded Day 2 results in Revit 2019
+
+The native checks used the isolated Day 2 assemblies in a Revit dispatcher and opened temporary copies or scratch RFAs. They did not exercise the installed FamilyForge WebView.
+
+| Case | Live observation |
+| --- | --- |
+| Host and origin | Actual stock metric wall, ceiling, floor, roof and face meshes extracted. Host data was empty for unhosted Generic Model, detail and annotation. Ceiling was exposed as a planar surface. The bounding range remained aligned with the FamilyForge frame. |
+| Ceiling diffuser | Use `samples/ceiling-diffuser.spec.json` with `templateKind: "ceiling based"` and `builtInCategory: "OST_DuctTerminal"`. Choose the stock Metric Generic Model ceiling RFT. Four forms measured 595 × 595 × 320 mm, from Z 3940 to 4260 mm in the Revit family document. The Air Terminals family contained one duct connector at Z 4260 mm. |
+| Wall panel | Use a parametric wall-based Generic Model made from one box. X is ±Panel Width / 2 with Panel Width set to 300 mm. Use reference planes at the two X bounds with a dimension labelled Panel Width. Y runs from −40 mm to Placement Side. Z runs from 100 to 300 mm. In the stock metric wall RFT, the measured bounds were (−25, −115, 100) to (275, −75, 300) mm. The build reported three locked faces. |
+| Stale and preserved source | A wrong file fingerprint or origin prevented the native build. A scratch same-size edit with the same modification time changed the content fingerprint. All sampled stock RFT hashes were stable, the active document stayed the same, and Revit's open-document count stayed at 12. |
+| Door and Window inspection | The stock metric native templates exposed four opening edges each and three and one placement controls, respectively. Opening cuts and placement need a separate project test. |
+
+The existing Day 2 checklist still applies to the installed WPF/WebView2 workflow, localized and imperial templates, and newer native Revit runs.

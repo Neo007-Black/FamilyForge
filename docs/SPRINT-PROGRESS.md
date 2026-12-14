@@ -13,9 +13,9 @@ The sprint branch `codex/familyforge-beta-sprint` starts from `3ca0d453df2995ce0
 
 | ID | Priority | Status | Acceptance evidence still needed |
 | --- | --- | --- | --- |
-| D1 | P0 | Implemented. Core and web tests and three reference builds passed | Installed metric, imperial, and localized RFTs. Compatible hosted fallback assigned to Air Terminals in Revit. Native Doors and Windows. |
-| D2 | P0 | Paused before integration | Actual template scene and placement transform, read-only layers, cancellation and exact build template. |
-| D3 | P0 | Paused before integration | Atomic geometry edits, dependency preservation, undo and redo, connector follow, export round trip. |
+| D1 | P0 | Implemented. Windows regression tests passed. Live Revit 2019 verified a ceiling-hosted Air Terminal build and face-template category assignment. | Imperial/localized native checks and Door/Window build and placement. |
+| D2 | P0 | Implemented. Automated tests and live Revit 2019 template extraction and native build checks passed. | Installed WebView flow, newer native Revit versions, and project placement/cutting. |
+| D3 | P0 | Paused at the user's request | Atomic geometry edits, dependency preservation, undo and redo, connector follow, export round trip. |
 | D4 | P0/P1 | Not started | Measured native flex and strict constraint diagnostics. |
 | D5 | P1 | Not started | Host cutting and placement, connector and opening flex, simple Door and Window. |
 | D6 | P0/P1 | Not started | Structured native QA, explicit approval, revisioned compatible reuse with zero provider calls. |
@@ -34,3 +34,29 @@ The sprint branch `codex/familyforge-beta-sprint` starts from `3ca0d453df2995ce0
 ## Pause checkpoint
 
 The user requested a pause after Day 1. Later work is isolated in the existing workstream checkouts and `/workspace/FamilyForge-sprint-next`. The sprint branch contains the Day 1 implementation. Start the next integration with template scene extraction and presentation once the sprint resumes.
+
+## Windows sprint continuation
+
+- The original Windows folder has no Git metadata. The separate checkout at `fd588f5` remained untouched. Fetched release commit `3ca0d45`, overlaid the 13 existing Day 1 paths, and checkpointed the source at `dee310e` in the attached integration and three workstream checkouts. No changes were pushed or installed.
+- Day 1 Windows baseline passed 185 Core tests, including both DPAPI tests, and 47 web tests. The prior Windows compile matrix passed 2018–2026. Live category, hosting and placement results are reported independently.
+
+## Day 2. Template-aware Review
+
+- `TemplateSceneReader` triangulates exposed native host solids and reads available references, levels, origin information, openings, dimensions, family parameters and controls into bounded millimetre DTOs. Missing native data is reported. Display outlines for infinite planes and virtual host thickness are identified in Review.
+- The browser renders contextual layers beside the generated model in 3D, plan, front, side and section. Hosts and references are excluded from generated part picking, design export, standalone preview and provider screenshots. The active-family editing path retains its existing build behavior.
+- The Revit dispatcher opens temporary `.rft` documents, validates category, and closes without saving. Review can cancel pending work and ignores stale replies. Revit's synchronous document open itself is not interruptible. The cache is keyed by request context and the resolved file's revision, including Revit version, byte length, modification time, scene schema and SHA-256. Build verifies the last reviewed path, file fingerprint and origin translation. It does not rerank after Review. Response timing includes dispatcher wait and inspection.
+- Integrated bridge and geometry suite passed 54 Node tests. A real Chromium WebGL smoke with deterministic DTOs verified section clipping and independent layers, and produced identical provider images with layers on and off. This is browser evidence. Native validation has a separate checklist.
+
+### Day 2 native evidence and checkpoint
+
+- Day 2 operations use the review token only for new families. In a reviewed hosted RFT, geometry, symbols, nested instances, native references and connectors share the same translation from the design origin into template coordinates. Existing template elements retain their native positions. A single straight wall uses its named Placement Side or its negative-Y face. Review documents the offset. Non-hosted stock and 2D geometry keep their original frame. Unavailable native host data is reported. Roof and ceiling thickness controls remain simulations and require measured geometry to enable.
+- Live Revit 2019 through the in-process Routes dispatcher loaded isolated sprint DLLs, inspected six stock Generic Model RFTs and built two scratch RFAs. The five hosted templates exposed a native host. The unhosted template had none. The wall origin was (125, −75, 0) mm. Ceiling and roof origins were (0, 0, 4000) mm. Floor and face origins remained at (0, 0, 0) mm.
+- The existing diffuser fixture with `templateKind: "ceiling based"` built through the stock Generic Model ceiling RFT as Air Terminals. Four generated forms measured 595 × 595 × 320 mm. Their document Z range was 3940–4260 mm and the single duct connector was at Z = 4260 mm. The parametric wall panel built against Placement Side using three locked faces. Its bounds were (−25, −115, 100) to (275, −75, 300) mm. A changed reviewed fingerprint and a mismatched origin each blocked the build. SHA-256 detected a same-length fixture edit after the original modification time was restored.
+- Separate native reader checks opened Door, Window, detail and annotation templates as well. Door and Window exposed opening edges and flip controls. A category change to Air Terminals on a face template succeeded in a temporary Revit transaction and was rolled back. The stock ceiling exposes a planar face without thickness in Revit 2019. Tested source RFT hashes and the active Revit document were unchanged. Open-document count was 12 before and after.
+- The measurements above are Family Editor evidence. They do not verify project placement, cutting, connection under flex, newer native versions, or the installed WPF/WebView2 workflow. Browser overlay and stale message tests use a mocked bridge plus a separate real Chromium canvas smoke. No user add-in was replaced. Stop after Day 2 as requested. Day 3 geometry editing and later roadmap work remain pending.
+
+### Automated verification
+
+- Git whitespace check, JavaScript syntax checks, and the Node tests exited 0. The final suite passed 54 web tests and the Core suite passed 185 xUnit tests with no failures or skips.
+- Built Release against each Revit reference target from 2018 to 2026 with the local NuGet cache. All nine exited 0, each with the existing CS1998 warning and zero errors. The build command was `dotnet build src/FamilyForge.Revit/FamilyForge.Revit.csproj -c Release -p:RevitVersion=<year> -p:RestoreSources=<local-cache> -p:NuGetAudit=false --nologo`. Core used the same local restore with a Release build, followed by the existing xUnit console runner. Web used `node --test tests/web/*.test.mjs`.
+- The first integrated compile found an ambiguous Revit category namespace. Explicit imports fixed it, and the full matrix was rerun. The live probe also had to load the isolated DLL by path to avoid binding to the older installed assembly. The final probe used local assembly revision 2.0.7.6 solely for isolation. The application version and release were not changed.

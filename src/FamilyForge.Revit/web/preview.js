@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 
 const G = globalThis.FFGeom;
+const VIEW_DIRECTIONS = { plan: [0, 0, 1], front: [0, -1, 0], side: [1, 0, 0], section: [1, 0, 0] };
 
 const THEMES = {
   dark: { grid1: 0x23252b, grid2: 0x1a1c21, edge: 0x07080a, edgeOpacity: 0.55, dim: 0xc9a96e, plane: 0x6b7a99, guide: 0x9aa0ad },
@@ -45,7 +46,17 @@ export function createPreview(container, onPartPick) {
   const symbolGroup = new THREE.Group();
   const connectorGroup = new THREE.Group();
   const guideGroup = new THREE.Group();
-  scene.add(content, planeGroup, dimGroup, symbolGroup, connectorGroup, guideGroup);
+  const template = new THREE.Group();
+  const templateHost = new THREE.Group();
+  const templateReferences = new THREE.Group();
+  const templateOrigin = new THREE.Group();
+  const templateOpenings = new THREE.Group();
+  const templateDimensions = new THREE.Group();
+  template.add(templateHost, templateReferences, templateOrigin, templateOpenings, templateDimensions);
+  scene.add(content, planeGroup, dimGroup, symbolGroup, connectorGroup, guideGroup, template);
+  const section = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
+  const templateAppearance = { host: true, opacity: 0.25, references: true, origin: true, openings: true, dimensions: false };
+  let thicknessSource = null;
   let grid = null;
 
   let current = null, box = G.fitBox([]), view = '3d', detail = 'fine', showVoids = false, showPlanes = true, showDims = true;
@@ -68,7 +79,8 @@ export function createPreview(container, onPartPick) {
       const rect = canvas.getBoundingClientRect();
       ray.setFromCamera(new THREE.Vector2((e.clientX - rect.left) / rect.width * 2 - 1, 1 - (e.clientY - rect.top) / rect.height * 2), camera);
       const hits = ray.intersectObjects(content.children.filter(m => m.isMesh && m.visible), false);
-      onPartPick(hits[0]?.object.userData.partIndex ?? -1, e.ctrlKey || e.metaKey);
+      const hit = view === 'section' ? hits.find(h => section.distanceToPoint(h.point) >= 0) : hits[0];
+      onPartPick(hit?.object.userData.partIndex ?? -1, e.ctrlKey || e.metaKey);
     });
     canvas.addEventListener('pointercancel', () => { down = null; });
   }
@@ -81,7 +93,7 @@ export function createPreview(container, onPartPick) {
     for (const [i, o] of current.objects.entries()) {
       if (o.hidden || o.void) continue;
       if (o.detail && !o.detail.includes(detail)) continue;
-      if (o.views && view !== '3d' && !o.views.includes(view)) continue;
+      if (o.views && view !== '3d' && !o.views.includes(view === 'section' ? 'side' : view)) continue;
       const shift = offsets[i];
       if (!shift || !shift.some(v => Math.abs(v) > 1e-6)) continue;
       const isSel = selected.has(i);
@@ -248,8 +260,82 @@ export function createPreview(container, onPartPick) {
   function clear(group) {
     for (const c of [...group.children]) {
       group.remove(c);
-      c.traverse(n => { n.geometry?.dispose(); n.material?.dispose?.(); });
+      c.traverse(n => { n.geometry?.dispose(); n.material?.dispose?.(); n.element?.remove(); });
     }
+  }
+
+  function addTemplateLine(group, points, color, label = null) {
+    if (!Array.isArray(points) || points.length < 2 || !points.every(p => p?.length === 3 && p.every(Number.isFinite))) return;
+    const vertices = points.map(V3);
+    const g = new THREE.BufferGeometry().setFromPoints(vertices);
+    group.add(new THREE.Line(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.85, depthWrite: false })));
+    if (label) addTemplateLabel(group, label, vertices[0].clone().lerp(vertices[vertices.length - 1], 0.5));
+  }
+
+  function addTemplateLabel(group, text, position) {
+    const element = document.createElement('div');
+    element.className = 'dim-label template-label';
+    element.textContent = text;
+    const label = new CSS2DObject(element);
+    label.position.copy(position);
+    group.add(label);
+  }
+
+  function setTemplateLayers(options) {
+    Object.assign(templateAppearance, options);
+    const layers = templateAppearance;
+    templateHost.visible = layers.host;
+    templateReferences.visible = layers.references;
+    templateOrigin.visible = layers.origin;
+    templateOpenings.visible = layers.openings;
+    templateDimensions.visible = layers.dimensions;
+    for (const mesh of templateHost.children) {
+      mesh.material.opacity = Number.isFinite(layers.opacity) ? layers.opacity : 0.25;
+      mesh.scale.set(1, 1, 1);
+      mesh.position.set(0, 0, 0);
+      if (!thicknessSource || !Number.isFinite(layers.thicknessMm) || layers.thicknessMm < 1 || layers.thicknessMm > 100000) continue;
+      const { axis, anchor, valueMm } = thicknessSource;
+      const ratio = layers.thicknessMm / valueMm;
+      mesh.scale.setComponent(axis, ratio);
+      mesh.position.setComponent(axis, anchor * (1 - ratio));
+    }
+  }
+
+  function setTemplateScene(data, thickness) {
+    for (const group of template.children) clear(group);
+    thicknessSource = thickness;
+    if (data) {
+      for (const host of data.host || []) {
+        const vertices = host.triangles;
+        if (!Array.isArray(vertices) || vertices.length < 9 || vertices.length % 9 || !vertices.every(Number.isFinite)) continue;
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3));
+        g.computeVertexNormals();
+        templateHost.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial({
+          color: 0x829fbc, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+        })));
+      }
+      for (const reference of data.references || []) {
+        addTemplateLine(templateReferences, reference.points, reference.kind === 'level' ? 0x668c78 : 0x6c9fce);
+      }
+      for (const opening of data.openings || []) addTemplateLine(templateOpenings, opening.points, 0xca815b);
+      for (const dimension of data.dimensions || []) {
+        const formatted = dimension.text || (Number.isFinite(dimension.valueMm) ? `${Math.round(dimension.valueMm * 10) / 10} mm` : '');
+        addTemplateLine(templateDimensions, dimension.points, 0x888cca, formatted || dimension.label);
+      }
+      const o = data.insertionOrigin || data.origin;
+      if (o?.length === 3 && o.every(Number.isFinite)) {
+        const size = Math.max(12, Math.min(150, box.radius * 0.08));
+        for (let axis = 0; axis < 3; axis++) {
+          const a = [...o], b = [...o];
+          a[axis] -= size;
+          b[axis] += size;
+          addTemplateLine(templateOrigin, [a, b], 0xd19340);
+        }
+        addTemplateLabel(templateOrigin, data.insertionOrigin ? 'Template insertion origin' : 'Build origin', V3(o));
+      }
+    }
+    setTemplateLayers({ thicknessMm: null });
   }
 
   function show(sceneData, opts = {}) {
@@ -309,7 +395,7 @@ export function createPreview(container, onPartPick) {
     if (!current || exploded || !showPlanes || view === '3d') return;
     const mat = new THREE.LineDashedMaterial({ color: theme.plane, dashSize: 40, gapSize: 25 });
     for (const p of current.planes || []) {
-      const seg = G.planeSegment(p, view, box);
+      const seg = G.planeSegment(p, view === 'section' ? 'side' : view, box);
       if (!seg) continue;
       const g = new THREE.BufferGeometry().setFromPoints(seg.map(v => new THREE.Vector3(...v)));
       const line = new THREE.Line(g, mat);
@@ -337,7 +423,7 @@ export function createPreview(container, onPartPick) {
       dimGroup.add(lbl);
     };
     const V = (x, y, z) => new THREE.Vector3(x, y, z);
-    if (view !== 'side') dim(V(x0, y0 - off, z0), V(x1, y0 - off, z0), V(0, 1, 0), x1 - x0, V((x0 + x1) / 2, y0 - off, z0));
+    if (view !== 'side' && view !== 'section') dim(V(x0, y0 - off, z0), V(x1, y0 - off, z0), V(0, 1, 0), x1 - x0, V((x0 + x1) / 2, y0 - off, z0));
     if (view !== 'front') dim(V(x1 + off, y0, z0), V(x1 + off, y1, z0), V(1, 0, 0), y1 - y0, V(x1 + off, (y0 + y1) / 2, z0));
     if (view !== 'plan') dim(V(x0 - off, y0, z0), V(x0 - off, y0, z1), V(1, 0, 0), z1 - z0, V(x0 - off, y0, (z0 + z1) / 2));
     dimGroup.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(segs), mat));
@@ -352,7 +438,7 @@ export function createPreview(container, onPartPick) {
   function shown(u) {
     if (u.isVoid) return showVoids;
     if (u.detail && !u.detail.includes(detail)) return false;
-    if (u.views && view !== '3d' && !u.views.includes(view)) return false;
+    if (u.views && view !== '3d' && !u.views.includes(view === 'section' ? 'side' : view)) return false;
     if (view === 'plan' && current?.symbolOnly && !exploded) return false;   // the 2D symbol replaces the 3D in plan
     return true;
   }
@@ -445,6 +531,12 @@ export function createPreview(container, onPartPick) {
 
   function setView(v, refit) {
     view = v;
+    renderer.clippingPlanes = v === 'section' ? [section] : [];
+    for (const group of [templateOrigin, templateDimensions]) {
+      for (const item of group.children) {
+        if (item.isCSS2DObject) item.visible = v !== 'section' || section.distanceToPoint(item.position) >= 0;
+      }
+    }
     applyVisibility();
     const c = new THREE.Vector3(...layoutBox.center);
     const r = Math.max(layoutBox.radius, 200);
@@ -461,9 +553,8 @@ export function createPreview(container, onPartPick) {
       camera = ortho;
       controls.object = ortho;
       controls.enableRotate = false;
-      const dirs = { plan: [0, 0, 1], front: [0, -1, 0], side: [1, 0, 0] };
       ortho.up.set(...(v === 'plan' ? [0, 1, 0] : [0, 0, 1]));
-      ortho.position.copy(c).addScaledVector(new THREE.Vector3(...dirs[v]), r * 4);
+      ortho.position.copy(c).addScaledVector(new THREE.Vector3(...VIEW_DIRECTIONS[v]), r * 4);
       ortho.zoom = 1;
       controls.target.copy(c);
       fitOrtho(r * 1.25);
@@ -491,6 +582,14 @@ export function createPreview(container, onPartPick) {
       url = c.toDataURL('image/jpeg', 0.85);
     }
     return url;
+  }
+
+  // The host scene is review context and stays local when rendering AI inputs or saved thumbnails.
+  function captureGenerated(maxSide) {
+    const wasVisible = template.visible;
+    template.visible = false;
+    try { return capture(maxSide); }
+    finally { template.visible = wasVisible; }
   }
 
   function fitOrtho(half) {
@@ -525,6 +624,8 @@ export function createPreview(container, onPartPick) {
 
   return {
     show,
+    setTemplateScene,
+    setTemplateLayers,
     setView: v => setView(v, true),
     setSelectedParts(indices) { selected = new Set(indices); applySelection(); },
     setExplosion(on, value, refit = true) {
@@ -574,9 +675,8 @@ export function createPreview(container, onPartPick) {
       const before = view;
       const want = typeof view3d === 'string' ? view3d : view3d ? '3d' : null;
       if (want && view !== want) setView(want, true);
-      const url = capture(maxSide);
-      if (before !== view) setView(before, true);
-      return url;
+      try { return captureGenerated(maxSide); }
+      finally { if (before !== view) setView(before, true); }
     },
     /**
      * A clean render for the AI check (no planes or dimensions): { view } for a named view, { az, el } for a camera
@@ -612,19 +712,25 @@ export function createPreview(container, onPartPick) {
               persp.position.copy(c).addScaledVector(dir, r * 3.2);
               controls.target.copy(c); persp.lookAt(c);
             } else {
-              const dirs = { plan: [0, 0, 1], front: [0, -1, 0], side: [1, 0, 0] };
-              ortho.position.copy(c).addScaledVector(new THREE.Vector3(...dirs[view]), r * 4);
+              ortho.position.copy(c).addScaledVector(new THREE.Vector3(...VIEW_DIRECTIONS[view]), r * 4);
               controls.target.copy(c); fitOrtho(r * 1.25);
             }
           }
         }
         controls.update();
-        return capture(maxSide);
+        return captureGenerated(maxSide);
       } finally {
         planeGroup.visible = pv; dimGroup.visible = dv;
         setView(before, true);
       }
     },
-    dispose() { running = false; ro.disconnect(); clear(content); clear(planeGroup); clear(guideGroup); renderer.dispose(); renderer.domElement.remove(); labels.domElement.remove(); },
+    dispose() {
+      running = false;
+      ro.disconnect();
+      for (const group of [content, planeGroup, dimGroup, symbolGroup, connectorGroup, guideGroup, template]) clear(group);
+      renderer.dispose();
+      renderer.domElement.remove();
+      labels.domElement.remove();
+    },
   };
 }

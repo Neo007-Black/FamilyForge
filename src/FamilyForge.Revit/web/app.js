@@ -1,4 +1,5 @@
 import { createPreview } from './preview.js';
+import { hostThickness } from './template-review.mjs';
 
 const G = globalThis.FFGeom;
 const $ = id => document.getElementById(id);
@@ -25,6 +26,7 @@ const state = {
   pickedTemplate: null,
   templateMetadata: null,
   templateMetadataSequence: 0,
+  templateReviewScene: null,
   editAnalysis: null,    // FamilyReader structured analysis of the open .rfa
   models: {},            // provider → [names]
   closedGroups: new Set(),
@@ -212,7 +214,8 @@ function syncActions() {
   $('btnOpenFamily').classList.toggle('hidden', !state.created);
   $('btnLearn').classList.toggle('hidden', !state.created);
   $('btnPrevious').disabled = state.busy || !state.canPrevious;
-  for (const id of ['btnCreate', 'btnOpenFamily']) $(id).disabled = state.busy;
+  $('btnOpenFamily').disabled = state.busy;
+  $('btnCreate').disabled = state.busy || !state.result || (!isActiveBuild() && !templateReviewToken());
   syncPartActions();
 }
 
@@ -428,6 +431,11 @@ function onResult(m) {
   preview.show(scene);
   if (!$('familyName').dataset.touched) $('familyName').value = m.familyName;
   const s = m.spec;
+  const drawing = ['detail', 'annotation'].includes(s.familyKind);
+  document.querySelectorAll('#viewModes button[data-view]:not([data-view="plan"]):not(#sectionView)').forEach(button => button.classList.toggle('hidden', drawing));
+  $('viewCube').classList.toggle('hidden', drawing);
+  $('btnHome').classList.toggle('hidden', drawing);
+  if (drawing && preview.view !== 'plan') setPreviewView('plan');
   $('crumbReview').textContent = $('familyName').value || s.name;
   $('crumbReview').classList.remove('hidden');
   $('crumbSep').classList.remove('hidden');
@@ -448,7 +456,7 @@ function onResult(m) {
   if (templateChanged) {
     $('templateCategoryPolicy').value = 'target';
     renderTemplateOptions();
-  }
+  } else syncBuildInto();
   if (first || templateChanged || !state.templates) send('templateInfo');
   syncActions();
 }
@@ -1212,6 +1220,76 @@ function templateOption(t) {
 }
 
 const isActiveBuild = () => !!state.editTitle || $('biActive').checked;
+function templateReviewToken() {
+  const token = state.templateMetadata?.result?.reviewToken;
+  return typeof token === 'string' && token.length ? token : null;
+}
+
+function stopTemplateInspection() {
+  const pending = state.templateMetadata;
+  if (pending && !pending.result && !pending.cancelled) {
+    pending.cancelled = true;
+    send('cancelTemplateInspection', { requestId: pending.requestId });
+  }
+}
+
+function templateLayerOptions() {
+  const thicknessInput = $('templateHostThickness');
+  preview?.setTemplateLayers({
+    host: $('templateShowHost').checked,
+    opacity: Number($('templateHostOpacity').value) / 100,
+    references: $('templateShowReferences').checked,
+    origin: $('templateShowOrigin').checked,
+    openings: $('templateShowOpenings').checked,
+    dimensions: $('templateShowDimensions').checked,
+    thicknessMm: thicknessInput.value !== '' && thicknessInput.validity.valid ? thicknessInput.valueAsNumber : null,
+  });
+}
+
+function renderTemplateReview(metadata) {
+  const source = metadata?.scene;
+  const scene = source?.schema === 1 && source.units === 'mm' ? source : null;
+  if (scene === state.templateReviewScene) return;
+  state.templateReviewScene = scene;
+  const thickness = hostThickness(scene, metadata?.placement);
+  preview?.setTemplateScene(scene, thickness);
+  $('templateReviewLayers').classList.toggle('hidden', !scene);
+  const twoD = ['annotation', 'detail'].includes(state.result?.spec?.familyKind);
+  const sectionAvailable = !!scene && !twoD && !!scene.host?.length;
+  $('sectionView').classList.toggle('hidden', !sectionAvailable);
+  if (!sectionAvailable && preview?.view === 'section') setPreviewView(twoD ? 'plan' : 'side');
+  if (!scene) return;
+
+  const actualHost = !!scene.host?.length;
+  $('templateShowHost').disabled = !actualHost;
+  $('templateHostOpacity').disabled = !actualHost;
+  $('templateShowReferences').disabled = !scene.references?.length;
+  $('templateShowOpenings').disabled = !scene.openings?.length;
+  $('templateShowDimensions').disabled = !scene.dimensions?.length;
+  $('templateShowOrigin').disabled = !(scene.insertionOrigin || scene.origin);
+  $('templateThicknessRow').classList.toggle('hidden', !thickness);
+  $('templateHostThickness').value = '';
+  $('templateHostThickness').placeholder = thickness ? String(Math.round(thickness.valueMm * 10) / 10) : '';
+  const summary = $('templateSceneSummary');
+  const native = actualHost ? 'Host geometry extracted from Revit.' : 'Revit did not expose host geometry.';
+  summary.textContent = [native, ...(scene.notes || [])].join(' ');
+  const values = (scene.parameters || []).map(p => [p.label, p.text ?? 'Value unavailable']);
+  for (const d of scene.dimensions || []) {
+    if (d.points?.length > 1) continue;
+    const value = d.text || (Number.isFinite(d.valueMm) ? `${Math.round(d.valueMm * 10) / 10} mm` : null);
+    if (value) values.push([d.label, value]);
+  }
+  const facts = $('templateSceneFacts');
+  facts.replaceChildren();
+  for (const [label, value] of values) {
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const definition = document.createElement('dd');
+    definition.textContent = value;
+    facts.append(term, definition);
+  }
+  templateLayerOptions();
+}
 
 function syncBuildInto() {
   const active = isActiveBuild();
@@ -1228,27 +1306,48 @@ function syncBuildInto() {
   const template = (state.templates?.templates || []).find(t => sameTemplatePath(t.path, path))
     ?? (sameTemplatePath(state.pickedTemplate?.path, path) ? state.pickedTemplate : null);
   const hint = $('templateBuildHint');
-  if (active || !path || !spec) {
+  const inspection = $('templateInspection');
+  if (active || !spec) {
+    stopTemplateInspection();
     state.templateMetadata = null;
-    hint.classList.add('hidden');
+    inspection.classList.add('hidden');
+    renderTemplateReview(null);
+    syncActions();
     return;
   }
-  const categoryPolicy = $('templateCategoryPolicy').value;
-  const key = JSON.stringify([path, categoryPolicy, spec.category, spec.builtInCategory, spec.familyKind, spec.templateKind]);
+  const categoryPolicy = path ? $('templateCategoryPolicy').value : 'target';
+  const key = JSON.stringify([path, categoryPolicy, units(), spec.category, spec.builtInCategory, spec.familyKind, spec.templateKind, spec.editExisting]);
   if (state.templateMetadata?.key !== key) {
+    stopTemplateInspection();
     const requestId = String(++state.templateMetadataSequence);
     state.templateMetadata = { key, requestId };
-    send('inspectTemplateMetadata', { requestId, path, categoryPolicy });
+    send('inspectTemplateMetadata', { requestId, path: path || null, categoryPolicy });
   }
-  const metadata = state.templateMetadata.result ?? template;
-  hint.textContent = [metadata?.category, metadata?.placement, metadata?.capability, metadata?.error]
-    .filter(Boolean).join(' · ') || 'Inspecting template…';
-  hint.classList.remove('hidden');
+  const { result, cancelled } = state.templateMetadata;
+  if (result) {
+    const name = result.path?.split(/[\\/]/).pop() || template?.name;
+    hint.textContent = [name, result.category, result.placement, result.capability, result.error]
+      .filter(Boolean).join(' · ');
+  } else {
+    hint.textContent = cancelled ? 'Template inspection cancelled.' : 'Inspecting template…';
+  }
+  const button = $('templateInspectionCancel');
+  button.textContent = result || cancelled ? 'Inspect again' : 'Cancel inspection';
+  inspection.classList.remove('hidden');
+  renderTemplateReview(result);
+  syncActions();
 }
 
 function onTemplateMetadata(m) {
-  if (m.requestId !== state.templateMetadata?.requestId) return;
-  state.templateMetadata.result = m;
+  const pending = state.templateMetadata;
+  if (!pending || m.requestId !== pending.requestId || pending.cancelled) return;
+  pending.result = m;
+  syncBuildInto();
+}
+
+function toggleTemplateInspection() {
+  if (state.templateMetadata?.result || state.templateMetadata?.cancelled) state.templateMetadata = null;
+  else stopTemplateInspection();
   syncBuildInto();
 }
 
@@ -1270,12 +1369,14 @@ function create() {
   const fb = firstScene ? G.fitBox(firstScene.objects) : null;
   $('revitSizeBox').classList.add('hidden');
   const templatePath = active ? '' : $('templateSelect').value;
+  const reviewToken = active ? null : templateReviewToken();
+  if (!active && !reviewToken) { toast('Inspect a compatible template before building.'); return; }
   send('create', {
     expectedSize: fb && !fb.empty ? fb.size.map(v => Math.round(v * 10) / 10) : null,
     simplifiedPlan: $('simplifiedPlan').checked,
     familyName: $('familyName').value, folder: $('saveFolder').value,
     buildInto: active ? 'active' : 'template', templatePath,
-    ...(!active && { categoryPolicy: templatePath ? $('templateCategoryPolicy').value : 'target' }),
+    ...(!active && { categoryPolicy: templatePath ? $('templateCategoryPolicy').value : 'target', reviewToken }),
   });
 }
 
@@ -1842,6 +1943,9 @@ function wire() {
     syncBuildInto();
   };
   $('templateCategoryPolicy').onchange = syncBuildInto;
+  $('templateInspectionCancel').onclick = toggleTemplateInspection;
+  document.querySelectorAll('#templateReviewLayers input').forEach(input => input.oninput = templateLayerOptions);
+  document.querySelectorAll('input[name=units]').forEach(input => input.addEventListener('change', syncBuildInto));
   $('btnBrowseTemplate').onclick = () => send('browseTemplate');
   $('btnChangeRef').onclick = () => $('fileChangeRef').click();
   $('fileChangeRef').onchange = e => { readFiles(e.target.files, state.changeRefs, renderChangeThumbs); e.target.value = ''; };

@@ -1,0 +1,267 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import vm from 'node:vm';
+import * as templateReview from '../../src/FamilyForge.Revit/web/template-review.mjs';
+
+const require = createRequire(import.meta.url);
+const geom = require('../../src/FamilyForge.Revit/web/geom.js');
+const appSource = readFileSync(new URL('../../src/FamilyForge.Revit/web/app.js', import.meta.url), 'utf8')
+  .replace(/^import .* from ['"]\.\/(preview\.js|template-review\.mjs)['"];\r?$/gm, '');
+
+function element(value = '') {
+  const classes = new Set();
+  return {
+    value,
+    textContent: '',
+    checked: false,
+    disabled: false,
+    dataset: {},
+    style: { setProperty() {} },
+    validity: { valid: true },
+    classList: {
+      contains: name => classes.has(name),
+      add: name => classes.add(name),
+      remove: name => classes.delete(name),
+      toggle(name, active = !classes.has(name)) {
+        if (active) classes.add(name); else classes.delete(name);
+        return active;
+      },
+    },
+    options: [{}, {}],
+    add(option) { this.options.push(option); },
+    replaceChildren(...children) { this.options = children; },
+    addEventListener() {},
+    setAttribute() {},
+    appendChild() {},
+    querySelector: () => element(),
+    getContext: () => ({}),
+  };
+}
+
+const wall = String.raw`C:\Test\Wall.rft`;
+const ceiling = String.raw`C:\Test\Ceiling.rft`;
+const scene = {
+  schema: 1, units: 'mm', origin: [0, 0, 0], originInDocumentMm: [0, 0, 0],
+  host: [{
+    id: 'wall', label: 'Wall fixture',
+    triangles: [-500, 0, -20, 500, 0, -20, 500, 120, 700, -500, 0, -20, 500, 120, 700, -500, 120, 700],
+    thicknessMm: 120,
+  }],
+  references: [{ id: 'placement', label: 'Placement Side', kind: 'plane', points: [[-100, 0, 0], [100, 0, 0]] }],
+  openings: [],
+  dimensions: [],
+  parameters: [],
+  notes: [],
+};
+
+function fixture() {
+  const elements = new Map();
+  const find = id => {
+    if (!elements.has(id)) elements.set(id, element());
+    return elements.get(id);
+  };
+  find('templateCategoryPolicy').value = 'target';
+  find('biTemplate').checked = true;
+  const buildRadios = [find('biTemplate'), find('biActive')];
+  const toggles = ['templateShowHost', 'templateShowReferences', 'templateShowOrigin', 'templateShowOpenings', 'templateShowDimensions'];
+  const layerInputs = toggles.map(find);
+  for (const input of layerInputs) input.checked = true;
+  layerInputs.push(find('templateHostOpacity'), find('templateHostThickness'));
+  const document = {
+    body: element(),
+    getElementById: find,
+    createElement: () => element(),
+    addEventListener() {},
+    querySelector: selector => element(selector.includes('symbolSource') ? 'none' : 'metric'),
+    querySelectorAll(selector) {
+      if (selector === 'input[name=buildInto]') return buildRadios;
+      if (selector === '#templateReviewLayers input') return layerInputs;
+      return [];
+    },
+  };
+  const sent = [];
+  const layers = [];
+  const snapshots = [];
+  const layerOptions = [];
+  let listener;
+  const preview = new Proxy({
+    setTemplateScene: (...args) => layers.push(args),
+    setTemplateLayers: options => layerOptions.push(structuredClone(options)),
+    snapshot: (...args) => {
+      snapshots.push(args);
+      return 'data:image/png;base64,AA==';
+    },
+  }, { get: (target, key) => target[key] ?? (() => {}) });
+  const bridge = {
+    postMessage: m => sent.push(structuredClone(m)),
+    addEventListener(name, callback) { if (name === 'message') listener = callback; },
+  };
+  const context = vm.createContext({
+    window: { chrome: { webview: bridge } },
+    document, console, FFGeom: geom,
+    setTimeout() {}, clearTimeout() {},
+    Option: function Option(text, value) { Object.assign(this, { text, value }); },
+    ...templateReview,
+    createPreview: () => preview,
+  });
+  vm.runInContext(`${appSource}\nwindow.seedReview = result => { state.result = result; preview = createPreview(); };`, context, { filename: 'app.js' });
+  const result = {
+    spec: Object.freeze({ name: 'Test diffuser', category: 'Air Terminals', builtInCategory: 'OST_DuctTerminal', templateKind: 'wall based' }),
+    scene: Object.freeze({
+      types: Object.freeze(['Test type']),
+      scenes: Object.freeze({
+        'Test type': Object.freeze({ objects: Object.freeze([{ min: [-300, -100, 0], max: [300, 0, 100] }]) }),
+      }),
+    }),
+  };
+  context.window.seedReview(result);
+  const receive = data => listener({ data });
+  const select = path => {
+    const el = find('templateSelect');
+    el.value = path;
+    el.onchange({ target: el });
+    return sent.findLast(message => message.type === 'inspectTemplateMetadata');
+  };
+  const click = id => find(id).onclick({ target: find(id) });
+  const accept = (request, path, token) => receive({
+    type: 'templateMetadata', requestId: request.requestId, path, reviewToken: token, category: 'Air Terminals',
+    placement: 'wall based', capability: 'supported', scene,
+  });
+  return { accept, click, find, layers, layerOptions, receive, result, select, sent, snapshots };
+}
+
+test('Automatic Review requires its returned token and keeps host context out of creation', () => {
+  const { accept, click, layers, select, sent } = fixture();
+  const request = select('');
+  assert.ok(request?.requestId);
+  assert.ok(!request.path, 'automatic resolution must not invent an explicit template path');
+  click('btnCreate');
+  assert.equal(sent.filter(m => m.type === 'create').length, 0, 'pending inspection blocked create');
+
+  accept(request, wall, 'reviewed-automatic');
+  assert.equal(layers.at(-1)[0], scene);
+  click('btnCreate');
+  const create = sent.findLast(m => m.type === 'create');
+  assert.equal(create.reviewToken, 'reviewed-automatic');
+  assert.equal(create.buildInto, 'template');
+  assert.equal(create.categoryPolicy, 'target');
+  assert.deepEqual(create.expectedSize, [600, 100, 100]);
+  assert.equal('scene' in create, false);
+  assert.equal('host' in create, false);
+});
+
+test('rapid template switches ignore stale scenes and create uses only the latest token', () => {
+  const { accept, click, layers, select, sent } = fixture();
+  const earlier = select(wall);
+  const latest = select(ceiling);
+  assert.notEqual(earlier.requestId, latest.requestId);
+  assert.ok(sent.some(m => m.type === 'cancelTemplateInspection' && m.requestId === earlier.requestId));
+
+  accept(earlier, wall, 'stale');
+  assert.ok(!layers.some(([candidate]) => candidate === scene));
+  accept(latest, ceiling, 'latest');
+  assert.equal(layers.at(-1)[0], scene);
+  accept(earlier, wall, 'still-stale');
+  click('btnCreate');
+  const create = sent.findLast(m => m.type === 'create');
+  assert.equal(create.reviewToken, 'latest');
+  assert.equal(create.templatePath, ceiling);
+});
+
+test('overlay controls stay local, and provider snapshots and spec export omit host context', () => {
+  const { accept, click, find, layerOptions, receive, result, select, sent, snapshots } = fixture();
+  const before = JSON.stringify(result);
+  const request = select(wall);
+  accept(request, wall, 'local');
+  const messageCount = sent.length;
+
+  for (const id of ['templateShowHost', 'templateShowReferences', 'templateShowOrigin', 'templateShowOpenings', 'templateShowDimensions']) {
+    const el = find(id);
+    el.checked = !el.checked;
+    (el.onchange ?? el.oninput)({ target: el });
+  }
+  const opacity = find('templateHostOpacity');
+  opacity.value = '40';
+  (opacity.oninput ?? opacity.onchange)({ target: opacity });
+  assert.equal(sent.length, messageCount, 'local controls must not call the bridge or provider');
+  assert.deepEqual(layerOptions.at(-1), {
+    host: false, opacity: 0.4, references: false, origin: false, openings: false, dimensions: false, thicknessMm: null,
+  });
+  assert.equal(JSON.stringify(result), before);
+
+  receive({ type: 'snapshotRequest', id: 'check-shot', views: ['front'] });
+  assert.deepEqual(snapshots.at(-1), ['front', 1200]);
+  assert.deepEqual(sent.findLast(m => m.type === 'snapshot'), {
+    type: 'snapshot', id: 'check-shot', dataUrls: ['data:image/png;base64,AA=='],
+  });
+  click('btnExportSpec');
+  assert.deepEqual(sent.at(-1), { type: 'exportSpec' });
+});
+
+test('active-family creation clears template context and bypasses the template token', () => {
+  const { accept, click, find, layers, receive, select, sent } = fixture();
+  const request = select(wall);
+  accept(request, wall, 'outside-active-mode');
+  receive({ type: 'templates', active: 'Disposable family', activeForms: 0, templates: [] });
+  find('biTemplate').checked = false;
+  const active = find('biActive');
+  active.checked = true;
+  active.onchange({ target: active });
+  assert.equal(layers.at(-1)[0], null);
+
+  click('btnCreate');
+  const create = sent.findLast(m => m.type === 'create');
+  assert.equal(create.buildInto, 'active');
+  assert.equal(create.templatePath, '');
+  assert.equal('reviewToken' in create, false);
+});
+
+test('cancel is final for the pending request and retry creates a new review identity', () => {
+  const { accept, click, layers, select, sent } = fixture();
+  const request = select(wall);
+  click('templateInspectionCancel');
+  assert.ok(sent.some(m => m.type === 'cancelTemplateInspection' && m.requestId === request.requestId));
+  accept(request, wall, 'cancelled-token');
+  click('btnCreate');
+  assert.ok(!layers.some(([candidate]) => candidate === scene));
+  assert.ok(!sent.some(m => m.type === 'create'));
+
+  click('templateInspectionCancel');
+  const retry = sent.findLast(m => m.type === 'inspectTemplateMetadata');
+  assert.notEqual(retry.requestId, request.requestId);
+  assert.equal(retry.path, wall);
+  accept(retry, wall, 'fresh-token');
+  click('btnCreate');
+  assert.equal(sent.findLast(m => m.type === 'create').reviewToken, 'fresh-token');
+});
+
+test('thickness simulation anchors the visible placement surface using millimetres', () => {
+  assert.deepEqual(templateReview.hostThickness(scene, 'wall based'), { axis: 1, anchor: 0, valueMm: 120 });
+  const horizontal = {
+    ...scene,
+    host: scene.host.map(host => ({
+      ...host,
+      triangles: host.triangles.map((_, index, vertices) => {
+        const component = index % 3;
+        return component === 0 ? vertices[index] : vertices[index + (component === 1 ? 1 : -1)];
+      }),
+    })),
+  };
+  assert.deepEqual(templateReview.hostThickness(horizontal, 'floor based'), { axis: 2, anchor: 0, valueMm: 120 });
+  assert.deepEqual(templateReview.hostThickness({ ...scene, origin: [0, 120, 0] }, 'wall based'), {
+    axis: 1, anchor: 120, valueMm: 120,
+  });
+});
+
+test('thickness simulation rejects missing, ambiguous, off-axis or invalid host geometry', () => {
+  assert.equal(templateReview.hostThickness(scene, 'face based'), null);
+  assert.equal(templateReview.hostThickness({ ...scene, host: [] }, 'wall based'), null);
+  assert.equal(templateReview.hostThickness({ ...scene, host: [...scene.host, ...scene.host] }, 'wall based'), null);
+  assert.equal(templateReview.hostThickness({ ...scene, origin: [0, 30, 0] }, 'wall based'), null);
+  assert.equal(templateReview.hostThickness({ ...scene, host: [{ triangles: [0, 0, 0] }] }, 'wall based'), null);
+  const corrupt = [{ ...scene.host[0], triangles: [...scene.host[0].triangles] }];
+  corrupt[0].triangles[1] = NaN;
+  assert.equal(templateReview.hostThickness({ ...scene, host: corrupt }, 'wall based'), null);
+});
