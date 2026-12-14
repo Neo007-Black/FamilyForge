@@ -72,3 +72,9 @@ The user requested a pause after Day 1. Later work is isolated in the existing w
 - Core preserves supported formula and connector relationships across declared types. It rejects ambiguous attachments, edits that would lose their native expression lock, and affected unsupported dependencies. Nested assemblies, arbitrary-angle rotation, project placement and host cuts are outside the verified scope. Undo and redo apply to accepted drafts. Template selection retains its independent Day 2 validation.
 - Automated workstream checks passed 194 Core tests and 55 web tests. The Windows integration build against the Revit 2019 reference API passed with the existing CS1998 warning. The release packaging run repeats the suites and compiles all nine targets. These checks do not validate native runtime behavior.
 - Stop after Day 3. Live Revit testing was deferred at the user's request. The documented fixture records the dimensions and connector behavior to check when the user tests. The Day 3 installer is an internal local preview.
+
+### Day 3 local release
+
+- The installer was built from source checkpoint `19144d2` as local revision `2.0.7.3`. Staging tests passed 194 Core and 55 web tests. Release builds passed against Revit 2018–2026 with the existing CS1998 warning per target. A hidden Chromium smoke verified actual Three.js move handles, template layers and screenshot isolation.
+- Setup upgraded all nine v2.0.7.2 add-in payloads in an isolated profile, preserving settings. The installer is unsigned. The original release installer is preserved, and no live Revit test was run.
+- Local artifact is `release/day3-v2.0.7.3/FamilyForge-Setup.exe` in the original FamilyForge folder. SHA-256 is `91630062C92FBCE36C70648457FA77FE61439A651C26C80560B8846513AC959B`.
