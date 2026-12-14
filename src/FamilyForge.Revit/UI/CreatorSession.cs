@@ -1059,8 +1059,9 @@ namespace FamilyForge.Revit.UI
             if (draft?.Spec == null) throw new InvalidOperationException("Generate a family first.");
             var cancellation = _cts.Token;
             if (m["simplifiedPlan"] != null) _simplifiedPlan = (bool)m["simplifiedPlan"]; // the switch as it is now, also for loaded specs
+            Step("Checking FamilyForge access…");
             var settings = AppSettings.Load();
-            await EmailAccess.EnsureAllowedLiveAsync(settings, _cts.Token);
+            await EmailAccess.EnsureAllowedLiveAsync(settings, cancellation);
             var standards = FirmStandards.Load(settings.StandardsFolder);
             string name = ((string)m["familyName"] ?? "").Trim();
             if (name.Length == 0) name = standards.FamilyName(draft.Spec.Category, draft.Spec.Name);
@@ -1071,7 +1072,7 @@ namespace FamilyForge.Revit.UI
             bool intoActive = (string)m["buildInto"] == "active" || _editTitle != null;
             if (_editTitle != null)
             {
-                var activeTitle = await App.Dispatcher.InvokeAsync(app => app.ActiveUIDocument?.Document?.Title);
+                var activeTitle = await App.Dispatcher.InvokeAsync(app => app.ActiveUIDocument?.Document?.Title, cancellation);
                 if (!string.Equals(activeTitle, _editTitle, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException($"Make {_editTitle} the active window in Revit first: the updates are applied directly to it.");
                 if (!string.IsNullOrEmpty(_editPath)) { folder = Path.GetDirectoryName(_editPath); name = Path.GetFileNameWithoutExtension(_editPath); }
@@ -1110,11 +1111,12 @@ namespace FamilyForge.Revit.UI
             if (_current != draft) throw new InvalidOperationException("The draft changed while preparing the family. Create it again from the current draft.");
             if (!intoActive && (_reviewedTemplate != review || (string)m["reviewToken"] != _reviewToken))
                 throw new InvalidOperationException("The template selection changed while preparing the family. Create it again from Review.");
-            Step((intoActive ? "Building into the open family" : $"Building from {templateName}")
-                + "… Revit may be busy while creating geometry.");
+            Step("Waiting for Revit to start the build…");
             var build = await App.Dispatcher.InvokeAsync(app =>
             {
                 cancellation.ThrowIfCancellationRequested();
+                Step((intoActive ? "Building into the open family" : $"Building from {templateName}")
+                    + "… Revit may be busy while creating geometry.");
                 if (intoActive)
                 {
                     var doc = app.ActiveUIDocument?.Document;
@@ -1124,7 +1126,7 @@ namespace FamilyForge.Revit.UI
                     opt.TargetDocument = doc;
                 }
                 return builder.Build(app.Application);
-            });
+            }, cancellation);
             draft.Build = build;
             if (_current == draft)
             {
@@ -1149,11 +1151,25 @@ namespace FamilyForge.Revit.UI
             }
             Step($"Saved {Path.GetFileName(build.RfaPath)} · {build.FormCount} forms", "done");
 
-            Step("Loading into the project…");
-            string msg = await App.Dispatcher.InvokeAsync(app => ProjectOps.LoadAndPlace(app, build.RfaPath));
             _lastSaved = build.RfaPath;
+            string msg;
+            try
+            {
+                Step("Waiting for Revit to load the saved family…");
+                msg = await App.Dispatcher.InvokeAsync(app => ProjectOps.LoadAndPlace(app, build.RfaPath), cancellation);
+                Step(msg, "done");
+            }
+            catch (OperationCanceledException)
+            {
+                msg = "Family saved. Loading into the project was cancelled.";
+                Step(msg, "done");
+            }
+            catch (Exception e)
+            {
+                msg = "Family saved. Loading or placement did not finish.";
+                Step($"{msg} {e.Message}", "error");
+            }
             Send("created", new { message = msg, path = build.RfaPath });
-            Step(msg, "done");
             await SaveToHistoryAsync(draft, name, build.RfaPath);
             if (RevitProblems(build).Count > 0)
                 Step("Revit reported warnings. Press Refine to check the JSON spec, then Create family again after fixing it.", "error");
@@ -1304,7 +1320,7 @@ namespace FamilyForge.Revit.UI
                 _templateReviews.TryGetValue(key, out var cached);
                 var elapsed = Stopwatch.StartNew();
                 var review = await App.Dispatcher.InvokeAsync(app =>
-                    ReadTemplateReview(app.Application, path, policy, imperial, key, spec, cached, cancellation));
+                    ReadTemplateReview(app.Application, path, policy, imperial, key, spec, cached, cancellation), cancellation);
                 elapsed.Stop();
                 cancellation.ThrowIfCancellationRequested();
                 if (_templateInspection != inspection || _current?.Spec == null ||
@@ -1432,7 +1448,7 @@ namespace FamilyForge.Revit.UI
             var tcs = new TaskCompletionSource<JToken>(TaskCreationOptions.RunContinuationsAsynchronously);
             _pending[id] = tcs;
             Send("snapshotRequest", new { id, thumbnail, views, shots });
-            var done = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(30)));
+            var done = await Task.WhenAny(tcs.Task, Task.Delay(TimeSpan.FromSeconds(thumbnail ? 4 : 30)));
             _pending.TryRemove(id, out _);
             return done == tcs.Task ? tcs.Task.Result : null;
         }

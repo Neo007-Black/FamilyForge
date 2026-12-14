@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Threading;
 using System.Threading.Tasks;
 using Autodesk.Revit.UI;
 
@@ -17,18 +18,43 @@ namespace FamilyForge.Revit.RevitOps
         /// <summary>Must be called in a valid Revit API context (OnStartup or a command).</summary>
         public void Initialize() { if (_event == null) _event = ExternalEvent.Create(this); }
 
-        public Task<T> InvokeAsync<T>(Func<UIApplication, T> work)
+        public async Task<T> InvokeAsync<T>(Func<UIApplication, T> work, CancellationToken cancellation = default)
         {
-            var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _queue.Enqueue(app =>
+            cancellation.ThrowIfCancellationRequested();
+            if (_event == null) throw new InvalidOperationException("Revit's FamilyForge dispatcher is unavailable.");
+
+            var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int claimed = 0;
+
+            void Reject(Exception error)
             {
-                try { tcs.SetResult(work(app)); }
-                catch (Exception e) { tcs.SetException(e); }
-            });
-            var r = _event.Raise();
-            if (r != ExternalEventRequest.Accepted && r != ExternalEventRequest.Pending)
-                tcs.TrySetException(new InvalidOperationException($"Revit did not accept the request ({r}). Finish the active command or close open dialogs, then retry."));
-            return tcs.Task;
+                if (Interlocked.CompareExchange(ref claimed, 1, 0) != 0) return;
+                if (error is OperationCanceledException) completion.TrySetCanceled();
+                else completion.TrySetException(error);
+            }
+
+            using (var deadline = new Timer(_ => Reject(new TimeoutException(
+                "Revit did not start the request within 30 seconds. Finish any active command or close open Revit dialogs, then retry.")),
+                null, TimeSpan.FromSeconds(30), Timeout.InfiniteTimeSpan))
+            using (cancellation.Register(() => Reject(new OperationCanceledException())))
+            {
+                _queue.Enqueue(app =>
+                {
+                    // A request that failed, timed out, or was cancelled while queued must never run later.
+                    if (Interlocked.CompareExchange(ref claimed, 1, 0) != 0) return;
+                    try { completion.TrySetResult(work(app)); }
+                    catch (OperationCanceledException) { completion.TrySetCanceled(); }
+                    catch (Exception e) { completion.TrySetException(e); }
+                });
+                try
+                {
+                    var result = _event.Raise();
+                    if (result != ExternalEventRequest.Accepted && result != ExternalEventRequest.Pending)
+                        Reject(new InvalidOperationException($"Revit did not accept the request ({result}). Finish the active command or close open dialogs, then retry."));
+                }
+                catch (Exception e) { Reject(e); }
+                return await completion.Task.ConfigureAwait(false);
+            }
         }
 
         public Task InvokeAsync(Action<UIApplication> work) => InvokeAsync<bool>(app => { work(app); return true; });
