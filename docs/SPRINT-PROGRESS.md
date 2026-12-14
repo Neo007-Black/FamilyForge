@@ -15,7 +15,7 @@ The sprint branch `codex/familyforge-beta-sprint` starts from `3ca0d453df2995ce0
 | --- | --- | --- | --- |
 | D1 | P0 | Implemented. Windows regression tests passed. Live Revit 2019 verified a ceiling-hosted Air Terminal build and face-template category assignment. | Imperial/localized native checks and Door/Window build and placement. |
 | D2 | P0 | Implemented. Automated tests and live Revit 2019 template extraction and native build checks passed. | Installed WebView flow, newer native Revit versions, and project placement/cutting. |
-| D3 | P0 | Paused at the user's request | Atomic geometry edits, dependency preservation, undo and redo, connector follow, export round trip. |
+| D3 | P0 | Implemented for supported boxes. Core and web tests passed. | User deferred live Revit. Use the Day 3 smoke fixture to verify installed Review and native connector and formula behavior. |
 | D4 | P0/P1 | Not started | Measured native flex and strict constraint diagnostics. |
 | D5 | P1 | Not started | Host cutting and placement, connector and opening flex, simple Door and Window. |
 | D6 | P0/P1 | Not started | Structured native QA, explicit approval, revisioned compatible reuse with zero provider calls. |
@@ -60,3 +60,15 @@ The user requested a pause after Day 1. Later work is isolated in the existing w
 - Git whitespace check, JavaScript syntax checks, and the Node tests exited 0. The final suite passed 54 web tests and the Core suite passed 185 xUnit tests with no failures or skips.
 - Built Release against each Revit reference target from 2018 to 2026 with the local NuGet cache. All nine exited 0, each with the existing CS1998 warning and zero errors. The build command was `dotnet build src/FamilyForge.Revit/FamilyForge.Revit.csproj -c Release -p:RevitVersion=<year> -p:RestoreSources=<local-cache> -p:NuGetAudit=false --nologo`. Core used the same local restore with a Release build, followed by the existing xUnit console runner. Web used `node --test tests/web/*.test.mjs`.
 - The first integrated compile found an ambiguous Revit category namespace. Explicit imports fixed it, and the full matrix was rerun. The live probe also had to load the isolated DLL by path to avoid binding to the older installed assembly. The final probe used local assembly revision 2.0.7.6 solely for isolation. The application version and release were not changed.
+## Day 3. Interactive Review editing
+
+- Baseline is the clean Day 2 checkpoint `4f9fee7`. The Day 2 internal EXE is v2.0.7.2. Day 3 work is in the attached worktrees.
+- A local Review operation carries the current draft revision and stable part identities. Core applies it to a copy and checks the result. The UI submits one operation for a completed gesture. An accepted edit replaces the draft and becomes one undo step. Redo is cleared by a new edit. The operation does not enter the AI or Revit dispatcher.
+- First scope is safely supported primitive edits. Connector ownership and native reference dependencies must be demonstrated before an operation can change them. Template changes and native editing are validated independently.
+
+### Day 3 checkpoint
+
+- Review supports multi-select XYZ moves, numeric face resize, and axis handles in Combined view. Drag updates the browser preview and submits a single local edit on release. Template snapping moves to an available axis-aligned native plane. Align & Lock binds a supported box face to a same-axis design datum. Independent numeric boxes support fixed quarter and half turns.
+- Core preserves supported formula and connector relationships across declared types. It rejects ambiguous attachments, edits that would lose their native expression lock, and affected unsupported dependencies. Nested assemblies, arbitrary-angle rotation, project placement and host cuts are outside the verified scope. Undo and redo apply to accepted drafts. Template selection retains its independent Day 2 validation.
+- Automated workstream checks passed 194 Core tests and 55 web tests. The Windows integration build against the Revit 2019 reference API passed with the existing CS1998 warning. The release packaging run repeats the suites and compiles all nine targets. These checks do not validate native runtime behavior.
+- Stop after Day 3. Live Revit testing was deferred at the user's request. The documented fixture records the dimensions and connector behavior to check when the user tests. The Day 3 installer is an internal local preview.

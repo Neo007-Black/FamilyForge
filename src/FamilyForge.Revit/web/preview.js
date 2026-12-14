@@ -41,6 +41,10 @@ export function createPreview(container, onPartPick) {
   controls.enableDamping = true;
 
   const content = new THREE.Group();
+  const moveHandles = new THREE.Group();
+  scene.add(moveHandles);
+  let moveParts = [], onMove, moveDrag;
+
   const planeGroup = new THREE.Group();
   const dimGroup = new THREE.Group();
   const symbolGroup = new THREE.Group();
@@ -83,6 +87,98 @@ export function createPreview(container, onPartPick) {
       onPartPick(hit?.object.userData.partIndex ?? -1, e.ctrlKey || e.metaKey);
     });
     canvas.addEventListener('pointercancel', () => { down = null; });
+  }
+
+  function drawMoveHandles() {
+    clear(moveHandles);
+    if (exploded || !moveParts.length || !current) return;
+    const parts = moveParts.map(i => current.objects?.[i]).filter(Boolean);
+    if (!parts.length) return;
+    const fit = G.fitBox(parts);
+    const length = Math.min(Math.max(fit.radius * 0.45, 30), Math.max(box.radius * 0.45, 30));
+    const pivot = new THREE.Vector3(...fit.center);
+    const colors = [0xe86b62, 0x75bd65, 0x73a9f3];
+    for (let axis = 0; axis < 3; axis++) {
+      const dir = new THREE.Vector3().setComponent(axis, 1);
+      const arrow = new THREE.ArrowHelper(dir, pivot, length, colors[axis], length * 0.26, length * 0.16);
+      const handle = new THREE.Mesh(
+        new THREE.CylinderGeometry(length * 0.07, length * 0.07, length, 8),
+        new THREE.MeshBasicMaterial({ visible: false })
+      );
+      handle.position.copy(pivot).addScaledVector(dir, length / 2);
+      handle.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+      handle.userData = { axis, pivot, length };
+      moveHandles.add(arrow, handle);
+      arrow.traverse(item => {
+        if (item.material) { item.material.depthTest = false; item.renderOrder = 20; }
+      });
+    }
+  }
+
+  function positionMovedParts(delta) {
+    for (const mesh of content.children) {
+      const index = mesh.userData.partIndex;
+      if (moveParts.includes(index))
+        mesh.position.set(...offsets[index]).add(delta);
+    }
+    moveHandles.position.copy(delta);
+  }
+
+  function endMoveDrag(commit) {
+    if (!moveDrag) return;
+    const drag = moveDrag;
+    moveDrag = null;
+    positionMovedParts(new THREE.Vector3());
+    controls.enabled = true;
+    const canvas = renderer.domElement;
+    if (canvas.hasPointerCapture(drag.pointer)) canvas.releasePointerCapture(drag.pointer);
+    if (commit && drag.delta !== 0 && onMove) {
+      const offset = [0, 0, 0];
+      offset[drag.axis] = drag.delta;
+      onMove(offset);
+    }
+  }
+
+  if (onPartPick) {
+    const canvas = renderer.domElement;
+    const ray = new THREE.Raycaster();
+    canvas.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || !e.isPrimary || !moveHandles.children.length) return;
+      const bounds = canvas.getBoundingClientRect();
+      const screen = pt => {
+        const v = pt.clone().project(camera);
+        return [(v.x + 1) * bounds.width / 2, (1 - v.y) * bounds.height / 2];
+      };
+      ray.setFromCamera(new THREE.Vector2((e.clientX - bounds.left) / bounds.width * 2 - 1, 1 - (e.clientY - bounds.top) / bounds.height * 2), camera);
+      moveHandles.updateMatrixWorld(true);
+      const handles = moveHandles.children.filter(item => item.userData.axis !== undefined);
+      for (const hit of ray.intersectObjects(handles, false)) {
+        const { axis, pivot, length } = hit.object.userData;
+        const start = screen(pivot), end = screen(pivot.clone().setComponent(axis, pivot.getComponent(axis) + length));
+        const sx = end[0] - start[0], sy = end[1] - start[1], pixels = Math.hypot(sx, sy);
+        if (pixels < 8) continue;
+        e.stopImmediatePropagation();
+        controls.enabled = false;
+        moveDrag = { pointer: e.pointerId, x: e.clientX, y: e.clientY, axis, sx, sy, pixels, length, delta: 0 };
+        canvas.setPointerCapture(e.pointerId);
+        break;
+      }
+    }, true);
+    canvas.addEventListener('pointermove', e => {
+      const d = moveDrag;
+      if (!d || d.pointer !== e.pointerId) return;
+      e.stopImmediatePropagation();
+      const travel = (e.clientX - d.x) * d.sx + (e.clientY - d.y) * d.sy;
+      d.delta = Math.abs(travel / d.pixels) < 3 ? 0 : Math.round(travel * d.length / (d.pixels ** 2) * 10) / 10;
+      positionMovedParts(new THREE.Vector3().setComponent(d.axis, d.delta));
+    }, true);
+    canvas.addEventListener('pointerup', e => {
+      if (moveDrag?.pointer !== e.pointerId) return;
+      e.stopImmediatePropagation();
+      endMoveDrag(true);
+    }, true);
+    canvas.addEventListener('pointercancel', () => endMoveDrag(false));
+    canvas.addEventListener('lostpointercapture', () => endMoveDrag(false));
   }
 
   function drawGuides() {
@@ -213,7 +309,7 @@ export function createPreview(container, onPartPick) {
         return extrudeIn(shape, b.u, b.v, b.w, Math.min(o.range[0], o.range[1]), Math.abs(o.range[1] - o.range[0]));
       }
       case 'revolve': {
-        // Lathe turns (r, h) about +Y; map +Y → axis, +Z → first other axis (angle 0), +X → axis × that.
+        // Lathe turns (r, h) about +Y; map +Y â†’ axis, +Z â†’ first other axis (angle 0), +X â†’ axis Ã— that.
         const ax = AXIS(o.axis || 'z'), oth = OTHER(ax);
         const a = UNIT[ax], e = UNIT[oth[0]], f = [a[1] * e[2] - a[2] * e[1], a[2] * e[0] - a[0] * e[2], a[0] * e[1] - a[1] * e[0]];
         const origin = [0, 0, 0]; origin[oth[0]] = o.center[0]; origin[oth[1]] = o.center[1];
@@ -339,6 +435,7 @@ export function createPreview(container, onPartPick) {
   }
 
   function show(sceneData, opts = {}) {
+    endMoveDrag(false);
     current = sceneData;
     clear(content);
     for (const [partIndex, o] of (sceneData.objects || []).entries()) {
@@ -374,6 +471,7 @@ export function createPreview(container, onPartPick) {
     const prev = box;
     box = G.fitBox((sceneData.objects || []).length ? sceneData.objects : symbolBoxes(sceneData.symbols));
     positionParts();
+    drawMoveHandles();
     applySelection();
     if (grid) { scene.remove(grid); grid.geometry.dispose(); }
     const span = Math.max(2000, Math.ceil(box.radius * 4 / 500) * 500);
@@ -588,8 +686,15 @@ export function createPreview(container, onPartPick) {
   function captureGenerated(maxSide) {
     const wasVisible = template.visible;
     template.visible = false;
+    moveHandles.visible = false;
+    const displacement = moveDrag ? moveHandles.position.clone() : null;
+    if (displacement) positionMovedParts(new THREE.Vector3());
     try { return capture(maxSide); }
-    finally { template.visible = wasVisible; }
+    finally {
+      template.visible = wasVisible;
+      moveHandles.visible = true;
+      if (displacement) positionMovedParts(displacement);
+    }
   }
 
   function fitOrtho(half) {
@@ -627,8 +732,15 @@ export function createPreview(container, onPartPick) {
     setTemplateScene,
     setTemplateLayers,
     setView: v => setView(v, true),
+    setMoveHandles(indices, callback) {
+      endMoveDrag(false);
+      moveParts = indices;
+      onMove = callback;
+      drawMoveHandles();
+    },
     setSelectedParts(indices) { selected = new Set(indices); applySelection(); },
     setExplosion(on, value, refit = true) {
+      endMoveDrag(false);
       const previous = layoutBox;
       const wasExploded = exploded;
       exploded = !!(on && value > 0);
@@ -727,7 +839,7 @@ export function createPreview(container, onPartPick) {
     dispose() {
       running = false;
       ro.disconnect();
-      for (const group of [content, planeGroup, dimGroup, symbolGroup, connectorGroup, guideGroup, template]) clear(group);
+      for (const group of [content, planeGroup, dimGroup, symbolGroup, connectorGroup, guideGroup, template, moveHandles]) clear(group);
       renderer.dispose();
       renderer.domElement.remove();
       labels.domElement.remove();

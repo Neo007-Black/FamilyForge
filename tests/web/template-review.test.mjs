@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
+import * as geometryReview from '../../src/FamilyForge.Revit/web/geometry-review.mjs';
 import * as templateReview from '../../src/FamilyForge.Revit/web/template-review.mjs';
 
 const require = createRequire(import.meta.url);
 const geom = require('../../src/FamilyForge.Revit/web/geom.js');
 const appSource = readFileSync(new URL('../../src/FamilyForge.Revit/web/app.js', import.meta.url), 'utf8')
-  .replace(/^import .* from ['"]\.\/(preview\.js|template-review\.mjs)['"];\r?$/gm, '');
+  .replace(/^import .* from ['"]\.\/(preview\.js|template-review\.mjs|geometry-review\.mjs)['"];\r?$/gm, '');
 
 function element(value = '') {
   const classes = new Set();
@@ -104,6 +105,7 @@ function fixture() {
     setTimeout() {}, clearTimeout() {},
     Option: function Option(text, value) { Object.assign(this, { text, value }); },
     ...templateReview,
+    ...geometryReview,
     createPreview: () => preview,
   });
   vm.runInContext(`${appSource}\nwindow.seedReview = result => { state.result = result; preview = createPreview(); };`, context, { filename: 'app.js' });
@@ -264,4 +266,13 @@ test('thickness simulation rejects missing, ambiguous, off-axis or invalid host 
   const corrupt = [{ ...scene.host[0], triangles: [...scene.host[0].triangles] }];
   corrupt[0].triangles[1] = NaN;
   assert.equal(templateReview.hostThickness({ ...scene, host: corrupt }, 'wall based'), null);
+});
+
+test('geometry snap accepts actual coplanar points and ignores tilted or malformed targets', () => {
+  const target = { normal: [0, 1, 0], points: [[0, 12, 0], [3, 12, 0], [3, 12, 3]], label: 'Host surface' };
+  const tilted = { ...target, normal: [0, 0.707, 0.707] };
+  const bent = { ...target, points: [...target.points, [1, 14, 1]] };
+  const targets = geometryReview.templateSnapTargets({ hostFaces: [tilted, target, bent, target] });
+  assert.deepEqual(targets, [{ axis: 'y', coordinate: 12, label: 'Host surface' }]);
+  assert.deepEqual(geometryReview.snapOffset({ min: [0, -5, 0], max: [1, 2, 1] }, 'max', targets[0]), [0, 10, 0]);
 });

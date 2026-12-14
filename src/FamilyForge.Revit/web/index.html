@@ -258,6 +258,43 @@
             </div>
             <select id="partList" class="part-list" size="5" multiple aria-label="Geometry parts"></select>
             <p class="hint" id="partScope">Select a part here or in the preview.</p>
+            <div id="geometryEditor" class="geometry-editor hidden">
+              <div class="label">Geometry edit</div>
+              <p class="hint hidden" id="geometryUnsupported"></p>
+              <fieldset id="geometryFields">
+                <select id="geometryAction" aria-label="Edit operation">
+                  <option value="move">Move</option><option value="resize">Resize face</option>
+                  <option value="rotate">Rotate about center</option><option value="alignLock">Align &amp; lock</option>
+                  <option value="snap" id="geometrySnapOption">Snap to template plane</option>
+                </select>
+                <div id="geometryMoveFields" class="geometry-offsets">
+                  <label>X (mm)<input type="number" id="geometryX" step="any" value="0"></label>
+                  <label>Y (mm)<input type="number" id="geometryY" step="any" value="0"></label>
+                  <label>Z (mm)<input type="number" id="geometryZ" step="any" value="0"></label>
+                </div>
+                <label id="geometryAxisRow" class="geometry-row hidden">Axis
+                  <select id="geometryAxis"><option value="x">X</option><option value="y">Y</option><option value="z">Z</option></select>
+                </label>
+                <label id="geometryFaceRow" class="geometry-row hidden">Face
+                  <select id="geometryFace"><option value="min">Minimum</option><option value="max">Maximum</option></select>
+                </label>
+                <label id="geometryDeltaRow" class="geometry-row hidden">Signed offset (mm)
+                  <input type="number" id="geometryDelta" step="any" value="0">
+                </label>
+                <label id="geometryAngleRow" class="geometry-row hidden">Angle (°)
+                  <select id="geometryAngle"><option value="90">90°</option><option value="-90">−90°</option><option value="180">180°</option><option value="-180">−180°</option></select>
+                </label>
+                <label id="geometryPlaneRow" class="geometry-row hidden">Design plane
+                  <select id="geometryDatum"></select>
+                </label>
+                <div id="geometrySnapRow" class="hidden">
+                  <label class="geometry-row">Template target<select id="geometrySnapTarget"></select></label>
+                  <p class="hint">Moves the selected face to the target coordinate in the current type.</p>
+                </div>
+                <button type="button" id="btnGeometryApply" class="ghost-btn sm accent">Apply edit</button>
+              </fieldset>
+              <p class="hint" id="geometryStatus" aria-live="polite"></p>
+            </div>
             <div id="partRefinePanel" class="hidden">
               <label class="label" for="partPrompt">Change request</label>
               <textarea id="partPrompt" rows="2" placeholder="Describe the change for the selected parts"></textarea>
@@ -431,6 +468,7 @@
       <span class="size" id="sizeHud"></span>
       <button class="ghost-btn hidden" id="btnStop">Stop</button>
       <button class="ghost-btn" id="btnPrevious" title="Restore the previous version">Undo</button>
+      <button class="ghost-btn hidden" id="btnRedoGeometry" title="Restore the next version">Redo</button>
       <button class="ghost-btn" id="btnBrowser" title="Open the preview in your browser">⤢</button>
       <button class="ghost-btn hidden" id="btnLearn" title="You checked it in Revit and it's right: similar requests will follow this family">Looks right, learn from this</button>
       <button class="ghost-btn hidden" id="btnOpenFamily" title="Open the saved .rfa in the Family Editor">Open family</button>

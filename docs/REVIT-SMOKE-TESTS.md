@@ -83,3 +83,73 @@ The native checks used the isolated Day 2 assemblies in a Revit dispatcher and o
 | Door and Window inspection | The stock metric native templates exposed four opening edges each and three and one placement controls, respectively. Opening cuts and placement need a separate project test. |
 
 The existing Day 2 checklist still applies to the installed WPF/WebView2 workflow, localized and imperial templates, and newer native Revit runs.
+
+## Day 3 P0 interactive Review
+
+Save this synthetic fixture as `day3-review-panel.spec.json` in the scratch folder. It uses a wall-based Air Terminals family so the test can measure one round duct connector on the moving native panel. The fixture has no manufacturer data. Select the matching version's stock Generic Model wall-based template and choose **Apply Air Terminals**. Record the template origin shown in Review and subtract it from Revit document coordinates before comparing geometry.
+
+~~~json
+{
+  "name": "Day 3 Review Test Panel",
+  "category": "Air Terminals",
+  "builtInCategory": "OST_DuctTerminal",
+  "templateKind": "wall based",
+  "mode": "parametric",
+  "parameters": [
+    { "name": "Panel Width", "kind": "length", "value": 200 },
+    { "name": "Panel Height", "kind": "length", "value": 200 },
+    { "name": "Takeoff Diameter", "kind": "length", "value": 80 }
+  ],
+  "planes": [{ "name": "Panel QA Guide", "axis": "y", "offset": -5 }],
+  "solids": [
+    {
+      "id": "panel", "kind": "box", "subcategory": "QA Panel",
+      "x": [100, "100 + Panel Width"], "y": [-80, 0],
+      "z": [100, "100 + Panel Height"]
+    },
+    {
+      "id": "witness", "kind": "box", "subcategory": "QA Witness",
+      "x": [-180, -140], "y": [-80, 0], "z": [100, 130]
+    }
+  ],
+  "connectors": [
+    {
+      "id": "takeoff", "domain": "duct", "system": "SupplyAir", "shape": "round",
+      "at": ["100 + Panel Width / 2", -40, "100 + Panel Height"],
+      "direction": "+z", "diameter": "Takeoff Diameter", "flow": "in"
+    }
+  ],
+  "types": [
+    { "name": "Small", "values": { "Panel Width": 200, "Panel Height": 200, "Takeoff Diameter": 80 } },
+    { "name": "Large", "values": { "Panel Width": 260, "Panel Height": 250, "Takeoff Diameter": 100 } }
+  ]
+}
+~~~
+
+| ID | Run in Review and Revit | Expected evidence |
+| --- | --- | --- |
+| D3-01 | Load the fixture. Select **Combined** and **Geometry edit** for `panel`. Export the baseline JSON and create a baseline scratch RFA. Compare both types in Review and measure the forms and connector in the Family Editor. | The baseline matches the table below. The host mesh stays read-only and is absent from the solid measures. Record any native reference or connector warning and the number of generated forms. |
+| D3-02 | With only the panel selected, use **Move** with X = 40, Y = 0, Z = 20 mm. In a separate trial, use the X handle in Combined view and compare drag preview with the committed move. | Numeric move gives the table coordinates. The panel and its connector follow the edit, and the witness stays at the baseline coordinates. Drag sends one local commit on release. Check one Undo reverses the whole drag. If drag quantization differs from the numeric input, record the actual accepted offset. |
+| D3-03 | Use **Resize face**, set axis **Z**, select the **Maximum** face and enter +20 mm, then apply. Attempt an invalid maximum-face delta of −10000 mm. Use **Undo** and **Redo** once each on the successful resize. | Only the panel top and its takeoff move up by 20 mm. The invalid edit leaves the design and history unchanged. Undo restores the moved panel and redo restores the resized panel. Both declared types still evaluate, and the width, height and diameter drivers remain intact. |
+| D3-04 | Export the final JSON and reload it in a fresh Review. Build the reloaded spec into another scratch RFA. Use **Family Types** to switch Small → Large → Small. Measure the panel bounds, witness bounds and connector on every switch. In a disposable project, optionally place the family on a wall and connect a correctly sized supply duct. | The exported spec still contains the geometry expressions, both types, and the same connector definition apart from its edited location expression. Each type's native measurements match the edited coordinates below. The takeoff stays on the panel's upper face, remains round Supply Air and follows the linked Takeoff Diameter. A build report that adds a collar, loses the connector, locks the wrong face, or falls back to fixed geometry fails this connector/native-flex case. Project placement and connection are separate results. |
+| D3-05 | Use a fresh copy of the baseline. Select the witness and try **Rotate about center** around Z by 90°. Undo. Try **Snap to plane** to an available read-only axis-aligned template reference. Separately apply **Align & lock** to the witness maximum Y face and **Panel QA Guide**. Inspect the resulting JSON and the native family. | Rotation of the supported box preserves its center when the operation is available. Snap changes position once and the template reference stays read-only. Align & lock stores a design-plane binding and Revit locks the corresponding native face. After changing that design-plane offset on a scratch copy, rebuild and measure the witness. Record unsupported combinations and diagnostics separately. |
+| D3-06 | In a separate baseline session, move both boxes in one operation when multi-selection is available. Test a hosted placement preset only where enabled and in a scratch wall project. Compare the AI activity before and after the local operations and JSON export. | One history entry covers the multi-selection. The active part and connector selections are stable. Local edits, undo, redo, template snap and JSON I/O produce zero provider calls. Record surface placement, recessed or through-host movement, and actual host cutting as separate observations. |
+
+Compare the generated panel and connector against these coordinates in FamilyForge's local frame. Use ±0.5 mm linear and ±1° angular measurement tolerance for this fixture. Keep the expected connector direction +Z and the diameters 80 mm for Small and 100 mm for Large.
+
+| State | Type | Panel X bounds (mm) | Panel Y bounds (mm) | Panel Z bounds (mm) | Takeoff center (mm) |
+| --- | --- | --- | --- | --- | --- |
+| Baseline | Small | 100 to 300 | −80 to 0 | 100 to 300 | (200, −40, 300) |
+| Baseline | Large | 100 to 360 | −80 to 0 | 100 to 350 | (230, −40, 350) |
+| Moved | Small | 140 to 340 | −80 to 0 | 120 to 320 | (240, −40, 320) |
+| Moved | Large | 140 to 400 | −80 to 0 | 120 to 370 | (270, −40, 370) |
+| Moved and resized | Small | 140 to 340 | −80 to 0 | 120 to 340 | (240, −40, 340) |
+| Moved and resized | Large | 140 to 400 | −80 to 0 | 120 to 390 | (270, −40, 390) |
+
+Read the actual connector origin, diameter, profile, domain, system and direction in Revit. Check that the original two generated forms remain and the connector is hosted on the panel. Native connectors are created from a selected face, so their actual center must be measured. Record the wall-template build report and compare native measurements with the JSON for both types. Check the witness element or its bounding range separately. The AI activity log is at `%APPDATA%\FamilyForge\ai-activity.jsonl`. Record whether the test used the installed WebView workflow or an isolated native build probe.
+
+### Day 3 live observations
+
+| Case | Revit build and template | Result | Evidence |
+| --- | --- | --- | --- |
+| D3-01–D3-06 | Pending | Deferred at user request | Record native family measurements, installed WebView observations, and project placement or connection separately. |

@@ -225,6 +225,14 @@ input[type=range]:active::-webkit-slider-thumb { transform: scale(1.25); cursor:
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 3px 12px; font-size: 12px; padding: 4px 0 6px; }
 .facts b { font-weight: 400; color: var(--muted); }
 .facts .wide { grid-column: span 2; }
+.geometry-editor { margin: 8px 0; }
+.geometry-editor fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.geometry-editor fieldset > select, .geometry-editor fieldset > button { margin-top: 5px; }
+.geometry-offsets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.geometry-offsets label, .geometry-row { font-size: 11px; color: var(--muted); }
+.geometry-row, .geometry-offsets label { display: grid; gap: 3px; margin-top: 5px; }
+.geometry-editor input, .geometry-editor select { width: 100%; min-width: 0; }
+.geometry-editor p:empty { display: none; }
 .template-layer-toggles { flex-wrap: wrap; }
 .template-layer-control { display: grid; grid-template-columns: 1fr minmax(74px, 100px); align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; }
 .template-layer-control input { width: 100%; }
