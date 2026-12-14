@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace FamilyForge.Core.Spec
 {
@@ -80,7 +81,18 @@ namespace FamilyForge.Core.Spec
                               string.Join(" | ", rep.DisconnectedGroups.Select(g => string.Join(", ", g.Take(6)) + (g.Count > 6 ? "…" : ""))) +
                               ". Connect parts that belong together.");
             }
-            else if (real.Count > 0) rep.Passed.Add("All parts connect.");
+            else if (real.Count > 0)
+            {
+                if (IsDoor(spec)) rep.Notes.Add("Check the closed leaf clearance and hinge or guide attachment in Revit. Overlapping bounds cannot verify door fit.");
+                else rep.Passed.Add("All parts connect.");
+            }
+
+            if (IsDoor(spec))
+                foreach (var swing in spec.Parameters.Where(p => p.Kind == ParamKinds.Angle
+                    && (p.Name.IndexOf("swing", StringComparison.OrdinalIgnoreCase) >= 0
+                        || string.Equals(p.Name, "Door Opening Angle", StringComparison.OrdinalIgnoreCase))))
+                    if (!MovesDoor(spec, swing.Name))
+                        rep.Notes.Add($"'{swing.Name}' does not drive 3D door rotation. Check the leaf and its hardware before publishing the family.");
 
             if (!spec.EditExisting)
                 foreach (var v in solids.Where(s => s.IsVoid))
@@ -113,6 +125,40 @@ namespace FamilyForge.Core.Spec
                 rep.Passed.AddRange(validation.Fixes.Select(f => "Auto-fixed: " + f));
             }
             return rep;
+        }
+
+        private static bool IsDoor(FamilySpec spec) => !string.IsNullOrWhiteSpace(spec.BuiltInCategory)
+            ? string.Equals(spec.BuiltInCategory, "OST_Doors", StringComparison.OrdinalIgnoreCase)
+            : string.Equals(spec.Category, "Doors", StringComparison.OrdinalIgnoreCase);
+
+        private static bool MovesDoor(FamilySpec spec, string parameter)
+        {
+            bool Depends(FamilySpec family, JToken expression, string target, HashSet<string> seen)
+            {
+                if (expression?.Type != JTokenType.String) return false;
+                foreach (var name in Expr.Identifiers((string)expression))
+                {
+                    if (string.Equals(name, target, StringComparison.OrdinalIgnoreCase)) return true;
+                    if (!seen.Add(name)) continue;
+                    var driver = family.Parameters.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
+                    if (driver?.Formula != null && Depends(family, new JValue(driver.Formula), target, seen)) return true;
+                }
+                return false;
+            }
+
+            bool Uses(FamilySpec family, JToken expression, string target) =>
+                Depends(family, expression, target, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+            if (spec.Solids.Any(solid => Uses(spec, solid.Rotate?.Angle, parameter))) return true;
+            foreach (var component in spec.Nested ?? new List<NestedSpec>())
+            {
+                if (component.Placements?.Any(p => Uses(spec, p.Rotation, parameter)) == true) return true;
+                if (component.Spec == null || component.Values == null) continue;
+                foreach (var binding in component.Values)
+                    if (Uses(spec, binding.Value, parameter)
+                        && component.Spec.Solids.Any(solid => Uses(component.Spec, solid.Rotate?.Angle, binding.Key))) return true;
+            }
+            return false;
         }
 
         private static void CheckFittingCenter(FamilySpec spec, SpecResolver res, double[] min, double[] max, CheckReport rep)
