@@ -263,15 +263,10 @@
               <p class="hint hidden" id="geometryUnsupported"></p>
               <fieldset id="geometryFields">
                 <select id="geometryAction" aria-label="Edit operation">
-                  <option value="move">Move</option><option value="resize">Resize face</option>
+                  <option value="resize">Resize face</option>
                   <option value="rotate">Rotate about center</option><option value="alignLock">Align &amp; lock</option>
                   <option value="snap" id="geometrySnapOption">Snap to template plane</option>
                 </select>
-                <div id="geometryMoveFields" class="geometry-offsets">
-                  <label>X (mm)<input type="number" id="geometryX" step="any" value="0"></label>
-                  <label>Y (mm)<input type="number" id="geometryY" step="any" value="0"></label>
-                  <label>Z (mm)<input type="number" id="geometryZ" step="any" value="0"></label>
-                </div>
                 <label id="geometryAxisRow" class="geometry-row hidden">Axis
                   <select id="geometryAxis"><option value="x">X</option><option value="y">Y</option><option value="z">Z</option></select>
                 </label>
