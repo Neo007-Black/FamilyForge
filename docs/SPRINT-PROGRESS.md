@@ -87,3 +87,6 @@ The live Revit 2024 Review selected the stock Metric Door template and displayed
 ### Review Move control removed
 
 Removed the standalone XYZ Move option and its preview handles. Resize, supported rotation, Align & Lock, and snap-to-template-plane still use the existing validated editor. The browser chose Resize face as the default operation. All 56 web tests passed.
+### Review manual editing removal
+
+Removed the remaining Geometry Edit panel, its resize, rotate, snap and Align & Lock actions, and its local editing bridge. Exploded View, parameter controls, template Review and AI part refinement remain available. Existing JSON designs still use the same schema.

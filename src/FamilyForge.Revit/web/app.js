@@ -1,6 +1,5 @@
 import { createPreview } from './preview.js';
 import { hostThickness } from './template-review.mjs';
-import { boundedEditNumber, editableBoxes, plainNumericBox, snapOffset, templateSnapTargets } from './geometry-review.mjs';
 
 const G = globalThis.FFGeom;
 const $ = id => document.getElementById(id);
@@ -15,9 +14,6 @@ const state = {
   review: null,
   busy: false,
   canPrevious: false,
-  canRedo: false,
-  geometryEditPending: false,
-  geometrySnapTargets: [],
   versions: 0,
   created: false,
   typeName: null,
@@ -59,10 +55,9 @@ function onMessage(m) {
     case 'settings': applySettings(m.settings); break;
     case 'progress': addStep(m); break;
     case 'busy': setBusy(m.busy); if (!m.busy) batchNext(); break;
-    case 'state': state.canPrevious = m.canPrevious; state.canRedo = !!m.canRedo; state.versions = m.versions || 0; renderVersions(); syncActions(); break;
+    case 'state': state.canPrevious = m.canPrevious; state.versions = m.versions || 0; renderVersions(); syncActions(); break;
     case 'result': onResult(m); batchOnResult(m); break;
     case 'partProposal': onPartProposal(m); break;
-    case 'geometryEditResult': onGeometryEditResult(m); break;
     case 'buildReport':
       if (m.build?.errors?.length) state.lastError = m.build.errors.join('\n');
       if (state.result) {
@@ -78,7 +73,6 @@ function onMessage(m) {
     case 'symbolSuggestions': state.suggestions = (m.more ? state.suggestions || [] : []).concat(m.items || []); renderSuggestions(); break;
     case 'preQuestions': state.preQuestions = m.questions || []; state.answers = {}; renderQuestions(); break;
     case 'error':
-      if (state.geometryEditPending) onGeometryEditResult({ ok: false, error: m.message });
       state.lastError = m.message || '';
       if (!$('emailAuthModal').classList.contains('hidden')) $('authStatusMsg').textContent = m.message || 'Sign-in failed.';
       toast(m.message, 9000, { reportable: true, errorText: m.message }); batchOnError(m); break;
@@ -219,13 +213,11 @@ function syncActions() {
   $('btnStop').classList.toggle('hidden', !state.busy);
   $('btnOpenFamily').classList.toggle('hidden', !state.created);
   $('btnLearn').classList.toggle('hidden', !state.created);
-  $('btnPrevious').disabled = state.busy || state.geometryEditPending || !state.canPrevious;
-  $('btnRedoGeometry').disabled = state.busy || state.geometryEditPending || !state.canRedo;
-  $('btnRedoGeometry').classList.toggle('hidden', !state.canRedo);
+  $('btnPrevious').disabled = state.busy || !state.canPrevious;
   $('btnOpenFamily').disabled = state.busy;
   const build = $('btnCreate');
   const templateBlocked = !isActiveBuild() && !!state.result && !templateReviewToken();
-  build.disabled = state.busy || state.geometryEditPending || !state.result || templateBlocked;
+  build.disabled = state.busy || !state.result || templateBlocked;
   const info = $('createTemplateBlocker');
   const inspection = state.templateMetadata;
   info.classList.toggle('hidden', !templateBlocked || state.busy);
@@ -330,7 +322,6 @@ function setAssemblyMode(exploded) {
   syncExplosionSlider(val);
   preview?.setExplosion(exploded, val / 100, true);
   if (exploded) setPreviewView('3d');
-  syncGeometryEditor();
 }
 
 function partIdentity(o) {
@@ -339,28 +330,9 @@ function partIdentity(o) {
 
 function partKey(o) { return JSON.stringify(partIdentity(o)); }
 
-function setPartScene(scene, keepSelection = false) {
-  const former = state.partScene?.objects || [], objects = scene.objects || [];
+function setPartScene(scene) {
+  const objects = scene.objects || [];
   state.partScene = scene;
-  if (keepSelection && former.length === objects.length && former.every((o, i) =>
-    o.id === objects[i].id && o.hidden === objects[i].hidden && partKey(o) === partKey(objects[i]))) return;
-  const list = $('partList');
-  list.replaceChildren();
-  objects.forEach((o, i) => {
-    if (!o.hidden && o.sourceId) list.add(new Option(o.void ? o.id + ' (void)' : o.id, String(i)));
-  });
-  $('partsPanel').classList.toggle('hidden', list.options.length === 0);
-  setPartSelection([]);
-}
-
-function pickPart(index, extend) {
-  if (state.busy || state.geometryEditPending) return;
-  const selected = extend ? new Set(state.partSelection) : new Set();
-  if (index >= 0) {
-    if (selected.has(index)) selected.delete(index);
-    else selected.add(index);
-    $('partsPanel').open = true;
-  }
   setPartSelection(selected);
   if (index >= 0) {
     const list = $('partList');
@@ -403,107 +375,11 @@ function clearPartProposal() {
 }
 
 function syncPartActions() {
-  const busy = state.busy || state.geometryEditPending;
+  const busy = state.busy;
   $('partList').disabled = busy;
   $('partPrompt').disabled = busy;
   $('btnRefineParts').disabled = busy || state.waitingForPartProposal || state.partSelection.size === 0 || !$('partPrompt').value.trim();
   $('btnApplyParts').disabled = busy || !state.partProposal;
-  syncGeometryEditor();
-}
-
-const DESIGN_DATUMS = { x: 'Center (Left/Right)', y: 'Center (Front/Back)', z: 'Ref. Level' };
-
-function geometryParts() { return [...selectedSources().values()]; }
-
-function syncGeometryEditor() {
-  const parts = geometryParts();
-  const spec = state.result?.spec;
-  const boxes = editableBoxes(spec, parts);
-  const ready = boxes && !!state.result?.revision && !state.busy && !state.geometryEditPending;
-  const action = $('geometryAction').value;
-  const axis = $('geometryAxis').value;
-  const face = $('geometryFace').value;
-  const solids = boxes ? parts.map(p => spec.solids.find(s => s.id.toLowerCase() === p.id.toLowerCase())) : [];
-  $('geometryEditor').classList.toggle('hidden', !parts.length || !state.result?.revision);
-  $('geometryFields').disabled = !ready;
-  $('geometryAxisRow').classList.toggle('hidden', !['resize', 'rotate', 'alignLock'].includes(action));
-  $('geometryFaceRow').classList.toggle('hidden', !['resize', 'alignLock', 'snap'].includes(action));
-  $('geometryDeltaRow').classList.toggle('hidden', action !== 'resize');
-  $('geometryAngleRow').classList.toggle('hidden', action !== 'rotate');
-  $('geometryPlaneRow').classList.toggle('hidden', action !== 'alignLock');
-  $('geometrySnapRow').classList.toggle('hidden', action !== 'snap');
-  $('geometrySnapOption').disabled = state.geometrySnapTargets.length === 0 || parts.length !== 1;
-  const datum = $('geometryDatum');
-  if (action === 'alignLock') {
-    const names = [DESIGN_DATUMS[axis], ...(axis === 'y' ? ['Placement Side'] : []), ...(spec?.planes || [])
-      .filter(p => p.axis === axis).map(p => p.name)].filter(Boolean);
-    const previous = datum.value;
-    datum.replaceChildren(...[...new Set(names)].map(name => new Option(name, name)));
-    datum.value = names.includes(previous) ? previous : names[0] || '';
-  }
-  let limitation = '';
-  if (!boxes) limitation = 'Select independent, unrotated box solids for local geometry editing.';
-  else if (action === 'rotate' && !solids.every(plainNumericBox)) limitation = 'Rotation requires plain boxes with numeric bounds.';
-  else if (action === 'alignLock' && !solids.every(s => Number.isFinite(s[axis]?.[face === 'min' ? 0 : 1])))
-    limitation = 'Align & lock requires a numeric face without an existing formula or reference.';
-  else if (action === 'snap' && (parts.length !== 1 || !state.geometrySnapTargets.length))
-    limitation = 'Select one box and inspect a template with a compatible snap plane.';
-  $('geometryUnsupported').textContent = limitation;
-  $('geometryUnsupported').classList.toggle('hidden', !limitation);
-  $('btnGeometryApply').disabled = !ready || !!limitation;
-}
-
-function submitGeometryOperation(operation) {
-  const parts = geometryParts();
-  const revision = state.result?.revision;
-  if (state.busy || state.geometryEditPending || !revision || !editableBoxes(state.result?.spec, parts)) return;
-  state.geometryEditPending = true;
-  $('geometryStatus').textContent = 'Applying geometry edit…';
-  syncActions();
-  send('geometryEdit', { revision, edit: { ...operation, parts } });
-}
-
-function applyGeometryInput() {
-  if ($('btnGeometryApply').disabled) return;
-  const action = $('geometryAction').value;
-  const axis = $('geometryAxis').value, face = $('geometryFace').value;
-  const number = (id, limit) => boundedEditNumber($(id).value, limit);
-  let operation;
-  if (action === 'resize') {
-    const delta = number('geometryDelta');
-    if (delta !== null && delta !== 0) operation = { action, axis, face, delta };
-  } else if (action === 'rotate') {
-    const angle = number('geometryAngle', 180);
-    if ([90, -90, 180, -180].includes(angle)) operation = { action, axis, angle };
-  } else if (action === 'alignLock' && $('geometryDatum').value) {
-    operation = { action, axis, face, plane: $('geometryDatum').value };
-  } else if (action === 'snap') {
-    const [index] = state.partSelection;
-    const part = state.partScene?.objects?.[index];
-    const target = state.geometrySnapTargets[Number($('geometrySnapTarget').value)];
-    const offset = snapOffset(part, face, target);
-    if (offset?.some(n => n !== 0)) operation = { action: 'move', offset };
-  }
-  if (!operation) { $('geometryStatus').textContent = 'Enter a valid change or select a different target.'; return; }
-  submitGeometryOperation(operation);
-}
-
-function onGeometryEditResult(message) {
-  if (!state.geometryEditPending) return;
-  state.geometryEditPending = false;
-  $('geometryStatus').textContent = message.ok ? 'Geometry updated.' : (message.error || 'Geometry edit was rejected.');
-  if (message.ok) {
-    $('geometryDelta').value = '0';
-  }
-  syncActions();
-}
-
-function updateGeometrySnapTargets(scene) {
-  const select = $('geometrySnapTarget');
-  const targets = state.geometrySnapTargets = templateSnapTargets(scene);
-  select.replaceChildren(...targets.map((target, index) => new Option(
-    `${target.label} · ${target.axis.toUpperCase()} = ${Math.round(target.coordinate * 100) / 100} mm`, String(index))));
-  if ($('geometryAction').value === 'snap' && !targets.length) $('geometryAction').value = 'resize';
 }
 
 function onPartProposal(m) {
@@ -545,7 +421,7 @@ function onResult(m) {
   for (const t of types) sel.add(new Option(t, t));
   sel.value = state.typeName;
   const scene = m.scene.scenes[state.typeName];
-  setPartScene(scene, state.geometryEditPending);
+  setPartScene(scene);
   preview.show(scene);
   if (!$('familyName').dataset.touched) $('familyName').value = m.familyName;
   const s = m.spec;
@@ -1370,7 +1246,6 @@ function renderTemplateReview(metadata) {
   if (scene === state.templateReviewScene) return;
   state.templateReviewScene = scene;
   const thickness = hostThickness(scene, metadata?.placement);
-  updateGeometrySnapTargets(scene);
   preview?.setTemplateScene(scene, thickness);
   $('templateReviewLayers').classList.toggle('hidden', !scene);
   const twoD = ['annotation', 'detail'].includes(state.result?.spec?.familyKind);
@@ -1478,7 +1353,7 @@ function onTemplatePicked(m) {
 }
 
 function create() {
-  if (state.busy || state.geometryEditPending || !state.result) return;
+  if (state.busy || !state.result) return;
   const active = isActiveBuild();
   if (active && !state.editTitle) {
     if (!state.templates?.active) { toast('Open a family template in Revit first, or choose Template.'); return; }
@@ -1892,10 +1767,6 @@ function wire() {
     }
   };
   $('partList').onchange = e => setPartSelection(Array.from(e.target.selectedOptions, o => Number(o.value)));
-  $('geometryAction').onchange = syncGeometryEditor;
-  $('geometryAxis').onchange = syncGeometryEditor;
-  $('geometryFace').onchange = syncGeometryEditor;
-  $('btnGeometryApply').onclick = applyGeometryInput;
   $('partPrompt').oninput = () => { clearPartProposal(); syncPartActions(); };
   $('btnRefineParts').onclick = () => {
     const parts = [...selectedSources().values()];
@@ -2103,7 +1974,6 @@ function wire() {
   // dock
   $('btnBack').onclick = () => showView('describe');
   $('btnPrevious').onclick = () => send('previous');
-  $('btnRedoGeometry').onclick = () => send('redoGeometryEdit');
   $('btnStop').onclick = () => send('stop');
   $('btnBrowser').onclick = () => send('openInBrowser', { typeName: state.typeName });
   $('btnCreate').onclick = create;

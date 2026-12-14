@@ -41,7 +41,6 @@ export function createPreview(container, onPartPick) {
   controls.enableDamping = true;
 
   const content = new THREE.Group();
-
   const planeGroup = new THREE.Group();
   const dimGroup = new THREE.Group();
   const symbolGroup = new THREE.Group();
@@ -214,7 +213,7 @@ export function createPreview(container, onPartPick) {
         return extrudeIn(shape, b.u, b.v, b.w, Math.min(o.range[0], o.range[1]), Math.abs(o.range[1] - o.range[0]));
       }
       case 'revolve': {
-        // Lathe turns (r, h) about +Y; map +Y â†’ axis, +Z â†’ first other axis (angle 0), +X â†’ axis Ã— that.
+        // Lathe turns (r, h) about +Y; map +Y → axis, +Z → first other axis (angle 0), +X → axis × that.
         const ax = AXIS(o.axis || 'z'), oth = OTHER(ax);
         const a = UNIT[ax], e = UNIT[oth[0]], f = [a[1] * e[2] - a[2] * e[1], a[2] * e[0] - a[0] * e[2], a[0] * e[1] - a[1] * e[0]];
         const origin = [0, 0, 0]; origin[oth[0]] = o.center[0]; origin[oth[1]] = o.center[1];
@@ -590,9 +589,7 @@ export function createPreview(container, onPartPick) {
     const wasVisible = template.visible;
     template.visible = false;
     try { return capture(maxSide); }
-    finally {
-      template.visible = wasVisible;
-    }
+    finally { template.visible = wasVisible; }
   }
 
   function fitOrtho(half) {

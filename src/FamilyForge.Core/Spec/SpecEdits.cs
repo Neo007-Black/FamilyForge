@@ -7,7 +7,7 @@ using Newtonsoft.Json.Linq;
 namespace FamilyForge.Core.Spec
 {
     /// <summary>Renames that keep every reference in the spec consistent (formulas, plane offsets, dimensions, types, materials).</summary>
-    public static partial class SpecEdits
+    public static class SpecEdits
     {
         public static void RenameParameter(FamilySpec s, string oldName, string newName)
         {

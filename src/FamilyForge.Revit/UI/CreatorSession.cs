@@ -50,7 +50,6 @@ namespace FamilyForge.Revit.UI
         private Draft _current;
         private (string Id, string Original, FamilySpec Spec, string Request, List<string> Changes) _partProposal;
         private readonly Stack<Draft> _history = new Stack<Draft>();
-        private readonly Stack<Draft> _redoGeometry = new Stack<Draft>();
         private string _previewRevision;
         private string _description = "", _units = "metric", _mode = SpecModes.Parametric, _category = "Auto";
         private readonly HistoryStore _historyStore = new HistoryStore();
@@ -127,8 +126,6 @@ namespace FamilyForge.Revit.UI
                     case "discardPartRefinement": if (_partProposal.Id == (string)m["id"]) _partProposal = default; break;
                     case "create": await RunAsync(() => CreateAsync(m)); break;
                     case "previous": Previous(); break;
-                    case "redoGeometryEdit": RedoGeometryEdit(); break;
-                    case "geometryEdit": ApplyGeometryEdit(m); break;
                     case "stop": _cts?.Cancel(); Step("Stopping…"); break;
                     case "renameParam": Rename(m, param: true); break;
                     case "renameMaterial": Rename(m, param: false); break;
@@ -556,7 +553,7 @@ namespace FamilyForge.Revit.UI
             Step($"Spec ready after {r.Attempts} attempt(s)", "done");
 
             // Preview only: nothing is built in Revit until the user clicks Create family.
-            ClearDraftHistory();
+            _history.Clear();
             var draft = NewDraft(r.Spec, r.Attempts);
             _current = draft;
             SendResult(draft);
@@ -641,7 +638,7 @@ namespace FamilyForge.Revit.UI
             draft.Changes = SpecDiff.Compare(_current.Spec, draft.Spec);
             if (fields != null) draft.Changes.Changed = fields;
             draft.ChangeRequest = request;
-            RememberDraft();
+            _history.Push(_current);
             _current = draft;
             SendResult(draft);
             Step("Applied the selected part changes. Use Undo to restore the previous version.", "done");
@@ -758,7 +755,7 @@ namespace FamilyForge.Revit.UI
             _description = change;
             _category = info.Category;
             _editTitle = info.Title; _editPath = info.Path;
-            ClearDraftHistory();
+            _history.Clear();
             _current = NewDraft(r.Spec, r.Attempts);
             SendResult(_current);
             Send("editMode", new { title = _editTitle });
@@ -813,7 +810,7 @@ namespace FamilyForge.Revit.UI
             var draft = NewDraft(r.Spec, r.Attempts);
             draft.Changes = SpecDiff.Compare(_current.Spec, r.Spec);
             draft.ChangeRequest = request;
-            RememberDraft();
+            _history.Push(_current);
             _current = draft;
             SendResult(draft);
             string what = draft.Changes.Empty ? "nothing changed" : $"{draft.Changes.Added.Count + draft.Changes.Changed.Count + draft.Changes.Removed.Count} change(s)";
@@ -877,7 +874,7 @@ namespace FamilyForge.Revit.UI
                 draft.Changes = SpecDiff.Compare(_current.Spec, spec);
                 draft.ChangeRequest = action == "remove" ? "Remove the 2D symbol" : action == "set" ? "2D symbol from your sketch" : "2D symbol settings";
                 draft.Review = _current.Review;
-                RememberDraft();
+                _history.Push(_current);
                 _current = draft;
                 SendResult(draft);
                 string asText = spec.PlanSymbol?.As == PlanSymbols.Detail ? "a detail item" : spec.PlanSymbol?.As == PlanSymbols.Annotation ? "a generic annotation" : "symbolic lines";
@@ -936,7 +933,7 @@ namespace FamilyForge.Revit.UI
                 var draft = NewDraft(spec, _current.Attempts);
                 draft.Changes = SpecDiff.Compare(_current.Spec, spec);
                 draft.ChangeRequest = $"2D symbol from {source}";
-                RememberDraft();
+                _history.Push(_current);
                 _current = draft;
                 SendResult(draft);
             }
@@ -984,73 +981,13 @@ namespace FamilyForge.Revit.UI
                 || w.Contains("could not be created") || w.Contains("were not created"))).Select(w => "Revit: " + w).ToList();
         }
 
-        private void ClearDraftHistory()
-        {
-            _history.Clear();
-            _redoGeometry.Clear();
-        }
-
-        private void RememberDraft()
-        {
-            _history.Push(_current);
-            _redoGeometry.Clear();
-        }
-
         private void Previous()
         {
             if (_cts != null || _history.Count == 0) return;
-            _redoGeometry.Push(_current);
             _current = _history.Pop();
             SendResult(_current);
             Step("Returned to the previous version.", "done");
             SendState();
-        }
-
-        private void RedoGeometryEdit()
-        {
-            if (_cts != null || _redoGeometry.Count == 0) return;
-            _history.Push(_current);
-            _current = _redoGeometry.Pop();
-            SendResult(_current);
-            Step("Restored the next version.", "done");
-            SendState();
-        }
-
-        private void ApplyGeometryEdit(JObject message)
-        {
-            try
-            {
-                if (_cts != null || _current == null)
-                    throw new FormatException("Wait for the current operation to finish before editing geometry.");
-                if (message["revision"]?.Type != JTokenType.String || (string)message["revision"] != _previewRevision)
-                    throw new FormatException("The preview changed. Select the parts again and retry.");
-                if (!(message["edit"] is JObject edit) || edit.ToString(Formatting.None).Length > 16000)
-                    throw new FormatException("Select fewer parts or provide a supported geometry operation.");
-
-                var spec = SpecEdits.ApplyGeometryEdit(_current.Spec, edit);
-                if (JToken.DeepEquals(JObject.FromObject(spec), JObject.FromObject(_current.Spec)))
-                {
-                    Send("geometryEditResult", new { ok = true, revision = _previewRevision });
-                    return;
-                }
-                var validation = SpecValidator.Validate(spec);
-                if (!validation.Ok) throw new FormatException(validation.Errors.First());
-                var scene = PreviewScene.Build(spec);
-                var draft = new Draft
-                {
-                    Spec = spec, Validation = validation, Checks = SpecChecks.Run(spec, validation),
-                    Attempts = _current.Attempts,
-                };
-                RememberDraft();
-                _current = draft;
-                SendResult(draft, scene);
-                SendState();
-                Send("geometryEditResult", new { ok = true, revision = _previewRevision });
-            }
-            catch (FormatException e)
-            {
-                Send("geometryEditResult", new { ok = false, error = e.Message, revision = _previewRevision });
-            }
         }
 
         /// <summary>Build into the open family or a template, save, load, and place.</summary>
@@ -1203,7 +1140,7 @@ namespace FamilyForge.Revit.UI
             _units = e.Units == "imperial" ? "imperial" : "metric";
             _mode = e.Spec.Mode;
             _lastSaved = e.RfaPath;
-            ClearDraftHistory();
+            _history.Clear();
             _current = new Draft { Spec = e.Spec, Validation = v, Checks = SpecChecks.Run(e.Spec, v) };
             Send("historyOpened", new { name = e.Name, description = _description, units = _units, rfaPath = e.RfaPath });
             SendResult(_current);
@@ -1456,7 +1393,7 @@ namespace FamilyForge.Revit.UI
 
         // ------------------------------------------------------------------ results
 
-        private void SendResult(Draft d, JObject scene = null)
+        private void SendResult(Draft d)
         {
             _partProposal = default;
             var standards = FirmStandards.Load(AppSettings.Load().StandardsFolder);
@@ -1467,7 +1404,7 @@ namespace FamilyForge.Revit.UI
                 spec = JObject.FromObject(d.Spec),
                 targetCategory = Categories.TryGet(d.Spec.Category, d.Spec.BuiltInCategory, out var targetCategory)
                     ? Categories.DisplayName(targetCategory) : d.Spec.BuiltInCategory ?? d.Spec.Category,
-                scene = scene ?? PreviewScene.Build(d.Spec),
+                scene = PreviewScene.Build(d.Spec),
                 checks = d.Checks,
                 build = d.Build?.ToJson(),
                 review = d.Review,
@@ -1480,7 +1417,7 @@ namespace FamilyForge.Revit.UI
 
         private void SendState() => Send("state", new
         {
-            busy = _cts != null, canPrevious = _history.Count > 0, canRedo = _redoGeometry.Count > 0, hasDraft = _current != null,
+            busy = _cts != null, canPrevious = _history.Count > 0, hasDraft = _current != null,
             versions = _current == null ? 0 : _history.Count + 1,
         });
 
@@ -1493,7 +1430,6 @@ namespace FamilyForge.Revit.UI
             var v = SpecValidator.Validate(spec);
             if (!v.Ok) throw new InvalidOperationException(string.Join("\n", v.Errors));
             // Renames do not change geometry; the next build or Create family applies them.
-            _redoGeometry.Clear();
             _current.Spec = spec; _current.Validation = v; _current.Checks = SpecChecks.Run(spec, v);
             _current.Build = null;
             SendResult(_current);
@@ -1518,7 +1454,6 @@ namespace FamilyForge.Revit.UI
                 if (spec.Types.Count == 1) p.Value = on;
                 var yv = SpecValidator.Validate(spec);
                 if (!yv.Ok) { SendResult(_current); return; }
-                _redoGeometry.Clear();
                 _current = new Draft { Spec = spec, Validation = yv, Checks = SpecChecks.Run(spec, yv), Attempts = _current.Attempts, Review = _current.Review, Changes = _current.Changes, ChangeRequest = _current.ChangeRequest };
                 SendResult(_current);
                 SendState();
@@ -1539,7 +1474,6 @@ namespace FamilyForge.Revit.UI
                 return;
             }
             var review = _current.Review;
-            _redoGeometry.Clear();
             _current = new Draft { Spec = spec, Validation = v, Checks = SpecChecks.Run(spec, v), Attempts = _current.Attempts, Review = review, Changes = _current.Changes, ChangeRequest = _current.ChangeRequest };
             SendResult(_current);
             SendState();
@@ -1553,7 +1487,7 @@ namespace FamilyForge.Revit.UI
             var v = SpecValidator.Validate(spec);
             if (!v.Ok) throw new InvalidOperationException("The spec is not valid:\n" + string.Join("\n", v.Errors.Take(10)));
             _mode = spec.Mode;
-            ClearDraftHistory();
+            _history.Clear();
             _current = new Draft { Spec = spec, Validation = v, Checks = SpecChecks.Run(spec, v) };
             SendResult(_current);
             Step("Spec loaded. Review the preview, then Create family builds it in Revit.", "done");
