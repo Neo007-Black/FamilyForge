@@ -5,10 +5,11 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using FamilyForge.Core.Spec;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 namespace FamilyForge.Core.Settings
 {
-    /// <summary>One approved family: the spec that was built by Create family, plus what is needed to reopen it.</summary>
+    /// <summary>A saved family, its review evidence, and the information needed to reopen it.</summary>
     public class HistoryEntry
     {
         [JsonProperty("id")] public string Id { get; set; }
@@ -22,11 +23,15 @@ namespace FamilyForge.Core.Settings
         /// <summary>Small PNG data URL of the preview.</summary>
         [JsonProperty("thumbnail")] public string Thumbnail { get; set; }
         [JsonProperty("spec")] public FamilySpec Spec { get; set; }
+        [JsonProperty("qualityReview", NullValueHandling = NullValueHandling.Ignore)] public FamilyQualityReview QualityReview { get; set; }
+        [JsonProperty("buildReport", NullValueHandling = NullValueHandling.Ignore)] public JObject BuildReport { get; set; }
+        [JsonProperty("rfaFingerprint", NullValueHandling = NullValueHandling.Ignore)] public string RfaFingerprint { get; set; }
+        [JsonProperty("approvedAt", NullValueHandling = NullValueHandling.Ignore)] public DateTime? ApprovedAt { get; set; }
     }
 
     /// <summary>
-    /// Keeps the last <see cref="Capacity"/> approved families in %APPDATA%\FamilyForge\history\ (one JSON file each).
-    /// Saving a family with the same name replaces its entry, so each family appears once at its latest approved version.
+    /// Keeps the last <see cref="Capacity"/> saved families in %APPDATA%\FamilyForge\history\ (one JSON file each).
+    /// Saving a family with the same name replaces its entry, so each family appears once at its latest saved version.
     /// </summary>
     public class HistoryStore
     {
@@ -53,18 +58,48 @@ namespace FamilyForge.Core.Settings
             e.Id = IdFor(e.Name ?? e.Spec.Name);
             e.SavedAt = DateTime.Now;
             if (e.Thumbnail != null && e.Thumbnail.Length > MaxThumbnailChars) e.Thumbnail = null;
-            string path = PathFor(e.Id);
-            File.WriteAllText(path + ".tmp", JsonConvert.SerializeObject(e, Formatting.Indented));
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(path + ".tmp", path);
+            Write(e);
             Trim();
             return e;
+        }
+
+        public HistoryEntry Approve(string id, string expectedFingerprint)
+        {
+            var entry = Get(id);
+            if (entry?.QualityReview == null || entry.QualityReview.Blockers.Count > 0)
+                throw new InvalidOperationException("Resolve the approval blockers and rebuild the family.");
+            if (!string.Equals(entry.RfaFingerprint, expectedFingerprint, StringComparison.Ordinal) ||
+                !FamilyQualityReview.MatchesFile(entry))
+                throw new InvalidOperationException("The saved RFA changed or is unavailable. Rebuild the family before approving it.");
+            entry.ApprovedAt = entry.ApprovedAt ?? DateTime.UtcNow;
+            Write(entry);
+            return entry;
+        }
+
+        private void Write(HistoryEntry entry)
+        {
+            string path = PathFor(entry.Id);
+            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllText(temporary, JsonConvert.SerializeObject(entry, Formatting.Indented));
+                if (File.Exists(path)) File.Replace(temporary, path, null);
+                else File.Move(temporary, path);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
         }
 
         /// <summary>Newest first, without the specs (for the gallery).</summary>
         public List<HistoryEntry> List()
         {
-            return LoadAll().Select(e => { e.Spec = null; return e; }).ToList();
+            return LoadAll().Select(e =>
+            {
+                e.Spec = null;
+                e.BuildReport = null;
+                e.QualityReview = null;
+                e.RfaFingerprint = null;
+                return e;
+            }).ToList();
         }
 
         public HistoryEntry Get(string id)

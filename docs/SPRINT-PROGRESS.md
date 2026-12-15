@@ -19,7 +19,7 @@ The sprint branch `codex/familyforge-beta-sprint` starts from `3ca0d453df2995ce0
 | D4 | P0/P1 | Implemented for basic forms. Core and web tests passed. | Live Revit verification deferred. Door fit, advanced native constraints and connectors remain outside strict approval. |
 | D5 | P1 | Implemented opt-in scratch-project checks for the initial family scope. | Live Revit validation deferred. Door leaf fit and swing, nonrectangular openings, and broader MEP categories remain outside this checkpoint. |
 | D6 | P0/P1 | Not started | Structured native QA, explicit approval, revisioned compatible reuse with zero provider calls. |
-| D7 | P0 | Not started | Integration, compatibility matrix, performance evidence, and packaging. |
+| D7 | P0 | Local preview scope. | Reference builds, automated workflow and installer verification. Native acceptance pending. |
 
 ## Day 1. Template resolution
 
@@ -109,3 +109,9 @@ Removing the manual editor removed the preview part-picking function and truncat
 - For doors and windows the report checks the intended wall host, wall volume lost to the opening, equivalent full-depth cut area against native Width and Height, and available hand/facing controls. A window sill probe applies a 100 mm change and checks instance elevation. Cut area is a proxy for a rectangular opening and does not certify frame fit, rough opening shape, or swing.
 - In Revit 2022–2026 the ceiling case checks one HVAC connector's location, direction, shape, size and classification, then attempts a direct connection to a matching scratch duct. Earlier Revit versions explicitly report the ceiling probe unavailable. A missing project type or untested combination is shown in the results.
 - The user requested that live Revit testing be skipped. No live placement, cutting or connector result is recorded. Revit 2019 and 2024 reference builds and the Review bridge tests passed before packaging.
+
+### Day 6 and Day 7. Draft approval and local preview
+
+Recent now records drafts, the build report, QA blockers, unverified checks, and the fingerprint of the saved RFA. Required project checks for doors, windows, and air terminals must pass for every declared type before a user can confirm approval. Only approved families can be saved as examples. A blocked result still leaves the saved draft available. Older history entries require a fresh build before approval. The existing example library remains available. Automatic reuse is deferred.
+
+Day 7 packages an unsigned local preview with the approval workflow and documents its verification limits. Live Revit testing was skipped at the user's request. Reference builds, automated and browser checks, and installer verification are tracked independently.

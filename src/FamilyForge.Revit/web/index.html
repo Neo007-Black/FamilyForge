@@ -33,7 +33,7 @@
       <span class="ver" id="versionLabel"></span>
       <button class="pill" id="btnHelp" title="How to use FamilyForge">Help</button>
       <button class="pill" id="btnReportIssue" title="Send an issue or error report to support">Report issue</button>
-      <button class="pill" id="btnRecent" title="Your last five approved families">Recent</button>
+      <button class="pill" id="btnRecent" title="Your last five saved families">Recent</button>
       <button class="pill" id="btnProvider" title="AI connection"><span class="dot" id="providerDot"></span><span id="providerName">AI</span><span class="pill-dim" id="providerModel"></span></button>
       <button class="pill square" id="btnNewWindow" title="Open another FamilyForge window">+</button>
       <button class="pill square" id="btnFullScreen" title="Full screen (F11). Esc leaves it.">⛶</button>
@@ -199,7 +199,7 @@
       <div class="progress" id="progressDescribe"></div>
 
       <section class="recent" id="recentSection">
-        <div class="eyebrow row-between">Recent approved families <button class="link-btn" id="btnMyExamples" title="Families you approved with 'Looks right, learn from this'">My examples</button></div>
+        <div class="eyebrow row-between">Recent saved families <button class="link-btn" id="btnMyExamples" title="Approved family examples">My examples</button></div>
         <div class="recent-grid" id="recentGrid"></div>
       </section>
     </div>
@@ -380,6 +380,11 @@
           <summary>Checks <span class="badge hidden" id="checksBadge"></span></summary>
           <div id="buildFacts" class="facts"></div>
           <div id="checks" class="checks"></div>
+          <div id="approvalReview" class="native-flex hidden">
+            <div class="hint" id="approvalStatus" aria-live="polite"></div>
+            <div id="approvalDetails" class="checks"></div>
+            <button type="button" class="ghost-btn sm accent" id="btnApproveFamily">Approve family</button>
+          </div>
           <button class="link-btn" id="btnExportSpec">Export spec…</button>
         </details>
         <details class="section fold hidden" id="batchBox" open>
@@ -441,7 +446,7 @@
       <button class="ghost-btn hidden" id="btnStop">Stop</button>
       <button class="ghost-btn" id="btnPrevious" title="Restore the previous version">Undo</button>
       <button class="ghost-btn" id="btnBrowser" title="Open the preview in your browser">⤢</button>
-      <button class="ghost-btn hidden" id="btnLearn" title="You checked it in Revit and it's right: similar requests will follow this family">Looks right, learn from this</button>
+      <button class="ghost-btn hidden" id="btnLearn" title="Add the approved family to My examples">Save as example</button>
       <button class="ghost-btn hidden" id="btnOpenFamily" title="Open the saved .rfa in the Family Editor">Open family</button>
       <button class="ghost-btn" id="btnRefine" title="Review the current JSON spec and select issues to fix">Refine</button>
       <button class="gold-btn" id="btnCreate">Create family</button>
@@ -453,7 +458,7 @@
 <div class="drawer-scrim hidden" id="recentDrawer">
   <aside class="drawer">
     <div class="panel-head"><span class="serif drawer-title">Recent families</span><button class="ghost-btn sm" data-close>✕</button></div>
-    <p class="hint">Your last five approved families, at the version you created. Click one to open it.</p>
+    <p class="hint">Your last five saved families. Open one to see its draft or approval status.</p>
     <div id="recentList" class="recent-list"></div>
   </aside>
 </div>
@@ -497,7 +502,7 @@
       <li>Press Generate. Answer the questions in <b>Before I build</b> (tick main parameters or choose All parameters adjustable manually), or skip them.</li>
       <li>Check the preview: types, sizes, plan/front/side. Use Change with AI or Refine to fix anything.</li>
       <li>Press Create family. It is built in Revit, saved and placed in your project. Check the size check card.</li>
-      <li>If it's right, press <b>Looks right, learn from this</b>: similar families will follow it.</li>
+      <li>Review the saved RFA in Revit. In <b>Checks</b>, approve the family after its required checks pass.</li>
     </ol>
     <h3>Other ways to start</h3>
     <ul>
@@ -525,7 +530,7 @@
 <div class="drawer-scrim hidden" id="examplesDrawer">
   <aside class="drawer">
     <div class="panel-head"><span class="serif drawer-title">My examples</span><button class="ghost-btn sm" data-close>✕</button></div>
-    <p class="hint">Families you approved with "Looks right, learn from this". The closest ones guide each new family. They stay on this PC.</p>
+    <p class="hint">Approved families saved as examples. Matching examples can guide new designs.</p>
     <div id="examplesList" class="examples-list"></div>
   </aside>
 </div>

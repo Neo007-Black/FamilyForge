@@ -398,3 +398,21 @@ test('scratch-project failures appear in Checks without marking the saved RFA as
   assert.equal(find('checksBadge').textContent, 1);
   assert.equal(find('buildChecksSection').open, true);
 });
+
+test('a saved draft shows approval blockers and only approved families can be saved as examples', () => {
+  const { find, receive } = fixture();
+  receive({ type: 'created', message: 'Saved RFA' });
+  receive({ type: 'approval', review: { blockers: ['Missing <wall opening>'], unverified: ['Door swing'] } });
+  assert.equal(find('btnApproveFamily').disabled, true);
+  assert.equal(find('btnLearn').classList.contains('hidden'), true);
+  assert.match(find('approvalDetails').innerHTML, /Missing &lt;wall opening&gt;/);
+  assert.match(find('approvalDetails').innerHTML, /Door swing/);
+
+  receive({ type: 'approval', review: { blockers: [], unverified: [] } });
+  assert.equal(find('btnApproveFamily').disabled, false);
+  assert.equal(find('btnLearn').classList.contains('hidden'), true);
+
+  receive({ type: 'approval', review: { approved: true, blockers: [], unverified: [] } });
+  assert.equal(find('btnApproveFamily').classList.contains('hidden'), true);
+  assert.equal(find('btnLearn').classList.contains('hidden'), false);
+});
