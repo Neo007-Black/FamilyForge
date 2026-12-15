@@ -163,7 +163,7 @@ namespace FamilyForge.Revit.RevitOps
         internal BuildReport Build(Application app)
         {
             var report = BuildOnce(app);
-            if (_spec.StrictParametric || !_retryWithoutAutomaticDimensions) return report;
+            if (!_retryWithoutAutomaticDimensions) return report;
 
             var retry = new FamilyBuilder(app, _beforeAutomaticDimensions, _opt) { _skipAutomaticDimensions = true };
             var fallback = retry.BuildOnce(app);
@@ -177,11 +177,6 @@ namespace FamilyForge.Revit.RevitOps
             if (_res == null && _rep.Errors.Count == 0) Prepare();
             if (_rep.Errors.Count > 0) return _rep;
             _app = app;
-            if (_spec.StrictParametric && _opt.TargetDocument != null)
-            {
-                _rep.Errors.Add("Strict parametric verification requires a new family. Select a template to keep the open family unchanged.");
-                return _rep;
-            }
             BuiltInCategory target = BuiltInCategory.INVALID;
             TemplateMetadata templateMetadata = null;
             if (_opt.TargetDocument != null)
@@ -287,7 +282,6 @@ namespace FamilyForge.Revit.RevitOps
                 if (PlanSymbols.AsComponent(_spec)) PlaceSymbolComponent();
                 FallbackSolids(_lineArrayOriginals.Keys.Where(id => !_placedNested.Contains(id)).ToList());
                 FlexTypes();
-                if (_spec.StrictParametric && _rep.Errors.Count > 0) return _rep;
                 Measure();
                 MeasureSize();
                 if (_ownsDoc && templateMetadata != null)
@@ -3216,10 +3210,6 @@ namespace FamilyForge.Revit.RevitOps
                     return;
                 }
             }
-            if (audit && _ownsDoc && (!_spec.StrictParametric || _rep.Errors.Count == 0))
-                MeasureRangeSamples();
-            if (_spec.StrictParametric && _rep.Errors.Count == 0)
-                RequireMeasuredVariation();
         }
 
         private void Measure()

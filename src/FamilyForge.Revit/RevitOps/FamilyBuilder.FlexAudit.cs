@@ -25,8 +25,7 @@ namespace FamilyForge.Revit.RevitOps
                 _flexReportTruncated = true;
                 var message = $"Native flex reporting reached {MaxFlexRows} measurements. Remaining cases are unverified.";
                 _rep.FlexChecks.Add(new JObject { ["type"] = "Remaining types", ["status"] = "unsupported", ["message"] = message });
-                if (_spec.StrictParametric) _rep.Errors.Add(message);
-                else _rep.Warnings.Add(message);
+                _rep.Warnings.Add(message);
             }
             return false;
         }
@@ -34,8 +33,7 @@ namespace FamilyForge.Revit.RevitOps
         private void FlexFailure(string type, string sample, string message)
         {
             AddFlexRow(new JObject { ["type"] = type, ["sample"] = sample, ["status"] = "failed", ["message"] = message });
-            if (_spec.StrictParametric) _rep.Errors.Add(message);
-            else _rep.Warnings.Add(message);
+            _rep.Warnings.Add(message);
         }
 
         private void MeasurePrimitiveType(TypeSpec type, string sample)
@@ -55,7 +53,7 @@ namespace FamilyForge.Revit.RevitOps
                     bool supported = part.Repeat == null && part.Rotate == null && !part.IsVoid &&
                         (part.Kind == SolidKinds.Box && part.Fillet == null ||
                          part.Kind == SolidKinds.Cylinder && part.InnerRadius == null ||
-                         !_spec.StrictParametric && part.Kind == SolidKinds.Extrude && part.Thickness == null);
+                         part.Kind == SolidKinds.Extrude && part.Thickness == null);
                     if (!supported)
                     {
                         row["status"] = "unsupported";
@@ -96,8 +94,6 @@ namespace FamilyForge.Revit.RevitOps
                     if (reason != null)
                     {
                         row["message"] = reason;
-                        if (_spec.StrictParametric)
-                            _rep.Errors.Add($"Type '{type.Name}', part '{part.Id}': {reason}");
                     }
                     AddFlexRow(row);
                 }
@@ -187,50 +183,6 @@ namespace FamilyForge.Revit.RevitOps
             if (!parallel.Any(face => face.FaceNormal[axis] < 0) || !parallel.Any(face => face.FaceNormal[axis] > 0))
                 throw new InvalidOperationException("The native form has no pair of opposing planar faces.");
             return (U.ToMm(parallel.Min(face => face.Origin[axis])), U.ToMm(parallel.Max(face => face.Origin[axis])));
-        }
-
-        private void MeasureRangeSamples()
-        {
-            foreach (var sample in StrictParametric.RangeSamples(_beforeAutomaticDimensions ?? _spec))
-            {
-                if (_flexReportTruncated) break;
-                using (var transaction = new Transaction(_doc, "FamilyForge flex QA"))
-                {
-                    QuietFailures.Attach(transaction);
-                    try
-                    {
-                        if (transaction.Start() != TransactionStatus.Started)
-                            throw new InvalidOperationException("Revit did not start the measurement transaction.");
-                        SetTypeValues(sample, first: false);
-                        _doc.Regenerate();
-                        MeasurePrimitiveType(sample, "range");
-                    }
-                    catch (Autodesk.Revit.Exceptions.RegenerationFailedException) { throw; }
-                    catch (Exception e) { FlexFailure(sample.Name, "range", $"Range sample '{sample.Name}' failed: {e.Message}"); }
-                    finally
-                    {
-                        if (transaction.HasStarted() && !transaction.HasEnded() &&
-                            transaction.RollBack() != TransactionStatus.RolledBack)
-                            throw new InvalidOperationException("Revit did not restore the original family values after flex QA.");
-                    }
-                }
-            }
-        }
-
-        private void RequireMeasuredVariation()
-        {
-            foreach (var part in (_beforeAutomaticDimensions ?? _spec).Solids.Where(solid => !solid.IntentionalFixed))
-            {
-                var rows = _rep.FlexChecks.OfType<JObject>().Where(row => (string)row["part"] == part.Id &&
-                    (string)row["status"] == "passed").ToArray();
-                bool varies = rows.Length > 1 && rows.Skip(1).Any(row =>
-                    !WithinTolerance(rows[0]["actualMinMm"].Values<double>().ToArray(), row["actualMinMm"].Values<double>().ToArray()) ||
-                    !WithinTolerance(rows[0]["actualMaxMm"].Values<double>().ToArray(), row["actualMaxMm"].Values<double>().ToArray()));
-                if (varies) continue;
-                string message = $"Part '{part.Id}' has no measured native variation. Supply differing family types or valid parameter bounds.";
-                _rep.Errors.Add(message);
-                AddFlexRow(new JObject { ["type"] = "Variation", ["part"] = part.Id, ["status"] = "failed", ["message"] = message });
-            }
         }
     }
 }

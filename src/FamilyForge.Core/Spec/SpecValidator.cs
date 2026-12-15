@@ -398,7 +398,6 @@ namespace FamilyForge.Core.Spec
             Fittings.Validate(s, r);
             TwoD.Validate(s, r);
             PlanSymbols.Validate(s, r);
-            StrictParametric.Validate(s, r);
 
             if (s.Mode == SpecModes.Parametric)
             {

@@ -199,7 +199,7 @@
       <div class="progress" id="progressDescribe"></div>
 
       <section class="recent" id="recentSection">
-        <div class="eyebrow row-between">Recent saved families <button class="link-btn" id="btnMyExamples" title="Approved family examples">My examples</button></div>
+        <div class="eyebrow row-between">Recent saved families <button class="link-btn" id="btnMyExamples" title="Saved family examples">My examples</button></div>
         <div class="recent-grid" id="recentGrid"></div>
       </section>
     </div>
@@ -296,10 +296,6 @@
             <div class="hint" id="templateBuildHint" aria-live="polite"></div>
             <button type="button" class="ghost-btn sm" id="templateInspectionCancel">Cancel inspection</button>
           </div>
-          <div id="strictParametricRow" class="strict-parametric hidden">
-            <label class="check"><input type="checkbox" id="strictParametric" aria-describedby="strictParametricHint"> Require verified parametric constraints</label>
-            <div class="hint" id="strictParametricHint">Save only when the build can verify the required native constraints and the shape of each declared type.</div>
-          </div>
           <div id="projectCheckRow" class="strict-parametric hidden">
             <label class="check"><input type="checkbox" id="projectCheck" aria-describedby="projectCheckHint"> Test placement in a scratch project</label>
             <div class="hint" id="projectCheckHint">Save the RFA and run placement checks without loading it into your open project.</div>
@@ -380,11 +376,6 @@
           <summary>Checks <span class="badge hidden" id="checksBadge"></span></summary>
           <div id="buildFacts" class="facts"></div>
           <div id="checks" class="checks"></div>
-          <div id="approvalReview" class="native-flex hidden">
-            <div class="hint" id="approvalStatus" aria-live="polite"></div>
-            <div id="approvalDetails" class="checks"></div>
-            <button type="button" class="ghost-btn sm accent" id="btnApproveFamily">Approve family</button>
-          </div>
           <button class="link-btn" id="btnExportSpec">Export spec…</button>
         </details>
         <details class="section fold hidden" id="batchBox" open>
@@ -458,7 +449,7 @@
 <div class="drawer-scrim hidden" id="recentDrawer">
   <aside class="drawer">
     <div class="panel-head"><span class="serif drawer-title">Recent families</span><button class="ghost-btn sm" data-close>✕</button></div>
-    <p class="hint">Your last five saved families. Open one to see its draft or approval status.</p>
+    <p class="hint">Your five most recently saved families.</p>
     <div id="recentList" class="recent-list"></div>
   </aside>
 </div>

@@ -19,7 +19,6 @@ namespace FamilyForge.Core.Spec
         /// <summary>"parametric" (reference planes + labelled dimensions) or "complex" (fixed free-form solids).</summary>
         [JsonProperty("mode")] public string Mode { get; set; } = SpecModes.Parametric;
         /// <summary>Require measured native flex for supported forms. Omitted or false keeps regular build behavior.</summary>
-        [JsonProperty("strictParametric", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool StrictParametric { get; set; }
         /// <summary>Modifications and additions to a family that is open in Revit ("Edit existing .rfa"): its parameters and planes are reused, existing elements/parameters/types can be updated or deleted, and new elements added.</summary>
         [JsonProperty("editExisting", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool EditExisting { get; set; }
         /// <summary>Edit existing .rfa: Revit element IDs (solids, voids, connectors, symbolic lines, regions, nested instances, dimensions, planes) to delete before applying updates/replacements.</summary>

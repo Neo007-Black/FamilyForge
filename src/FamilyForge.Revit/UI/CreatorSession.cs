@@ -153,7 +153,6 @@ namespace FamilyForge.Revit.UI
                     case "browseTemplate": BrowseTemplate(); break;
                     case "openHistory": OpenHistory((string)m["id"]); break;
                     case "deleteHistory": _historyStore.Delete((string)m["id"] ?? ""); SendHistory(); break;
-                    case "approveFamily": ApproveFamily(m); break;
                     case "learn": Learn((string)m["name"], (string)m["revision"]); break;
                     case "openUrl": OpenUrl((string)m["url"]); break;
                     case "skipUpdate": { var st = AppSettings.Load(); st.SkipUpdateVersion = (string)m["version"] ?? ""; st.Save(); } break;
@@ -783,24 +782,11 @@ namespace FamilyForge.Revit.UI
             return Prompts.ParametricControlInstruction("main", null);
         }
 
-        private void ApproveFamily(JObject message)
-        {
-            if (_cts != null || _current?.Saved == null || (string)message["revision"] != _previewRevision ||
-                message["reviewedInRevit"]?.Type != JTokenType.Boolean || (bool)message["reviewedInRevit"] != true)
-                throw new InvalidOperationException("Confirm the Revit review for the current saved draft.");
-            _current.Saved = _historyStore.Approve(_current.Saved.Id, _current.Saved.RfaFingerprint);
-            Send("approval", new { review = ApprovalState(_current.Saved) });
-            SendHistory();
-            Send("toast", new { message = "Family approved." });
-        }
-
-        /// <summary>Add a reviewed revision to the existing local example library.</summary>
         private void Learn(string name, string revision)
         {
-            if (_cts != null || _current?.Saved?.ApprovedAt == null || revision != _previewRevision ||
-                !FamilyQualityReview.MatchesFile(_current.Saved))
-                throw new InvalidOperationException("Approve the current saved RFA before adding it to My examples.");
-            var saved = _current.Saved;
+            var saved = _current?.Saved;
+            if (_cts != null || saved?.Spec == null || revision != _previewRevision || !File.Exists(saved.RfaPath))
+                throw new InvalidOperationException("Save the current family before adding it to My examples.");
             name = string.IsNullOrWhiteSpace(name) ? saved.Name : name.Trim();
             if (string.IsNullOrWhiteSpace(name)) name = "My family";
             ExampleLibrary.Save(new SavedExample
@@ -1040,18 +1026,8 @@ namespace FamilyForge.Revit.UI
             if (string.IsNullOrEmpty(templatePath)) templatePath = null;
             if (templatePath != null) templatePath = RequireKnownTemplate(templatePath);
             var policy = ReadTemplatePolicy(intoActive ? null : (string)m["categoryPolicy"], templatePath);
-
-            if (m["strictParametric"] != null && m["strictParametric"].Type != JTokenType.Boolean)
-                throw new InvalidOperationException("Strict parametric must be on or off.");
-            bool strictParametric = (bool?)m["strictParametric"] ?? draft.Spec.StrictParametric;
-            if (strictParametric && intoActive)
-                throw new InvalidOperationException("Strict parametric verification requires a new family built from a template.");
             var spec = draft.Spec;
-            if (strictParametric != spec.StrictParametric)
-            {
-                spec = spec.Clone();
-                spec.StrictParametric = strictParametric;
-            }
+
             bool imperial = _units == "imperial";
             TemplateReview review = null;
             if (!intoActive)
@@ -1098,7 +1074,6 @@ namespace FamilyForge.Revit.UI
             }, cancellation);
             draft.Build = build;
             draft.Saved = null;
-            if (_current == draft) Send("approval", new { review = ApprovalState(null) });
             if (_current == draft)
             {
                 Send("buildReport", new { build = build.ToJson() });
@@ -1142,9 +1117,9 @@ namespace FamilyForge.Revit.UI
                     });
                 }
                 Send("buildReport", new { build = build.ToJson() });
-                Send("created", new { message = "Family saved as a draft. See Checks for scratch-project results.", path = build.RfaPath });
+                Send("created", new { message = "Family saved. See Checks for scratch-project results.", path = build.RfaPath });
                 await SaveToHistoryAsync(draft, spec, name, build);
-                Step("Family saved as a draft. Scratch-project results are in Checks.", "done");
+                Step("Family saved. Scratch-project results are in Checks.", "done");
                 return;
             }
             string msg;
@@ -1170,44 +1145,22 @@ namespace FamilyForge.Revit.UI
                 Step("Revit reported warnings. Press Refine to check the JSON spec, then Create family again after fixing it.", "error");
         }
 
-        private static object ApprovalState(HistoryEntry entry)
-        {
-            if (entry == null) return null;
-            var quality = entry.QualityReview;
-            var blockers = new List<string>(quality?.Blockers ?? new List<string>());
-            if (quality == null) blockers.Add("Rebuild to record approval checks for this older saved family.");
-            else if (!FamilyQualityReview.MatchesFile(entry))
-                blockers.Add("The saved RFA changed or is unavailable. Rebuild before approving.");
-            return new
-            {
-                approved = entry.ApprovedAt.HasValue && blockers.Count == 0,
-                blockers,
-                unverified = quality?.Unverified,
-                revitVersion = quality?.RevitVersion,
-            };
-        }
-
-        /// <summary>Save the built revision as a draft with its QA evidence and artifact fingerprint.</summary>
         private async Task SaveToHistoryAsync(Draft draft, FamilySpec builtSpec, string name, BuildReport build)
         {
             try
             {
-                var category = build.BuiltInCategory ?? builtSpec.BuiltInCategory ?? builtSpec.Category;
                 var entry = new HistoryEntry
                 {
                     Name = name, Category = builtSpec.Category, Mode = builtSpec.Mode, Units = _units,
                     Description = _description, RfaPath = build.RfaPath, Spec = builtSpec.Clone(),
-                    BuildReport = build.ToJson(),
-                    RfaFingerprint = FamilyQualityReview.Fingerprint(build.RfaPath),
-                    QualityReview = FamilyQualityReview.Evaluate(category, _uiapp.Application.VersionNumber,
-                        build.Ok, builtSpec.Types.Select(t => t.Name), build.FlexChecks, build.ProjectChecks)
+                    BuildReport = build.ToJson()
                 };
+                draft.Saved = entry;
                 entry.Thumbnail = (string)(await RequestSnapshotAsync(thumbnail: true) as JValue);
-                draft.Saved = _historyStore.Save(entry);
-                if (_current == draft) Send("approval", new { review = ApprovalState(draft.Saved) });
+                _historyStore.Save(entry);
                 SendHistory();
             }
-            catch (Exception e) { Send("toast", new { message = "The RFA was saved. Could not record its approval checks: " + e.Message }); }
+            catch (Exception e) { Send("toast", new { message = "The RFA was saved. Could not add it to Recent: " + e.Message }); }
         }
 
         private void SendHistory() => Send("history", new { items = _historyStore.List() });
@@ -1487,7 +1440,6 @@ namespace FamilyForge.Revit.UI
                 checks = d.Checks,
                 build = d.Build?.ToJson() ?? d.Saved?.BuildReport,
                 saved = !string.IsNullOrWhiteSpace(d.Saved?.RfaPath),
-                approval = ApprovalState(d.Saved),
                 review = d.Review,
                 familyName = standards.FamilyName(d.Spec.Category, d.Spec.Name),
                 attempts = d.Attempts,

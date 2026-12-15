@@ -2,7 +2,6 @@
   "name": "Day 4 Flex Check Panel and Cylinder",
   "category": "Generic Models",
   "mode": "parametric",
-  "strictParametric": true,
   "description": "Synthetic fixture for Revit Family Editor measurements. It uses a variable-width panel and a solid cylinder of constant radius with a variable top elevation.",
   "parameters": [
     { "name": "Panel Width", "kind": "length", "value": 200, "min": 120, "max": 320 },

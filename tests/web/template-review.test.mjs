@@ -286,50 +286,14 @@ test('Create Family shows the template blocker near the button and clears it on 
   assert.equal(find('createTemplateBlocker').classList.contains('hidden'), true);
 });
 
-test('strict parametric defaults from an imported spec and can be changed for a template build', () => {
-  const { accept, click, find, select, sent } = fixture({ mode: 'parametric', strictParametric: true });
+test('incoming legacy strict flag does not gate template creation or go back to the builder', () => {
+  const { accept, click, select, sent } = fixture({ mode: 'parametric', strictParametric: true });
   const request = select('');
-  assert.equal(find('strictParametricRow').classList.contains('hidden'), false);
-  assert.equal(find('strictParametric').checked, true);
   click('btnCreate');
-  assert.ok(!sent.some(m => m.type === 'create'), 'strict selection must not bypass template approval');
+  assert.ok(!sent.some(m => m.type === 'create'));
   accept(request, wall, 'approved');
   click('btnCreate');
-  assert.equal(sent.at(-1).strictParametric, true);
-
-  const checkbox = find('strictParametric');
-  checkbox.checked = false;
-  checkbox.onchange({ target: checkbox });
-  click('btnCreate');
-  assert.equal(sent.at(-1).strictParametric, false);
-});
-
-test('strict parametric is opt-in and stays out of active-family build messages', () => {
-  const { accept, click, find, receive, select, sent } = fixture({ mode: 'parametric' });
-  accept(select(wall), wall, 'approved');
-  click('btnCreate');
-  assert.equal(sent.at(-1).strictParametric, false);
-
-  const checkbox = find('strictParametric');
-  checkbox.checked = true;
-  checkbox.onchange({ target: checkbox });
-  receive({ type: 'templates', active: 'Disposable family', activeForms: 0, templates: [] });
-  const active = find('biActive');
-  find('biTemplate').checked = false;
-  active.checked = true;
-  active.onchange({ target: active });
-  assert.equal(find('strictParametricRow').classList.contains('hidden'), true);
-  assert.equal(checkbox.disabled, true);
-  click('btnCreate');
-  assert.equal(sent.at(-1).buildInto, 'active');
-  assert.ok(!Object.hasOwn(sent.at(-1), 'strictParametric'));
-});
-
-test('complex template builds omit the strict switch and parameter', () => {
-  const { accept, click, find, select, sent } = fixture({ mode: 'complex' });
-  accept(select(wall), wall, 'approved');
-  assert.equal(find('strictParametricRow').classList.contains('hidden'), true);
-  click('btnCreate');
+  assert.equal(sent.at(-1).type, 'create');
   assert.ok(!Object.hasOwn(sent.at(-1), 'strictParametric'));
 });
 
@@ -399,20 +363,13 @@ test('scratch-project failures appear in Checks without marking the saved RFA as
   assert.equal(find('buildChecksSection').open, true);
 });
 
-test('a saved draft shows approval blockers and only approved families can be saved as examples', () => {
+test('a successfully saved family can be an example even with a failed native measurement', () => {
   const { find, receive } = fixture();
+  assert.equal(find('btnLearn').classList.contains('hidden'), true);
+  receive({ type: 'buildReport', build: { ok: true, warnings: [], errors: [], flexChecks: [
+    { type: 'Large', part: 'Seat', status: 'failed', message: 'Seat bounds differ' },
+  ] } });
   receive({ type: 'created', message: 'Saved RFA' });
-  receive({ type: 'approval', review: { blockers: ['Missing <wall opening>'], unverified: ['Door swing'] } });
-  assert.equal(find('btnApproveFamily').disabled, true);
-  assert.equal(find('btnLearn').classList.contains('hidden'), true);
-  assert.match(find('approvalDetails').innerHTML, /Missing &lt;wall opening&gt;/);
-  assert.match(find('approvalDetails').innerHTML, /Door swing/);
-
-  receive({ type: 'approval', review: { blockers: [], unverified: [] } });
-  assert.equal(find('btnApproveFamily').disabled, false);
-  assert.equal(find('btnLearn').classList.contains('hidden'), true);
-
-  receive({ type: 'approval', review: { approved: true, blockers: [], unverified: [] } });
-  assert.equal(find('btnApproveFamily').classList.contains('hidden'), true);
   assert.equal(find('btnLearn').classList.contains('hidden'), false);
+  assert.match(find('checks').innerHTML, /Seat bounds differ/);
 });

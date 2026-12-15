@@ -16,7 +16,6 @@ const state = {
   canPrevious: false,
   versions: 0,
   created: false,
-  approval: null,
   typeName: null,
   overrides: {},
   steps: [],
@@ -37,8 +36,7 @@ const state = {
   partSelection: new Set(),
   partProposal: null,
   waitingForPartProposal: false,
-  strictBuildOverride: null,
-  resetStrictOnResult: false,
+  resetProjectCheckOnResult: false,
   lastError: '',
 };
 let preview = null;
@@ -47,7 +45,7 @@ let preview = null;
 
 function send(type, payload = {}) {
   if (['generate', 'loadSpec', 'openHistory', 'editExisting', 'previous'].includes(type))
-    state.resetStrictOnResult = true;
+    state.resetProjectCheckOnResult = true;
   const msg = { type, ...payload };
   if (host) host.postMessage(msg); else console.log('[no host]', msg);
 }
@@ -78,7 +76,7 @@ function onMessage(m) {
     case 'symbolSuggestions': state.suggestions = (m.more ? state.suggestions || [] : []).concat(m.items || []); renderSuggestions(); break;
     case 'preQuestions': state.preQuestions = m.questions || []; state.answers = {}; renderQuestions(); break;
     case 'error':
-      state.resetStrictOnResult = false;
+      state.resetProjectCheckOnResult = false;
       state.lastError = m.message || '';
       if (!$('emailAuthModal').classList.contains('hidden')) $('authStatusMsg').textContent = m.message || 'Sign-in failed.';
       toast(m.message, 9000, { reportable: true, errorText: m.message }); batchOnError(m); break;
@@ -96,11 +94,6 @@ function onMessage(m) {
       else send('snapshot', { id: m.id, dataUrl: preview ? preview.snapshot(true, m.thumbnail ? 360 : 0) : null });
       break;
     case 'created': state.created = true; toast(m.message, 5000); syncActions(); send('templateInfo'); break;
-    case 'approval':
-      state.approval = m.review || null;
-      if (state.approval && !state.approval.approved) $('buildChecksSection').open = true;
-      syncActions();
-      break;
     case 'history': state.history = m.items || []; renderHistory(); break;
     case 'examples': state.examples = m.items || []; renderExamples(); break;
     case 'historyOpened': onHistoryOpened(m); break;
@@ -223,9 +216,8 @@ function setBusy(busy) {
 function syncActions() {
   $('btnStop').classList.toggle('hidden', !state.busy);
   $('btnOpenFamily').classList.toggle('hidden', !state.created);
-  $('btnLearn').classList.toggle('hidden', !state.created || !state.approval?.approved);
+  $('btnLearn').classList.toggle('hidden', !state.created);
   $('btnLearn').disabled = state.busy;
-  renderApproval();
   $('btnPrevious').disabled = state.busy || !state.canPrevious;
   $('btnOpenFamily').disabled = state.busy;
   const build = $('btnCreate');
@@ -239,7 +231,6 @@ function syncActions() {
       inspection?.result ? 'Template inspection did not approve this build. Choose Inspect again or select a different template.' :
         'Inspecting the template…');
   info.title = info.textContent;
-  syncStrictParametric();
   const projectCheckAvailable = canRequestProjectCheck();
   $('projectCheckRow').classList.toggle('hidden', !projectCheckAvailable);
   $('projectCheck').disabled = state.busy || !projectCheckAvailable;
@@ -442,10 +433,8 @@ function onResult(m) {
     || previousSpec?.familyKind !== m.spec.familyKind
     || !!previousSpec?.editExisting !== !!m.spec.editExisting;
   state.created = !!m.saved;
-  state.approval = m.approval || null;
-  if (state.resetStrictOnResult || previousSpec?.strictParametric !== m.spec.strictParametric) state.strictBuildOverride = null;
-  if (state.resetStrictOnResult || templateChanged) $('projectCheck').checked = false;
-  state.resetStrictOnResult = false;
+  if (state.resetProjectCheckOnResult || templateChanged) $('projectCheck').checked = false;
+  state.resetProjectCheckOnResult = false;
   state.result = m;
   state.review = m.review || null;
   $('refineBox').classList.add('hidden'); $('revitSizeBox').classList.add('hidden');
@@ -1198,20 +1187,6 @@ function renderNativeFlex(checks, title = 'Native type measurements') {
   return `<details class="native-flex"${known.some(check => check.status === 'failed') ? ' open' : ''}><summary>${title} · ${summary}</summary><ul>${rows}</ul></details>`;
 }
 
-function renderApproval() {
-  const review = state.created ? state.approval : null;
-  const blockers = review?.blockers || [];
-  const unverified = review?.unverified || [];
-  $('approvalReview').classList.toggle('hidden', !review);
-  $('btnApproveFamily').classList.toggle('hidden', !!review?.approved);
-  $('btnApproveFamily').disabled = state.busy || !review || !!review.approved || blockers.length > 0;
-  $('approvalStatus').textContent = !review ? '' : review.approved ? 'Approved family'
-    : blockers.length ? 'Draft · approval blocked' : 'Draft · ready for your Revit review';
-  const items = (title, values) => values.length ?
-    `<div><h4>${title}</h4><ul>${values.map(value => `<li>${esc(value)}</li>`).join('')}</ul></div>` : '';
-  $('approvalDetails').innerHTML = items('Approval blockers', blockers) + items('Unverified checks', unverified);
-}
-
 function renderChecks() {
   if (!state.result) return;
   const b = state.result.build, c = state.result.checks, r = state.review;
@@ -1378,18 +1353,6 @@ function canRequestProjectCheck() {
      meta?.placement === 'ceiling based' && meta.targetBuiltInCategory === 'OST_DuctTerminal');
 }
 
-function canRequestStrictParametric() {
-  const spec = state.result?.spec;
-  return !isActiveBuild() && spec?.mode === 'parametric';
-}
-
-function syncStrictParametric() {
-  const available = canRequestStrictParametric();
-  $('strictParametricRow').classList.toggle('hidden', !available);
-  $('strictParametric').disabled = state.busy || !available;
-  $('strictParametric').checked = state.strictBuildOverride ?? (state.result?.spec?.strictParametric === true);
-}
-
 function syncBuildInto() {
   const active = isActiveBuild();
   const path = $('templateSelect').value;
@@ -1476,7 +1439,6 @@ function create() {
     familyName: $('familyName').value, folder: $('saveFolder').value,
     buildInto: active ? 'active' : 'template', templatePath,
     ...(!active && { categoryPolicy: templatePath ? $('templateCategoryPolicy').value : 'target', reviewToken }),
-    ...(canRequestStrictParametric() && { strictParametric: $('strictParametric').checked }),
     ...(canRequestProjectCheck() && $('projectCheck').checked && { projectCheck: true }),
   });
 }
@@ -1500,7 +1462,7 @@ function renderHistory() {
       text.style.minWidth = '0';
       const n = document.createElement('div'); n.className = 'n'; n.textContent = h.name;
       const d = document.createElement('div'); d.className = 'd';
-      d.textContent = [h.category, h.approvedAt ? 'Approved' : 'Draft', new Date(h.savedAt).toLocaleDateString()].filter(Boolean).join(' · ');
+      d.textContent = [h.category, new Date(h.savedAt).toLocaleDateString()].filter(Boolean).join(' · ');
       text.append(n, d);
       const x = document.createElement('button'); x.className = 'x'; x.textContent = '✕'; x.title = 'Remove from history';
       x.onclick = e => { e.stopPropagation(); if (confirm(`Remove "${h.name}" from history? The .rfa file is not deleted.`)) send('deleteHistory', { id: h.id }); };
@@ -2044,7 +2006,6 @@ function wire() {
     syncBuildInto();
   };
   $('templateCategoryPolicy').onchange = syncBuildInto;
-  $('strictParametric').onchange = e => { state.strictBuildOverride = e.target.checked; };
   $('templateInspectionCancel').onclick = toggleTemplateInspection;
   document.querySelectorAll('#templateReviewLayers input').forEach(input => input.oninput = templateLayerOptions);
   document.querySelectorAll('input[name=units]').forEach(input => input.addEventListener('change', syncBuildInto));
@@ -2090,15 +2051,9 @@ function wire() {
     $('templateInspectionCancel').focus();
   };
   $('btnOpenFamily').onclick = () => send('openFamily');
-  $('btnApproveFamily').onclick = () => {
-    if ($('btnApproveFamily').disabled) return;
-    if (confirm('Have you reviewed this saved RFA in Revit, including any applicable fit, movement, placement, and connections listed in Checks?')) {
-      send('approveFamily', { revision: state.result?.revision, reviewedInRevit: true });
-    }
-  };
   $('btnLearn').onclick = () => {
-    if (state.busy || !state.created || !state.approval?.approved) return;
-    const name = prompt('Name for this approved example:', state.result?.spec?.name || state.result?.name || 'My family');
+    if (state.busy || !state.created) return;
+    const name = prompt('Name for this example:', state.result?.spec?.name || state.result?.name || 'My family');
     if (name && name.trim()) send('learn', { name: name.trim(), revision: state.result?.revision });
   };
   // batch
@@ -2165,7 +2120,7 @@ function onRefineResult(m) {
   $('btnRefineFix').disabled = state.busy;
 }
 
-/** My examples: the families the user approved, newest first, each with a remove button. */
+/** My examples: the families the user saved as examples, newest first, each with a remove button. */
 function renderExamples() {
   const el = $('examplesList'); el.innerHTML = '';
   const items = state.examples || [];

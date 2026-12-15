@@ -117,3 +117,7 @@ Recent now records drafts, the build report, QA blockers, unverified checks, and
 Day 7 packages an unsigned local preview with the approval workflow and documents its verification limits. Live Revit testing was skipped at the user's request. Reference builds, automated and browser checks, and installer verification are tracked independently.
 
 The 2.0.7.12 installer packages source commit 14a8acb. All 195 Core tests and 63 web tests passed from the packaging checkout. A headless Chromium smoke test confirmed the Review canvas, part list, and blocked, eligible, and approved controls with simulated bridge messages. The add-in compiled against Revit 2018–2026. In an isolated temporary profile, the installer code detected 2.0.7.11 for all nine versions, upgraded them, verified the installed versions and manifest paths, and removed them on uninstall. Both operations preserved the sample settings file. The installer is unsigned. No live Revit testing was performed.
+
+## 3.0.0 release workflow
+
+Removed strict parametric verification and the separate approval step. Successful builds can be saved as examples, and existing history remains readable. Spec validation, native measurement and optional scratch-project diagnostics remain available. Both JSON refinement and selected-part refinement remain in Review.

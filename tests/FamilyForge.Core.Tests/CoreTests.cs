@@ -1712,6 +1712,7 @@ namespace FamilyForge.Core.Tests
         [Fact]
         public void UpdateCheckComparesVersionsAndReadsGitHub()
         {
+            Assert.True(UpdateCheck.IsNewer("v3.0.0", "2.0.7"));
             Assert.True(UpdateCheck.IsNewer("v0.2.0", "0.1.0"));
             Assert.True(UpdateCheck.IsNewer("0.1.1-beta", "0.1.0"));
             Assert.False(UpdateCheck.IsNewer("v0.1.0", "0.1.0"));

@@ -6,7 +6,7 @@ FamilyForge is an AI family creator for Revit 2018–2026. Describe an object, a
 
 ## What's in it
 
-See [What's new in v2.0.7](docs/RELEASE-v2.0.7.md) for the current release features and verification scope.
+See [What's new in v3.0.0](docs/RELEASE-v3.0.0.md) for the current release features and verification scope.
 
 ![FamilyForge Software UI](docs/images/ui-new-family.png)
 
@@ -15,7 +15,7 @@ See [What's new in v2.0.7](docs/RELEASE-v2.0.7.md) for the current release featu
 - **Edit existing `.rfa` with full analysis.** Open or select an existing family to inspect its geometry (`#id`s), parameters, formulas, constraints, MEP connectors and 2D symbols first, then answer *"What things need to update?"* to modify, replace, delete or add elements.
 - **Live sliders.** Every size parameter has a slider. The preview, the reference planes, the gold W/D/H dimensions and any formulas update while you drag. Releasing the slider saves the value to the current type.
 - **Build into your template.** Either build into the family you have open in Revit (New → Family → your .rft), or pick any .rft. The template's category, matching reference planes and labelled dimensions are kept.
-- **Recent families.** The last five approved families (the versions you created) are kept with a thumbnail and reopen with one click.
+- **Recent families.** The last five saved families are kept with a thumbnail and reopen with one click. Save a built family as an example when you want to reuse its design.
 - **Model list** per AI provider (Settings → Model → Refresh), with a Custom option.
 - **Premium light and dark modes**, plus "Match Windows".
 

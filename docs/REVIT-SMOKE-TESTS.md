@@ -156,7 +156,7 @@ Read the actual connector origin, diameter, profile, domain, system and directio
 
 ## Day 4. Measured native flex
 
-Import [the panel and cylinder fixture](../samples/day4-flex-check.spec.json). Use the stock Generic Model template and enable Strict parametric. Build to a disposable folder. For each row, compare the expected bounds, the reported native measurement and the Family Editor geometry. Values are millimetres relative to the family origin. The nominal type should be current in the saved file.
+Import [the panel and cylinder fixture](../samples/day4-flex-check.spec.json). Use the stock Generic Model template. Build to a disposable folder. For each row, compare the expected bounds, the reported native measurement and the Family Editor geometry. Values are millimetres relative to the family origin. The nominal type should be current in the saved file.
 
 | Type | Panel X bounds | Post Z bounds |
 | --- | --- | --- |
@@ -165,7 +165,7 @@ Import [the panel and cylinder fixture](../samples/day4-flex-check.spec.json). U
 | Intermediate | −130 to 130 | 100 to 210 |
 | Maximum | −160 to 160 | 100 to 240 |
 
-- In a scratch copy of the spec, request a radius or profile constraint that the strict engine does not support. Confirm the build identifies the affected part and refuses to save. Use the non-strict workflow to check any intentional fixed geometry separately.
+- Try a part shape outside the measurement coverage. Confirm the build can save and the Checks panel identifies the part as unsupported.
 - Open the saved door draft in the regular parametric workflow and measure the leaf and clear opening for each size. Record frame width and height, head, latch, hinge and bottom clearances. Test any requested swing separately. A measurement of the door's overall bounding box cannot prove its leaf-to-frame fit.
 - Live Revit testing is deferred at the user's request. Record actual Revit version and measurements here after running the checks. Reference assembly builds and automated validation are recorded in the sprint tracker.
 

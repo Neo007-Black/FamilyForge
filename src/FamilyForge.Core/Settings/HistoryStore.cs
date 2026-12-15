@@ -9,7 +9,7 @@ using Newtonsoft.Json.Linq;
 
 namespace FamilyForge.Core.Settings
 {
-    /// <summary>A saved family, its review evidence, and the information needed to reopen it.</summary>
+    /// <summary>A saved family, its build report, and the information needed to reopen it.</summary>
     public class HistoryEntry
     {
         [JsonProperty("id")] public string Id { get; set; }
@@ -23,10 +23,7 @@ namespace FamilyForge.Core.Settings
         /// <summary>Small PNG data URL of the preview.</summary>
         [JsonProperty("thumbnail")] public string Thumbnail { get; set; }
         [JsonProperty("spec")] public FamilySpec Spec { get; set; }
-        [JsonProperty("qualityReview", NullValueHandling = NullValueHandling.Ignore)] public FamilyQualityReview QualityReview { get; set; }
         [JsonProperty("buildReport", NullValueHandling = NullValueHandling.Ignore)] public JObject BuildReport { get; set; }
-        [JsonProperty("rfaFingerprint", NullValueHandling = NullValueHandling.Ignore)] public string RfaFingerprint { get; set; }
-        [JsonProperty("approvedAt", NullValueHandling = NullValueHandling.Ignore)] public DateTime? ApprovedAt { get; set; }
     }
 
     /// <summary>
@@ -63,19 +60,6 @@ namespace FamilyForge.Core.Settings
             return e;
         }
 
-        public HistoryEntry Approve(string id, string expectedFingerprint)
-        {
-            var entry = Get(id);
-            if (entry?.QualityReview == null || entry.QualityReview.Blockers.Count > 0)
-                throw new InvalidOperationException("Resolve the approval blockers and rebuild the family.");
-            if (!string.Equals(entry.RfaFingerprint, expectedFingerprint, StringComparison.Ordinal) ||
-                !FamilyQualityReview.MatchesFile(entry))
-                throw new InvalidOperationException("The saved RFA changed or is unavailable. Rebuild the family before approving it.");
-            entry.ApprovedAt = entry.ApprovedAt ?? DateTime.UtcNow;
-            Write(entry);
-            return entry;
-        }
-
         private void Write(HistoryEntry entry)
         {
             string path = PathFor(entry.Id);
@@ -96,8 +80,6 @@ namespace FamilyForge.Core.Settings
             {
                 e.Spec = null;
                 e.BuildReport = null;
-                e.QualityReview = null;
-                e.RfaFingerprint = null;
                 return e;
             }).ToList();
         }

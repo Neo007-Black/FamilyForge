@@ -11,7 +11,9 @@
     <Nullable>disable</Nullable>
     <AssemblyName>FamilyForge-Setup</AssemblyName>
     <RootNamespace>FamilyForge.Setup</RootNamespace>
-    <Version>2.0.7</Version>
+    <Version>3.0.0</Version>
+    <!-- The published build supersedes the earlier local 3.0.0 installer. -->
+    <AssemblyVersion>3.0.0.1</AssemblyVersion>
     <Company>TYRO</Company>
     <Product>FamilyForge</Product>
     <Description>FamilyForge setup. Created by TYRO.</Description>
