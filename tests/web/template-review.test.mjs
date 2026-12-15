@@ -35,6 +35,8 @@ function element(value = '') {
     addEventListener() {},
     setAttribute() {},
     appendChild() {},
+    append() {},
+    scrollIntoView() {},
     querySelector: () => element(),
     getContext: () => ({}),
   };
@@ -84,9 +86,12 @@ function fixture(specOverrides = {}) {
   const sent = [];
   const layers = [];
   const snapshots = [];
+  const rendered = [];
+  let pickPart;
   const layerOptions = [];
   let listener;
   const preview = new Proxy({
+    show: value => rendered.push(value),
     setTemplateScene: (...args) => layers.push(args),
     setTemplateLayers: options => layerOptions.push(structuredClone(options)),
     snapshot: (...args) => {
@@ -102,11 +107,11 @@ function fixture(specOverrides = {}) {
     window: { chrome: { webview: bridge } },
     document, console, FFGeom: geom,
     setTimeout() {}, clearTimeout() {},
-    Option: function Option(text, value) { Object.assign(this, { text, value }); },
+    Option: function Option(text, value) { Object.assign(this, { text, value, scrollIntoView() {} }); },
     ...templateReview,
-    createPreview: () => preview,
+    createPreview: (_container, pick) => { pickPart = pick; return preview; },
   });
-  vm.runInContext(`${appSource}\nwindow.seedReview = result => { state.result = result; preview = createPreview(); };`, context, { filename: 'app.js' });
+  vm.runInContext(`${appSource}\nwindow.seedReview = result => { state.result = result; preview = result ? createPreview() : null; };`, context, { filename: 'app.js' });
   const result = {
     spec: Object.freeze({ name: 'Test diffuser', category: 'Air Terminals', builtInCategory: 'OST_DuctTerminal', templateKind: 'wall based', solids: [], ...specOverrides }),
     checks: {},
@@ -130,7 +135,7 @@ function fixture(specOverrides = {}) {
     type: 'templateMetadata', requestId: request.requestId, path, reviewToken: token, category: 'Air Terminals',
     placement: 'wall based', capability: 'supported', scene,
   });
-  return { accept, click, find, layers, layerOptions, receive, result, select, sent, snapshots };
+  return { accept, click, find, layers, layerOptions, receive, result, select, sent, snapshots, rendered, resetReview: () => context.window.seedReview(null), pick: (index, extend = false) => pickPart(index, extend) };
 }
 
 test('Automatic Review requires its returned token and keeps host context out of creation', () => {
@@ -343,4 +348,24 @@ test('native checks separate measured passes, failed bounds, and unsupported geo
   assert.match(content, /Measured -5 to 5 \/ 1 to 9 \/ 2 to 10 mm .*tolerance 0.5 mm/);
   assert.equal(find('checksBadge').textContent, 1);
   assert.equal(find('buildChecksSection').open, true);
+});
+
+test('a fresh result opens Review, renders the family and enables preview part picking', () => {
+  const { find, receive, rendered, resetReview, pick } = fixture();
+  resetReview();
+  const spec = { name: 'Test valve', category: 'Generic Models', mode: 'parametric',
+    solids: [{ id: 'body' }], parameters: [], types: [], materials: [] };
+  const previewScene = { objects: [{ id: 'body', sourceId: 'body', kind: 'box',
+    min: [-20, -20, 0], max: [20, 20, 50] }], planes: [], dimensions: [] };
+
+  receive({ type: 'result', revision: 'review-one', spec, familyName: 'Test valve',
+    checks: { notes: [], passed: [] }, scene: { types: ['Default'], scenes: { Default: previewScene } } });
+
+  assert.equal(find('viewReview').classList.contains('hidden'), false);
+  assert.equal(find('viewDescribe').classList.contains('hidden'), true);
+  assert.ok(rendered.includes(previewScene));
+  assert.equal(find('partList').options[0].text, 'body');
+  pick(0);
+  assert.equal(find('partList').options[0].selected, true);
+  assert.equal(find('partRefinePanel').classList.contains('hidden'), false);
 });

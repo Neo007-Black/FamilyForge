@@ -339,6 +339,23 @@ function partKey(o) { return JSON.stringify(partIdentity(o)); }
 function setPartScene(scene) {
   const objects = scene.objects || [];
   state.partScene = scene;
+  const list = $('partList');
+  list.replaceChildren();
+  objects.forEach((o, i) => {
+    if (!o.hidden && o.sourceId) list.add(new Option(o.void ? o.id + ' (void)' : o.id, String(i)));
+  });
+  $('partsPanel').classList.toggle('hidden', list.options.length === 0);
+  setPartSelection([]);
+}
+
+function pickPart(index, extend) {
+  if (state.busy) return;
+  const selected = extend ? new Set(state.partSelection) : new Set();
+  if (index >= 0) {
+    if (selected.has(index)) selected.delete(index);
+    else selected.add(index);
+    $('partsPanel').open = true;
+  }
   setPartSelection(selected);
   if (index >= 0) {
     const list = $('partList');
