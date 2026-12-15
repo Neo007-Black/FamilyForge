@@ -369,3 +369,32 @@ test('a fresh result opens Review, renders the family and enables preview part p
   assert.equal(find('partList').options[0].selected, true);
   assert.equal(find('partRefinePanel').classList.contains('hidden'), false);
 });
+
+test('scratch-project placement is opt-in for a reviewed native door', () => {
+  const { find, receive, select, click, sent } = fixture({ mode: 'parametric' });
+  const request = select(wall);
+  assert.equal(find('projectCheckRow').classList.contains('hidden'), true);
+  receive({ type: 'templateMetadata', requestId: request.requestId, path: wall, reviewToken: 'approved-door',
+    placement: 'wall based', targetBuiltInCategory: 'OST_Doors' });
+  assert.equal(find('projectCheckRow').classList.contains('hidden'), false);
+  click('btnCreate');
+  assert.ok(!Object.hasOwn(sent.at(-1), 'projectCheck'));
+  find('projectCheck').checked = true;
+  click('btnCreate');
+  assert.equal(sent.at(-1).projectCheck, true);
+  select(ceiling);
+  assert.equal(find('projectCheck').disabled, true);
+});
+
+test('scratch-project failures appear in Checks without marking the saved RFA as failed', () => {
+  const { find, receive } = fixture();
+  receive({ type: 'buildReport', build: { ok: true, fileBytes: 1000, warnings: [], errors: [], projectChecks: [
+    { type: '910 × 2100', part: 'Wall opening', status: 'failed', message: 'No <opening>' },
+    { type: '910 × 2100', part: 'Leaf fit', status: 'unsupported' },
+  ] } });
+  assert.match(find('buildFacts').innerHTML, /Built/);
+  assert.match(find('checks').innerHTML, /Scratch-project placement · 1 failed · 1 unsupported/);
+  assert.match(find('checks').innerHTML, /No &lt;opening&gt;/);
+  assert.equal(find('checksBadge').textContent, 1);
+  assert.equal(find('buildChecksSection').open, true);
+});

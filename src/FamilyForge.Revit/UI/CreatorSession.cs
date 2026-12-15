@@ -1008,6 +1008,11 @@ namespace FamilyForge.Revit.UI
             if (string.IsNullOrWhiteSpace(folder))
                 folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "FamilyForge");
             bool intoActive = (string)m["buildInto"] == "active" || _editTitle != null;
+            if (m["projectCheck"] != null && m["projectCheck"].Type != JTokenType.Boolean)
+                throw new InvalidOperationException("Test placement must be on or off.");
+            bool projectCheck = (bool?)m["projectCheck"] == true;
+            if (projectCheck && intoActive)
+                throw new InvalidOperationException("The scratch-project test requires a new family built from a template.");
             if (_editTitle != null)
             {
                 var activeTitle = await App.Dispatcher.InvokeAsync(app => app.ActiveUIDocument?.Document?.Title, cancellation);
@@ -1100,6 +1105,30 @@ namespace FamilyForge.Revit.UI
             Step($"Saved {Path.GetFileName(build.RfaPath)} · {build.FormCount} forms", "done");
 
             _lastSaved = build.RfaPath;
+            if (projectCheck)
+            {
+                Step("Checking placement in an unsaved Revit project…");
+                try
+                {
+                    await App.Dispatcher.InvokeAsync(app =>
+                    {
+                        ProjectFamilyCheck.Run(app.Application, spec, build, cancellation);
+                        return true;
+                    }, cancellation);
+                }
+                catch (Exception e)
+                {
+                    build.ProjectChecks.Add(new JObject
+                    {
+                        ["part"] = "Scratch project", ["status"] = "unsupported",
+                        ["message"] = e is OperationCanceledException ? "Placement checks were cancelled." : e.Message
+                    });
+                }
+                Send("buildReport", new { build = build.ToJson() });
+                Send("created", new { message = "Family saved. See Checks for scratch-project results.", path = build.RfaPath });
+                Step("Family saved. Scratch-project results are in Checks.", "done");
+                return;
+            }
             string msg;
             try
             {
@@ -1353,7 +1382,8 @@ namespace FamilyForge.Revit.UI
                         ["path"] = resolvedPath, ["category"] = metadata.Category, ["placement"] = metadata.Placement,
                         ["nativePlacement"] = metadata.NativePlacement, ["capability"] = metadata.Capability,
                         ["version"] = metadata.RevitVersion, ["error"] = error, ["scene"] = scene, ["warnings"] = new JArray(warnings),
-                        ["targetCategory"] = policy == TemplateCategoryPolicy.Preserve ? metadata.Category : Categories.DisplayName(target)
+                        ["targetCategory"] = policy == TemplateCategoryPolicy.Preserve ? metadata.Category : Categories.DisplayName(target),
+                        ["targetBuiltInCategory"] = policy == TemplateCategoryPolicy.Preserve ? metadata.BuiltInCategory : target.ToString()
                     },
                 };
             }

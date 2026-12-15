@@ -232,6 +232,9 @@ function syncActions() {
         'Inspecting the template…');
   info.title = info.textContent;
   syncStrictParametric();
+  const projectCheckAvailable = canRequestProjectCheck();
+  $('projectCheckRow').classList.toggle('hidden', !projectCheckAvailable);
+  $('projectCheck').disabled = state.busy || !projectCheckAvailable;
   syncPartActions();
 }
 
@@ -432,6 +435,7 @@ function onResult(m) {
     || !!previousSpec?.editExisting !== !!m.spec.editExisting;
   if (m.revision && m.revision !== state.result?.revision) state.created = false;
   if (state.resetStrictOnResult || previousSpec?.strictParametric !== m.spec.strictParametric) state.strictBuildOverride = null;
+  if (state.resetStrictOnResult || templateChanged) $('projectCheck').checked = false;
   state.resetStrictOnResult = false;
   state.result = m;
   state.review = m.review || null;
@@ -1159,7 +1163,7 @@ function renderSizeCheck(scene) {
   $('sizeHint').textContent = bad ? 'Change with AI can fix the mismatches.' : '';
 }
 
-function renderNativeFlex(checks) {
+function renderNativeFlex(checks, title = 'Native type measurements') {
   if (!Array.isArray(checks) || !checks.length) return '';
   const labels = { passed: 'Passed', failed: 'Failed', unsupported: 'Unsupported' };
   const statuses = Object.keys(labels);
@@ -1182,7 +1186,7 @@ function renderNativeFlex(checks) {
       ${expected ? `<div>Expected ${esc(expected)}</div>` : ''}
       ${actual ? `<div>Measured ${esc(actual)}${tolerance}</div>` : ''}</li>`;
   }).join('');
-  return `<details class="native-flex"${known.some(check => check.status === 'failed') ? ' open' : ''}><summary>Native type measurements · ${summary}</summary><ul>${rows}</ul></details>`;
+  return `<details class="native-flex"${known.some(check => check.status === 'failed') ? ' open' : ''}><summary>${title} · ${summary}</summary><ul>${rows}</ul></details>`;
 }
 
 function renderChecks() {
@@ -1197,13 +1201,16 @@ function renderChecks() {
        <b>Solids</b><span>${c.solidCount}</span><b>Types</b><span>${c.typeCount}</span><b>Params</b><span>${c.parameterCount} (${c.formulaCount} formulas)</span>`;
   const bb = b || { errors: [], warnings: [], passed: [] };
   const flexChecks = Array.isArray(bb.flexChecks) ? bb.flexChecks : [];
+  const projectChecks = Array.isArray(bb.projectChecks) ? bb.projectChecks : [];
   const failedFlex = flexChecks.filter(check => check?.status === 'failed').length;
-  if (failedFlex) $('buildChecksSection').open = true;
+  const failedProject = projectChecks.filter(check => check?.status === 'failed').length;
+  if (failedFlex || projectChecks.length) $('buildChecksSection').open = true;
   const list = (cls, title, items) => items && items.length ? `<div class="${cls}"><h4>${title}</h4><ul>${items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></div>` : '';
   $('checks').innerHTML =
     list('err', 'Revit errors', bb.errors) +
     (bb.errors?.length ? '<div class="gap-top"><button type="button" class="ghost-btn sm accent" id="btnReportBuildErr">Send error to support</button></div>' : '') +
     renderNativeFlex(flexChecks) +
+    renderNativeFlex(projectChecks, 'Scratch-project placement') +
     (r ? list('note', 'Could be better', r.issues) : '') +
     list('note', 'Notes', [...(c.notes || []), ...(bb.warnings || [])]) +
     (bb.toCut?.length ? list('cut', 'To cut in Revit · Modify → Cut Geometry', bb.toCut) : '') +
@@ -1212,7 +1219,7 @@ function renderChecks() {
   const repBtn = $('btnReportBuildErr');
   if (repBtn) repBtn.onclick = () => openReportModal((bb.errors || []).join('\n'));
   const count = (bb.errors?.length || 0) + (r?.issues?.length || 0) +
-    (!bb.errors?.length ? failedFlex : 0);
+    (!bb.errors?.length ? failedFlex : 0) + failedProject;
   $('checksBadge').textContent = count;
   $('checksBadge').classList.toggle('hidden', !count);
 }
@@ -1341,6 +1348,13 @@ function renderTemplateReview(metadata) {
   templateLayerOptions();
 }
 
+function canRequestProjectCheck() {
+  const meta = state.templateMetadata?.result;
+  return !isActiveBuild() && !!templateReviewToken() &&
+    (meta?.placement === 'wall based' && ['OST_Doors', 'OST_Windows'].includes(meta.targetBuiltInCategory) ||
+     meta?.placement === 'ceiling based' && meta.targetBuiltInCategory === 'OST_DuctTerminal');
+}
+
 function canRequestStrictParametric() {
   const spec = state.result?.spec;
   return !isActiveBuild() && spec?.mode === 'parametric';
@@ -1440,6 +1454,7 @@ function create() {
     buildInto: active ? 'active' : 'template', templatePath,
     ...(!active && { categoryPolicy: templatePath ? $('templateCategoryPolicy').value : 'target', reviewToken }),
     ...(canRequestStrictParametric() && { strictParametric: $('strictParametric').checked }),
+    ...(canRequestProjectCheck() && $('projectCheck').checked && { projectCheck: true }),
   });
 }
 

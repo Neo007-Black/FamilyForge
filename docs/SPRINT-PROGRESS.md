@@ -17,7 +17,7 @@ The sprint branch `codex/familyforge-beta-sprint` starts from `3ca0d453df2995ce0
 | D2 | P0 | Implemented. Automated tests and live Revit 2019 template extraction and native build checks passed. | Installed WebView flow, newer native Revit versions, and project placement/cutting. |
 | D3 | P0 | Implemented for supported boxes. Core and web tests passed. | User deferred live Revit. Use the Day 3 smoke fixture to verify installed Review and native connector and formula behavior. |
 | D4 | P0/P1 | Implemented for basic forms. Core and web tests passed. | Live Revit verification deferred. Door fit, advanced native constraints and connectors remain outside strict approval. |
-| D5 | P1 | Not started | Host cutting and placement, connector and opening flex, simple Door and Window. |
+| D5 | P1 | Implemented opt-in scratch-project checks for the initial family scope. | Live Revit validation deferred. Door leaf fit and swing, nonrectangular openings, and broader MEP categories remain outside this checkpoint. |
 | D6 | P0/P1 | Not started | Structured native QA, explicit approval, revisioned compatible reuse with zero provider calls. |
 | D7 | P0 | Not started | Integration, compatibility matrix, performance evidence, and packaging. |
 
@@ -102,3 +102,10 @@ Day 4 adds measured native flex reporting and an opt-in strict policy for verifi
 ### Preview initialization hotfix
 
 Removing the manual editor removed the preview part-picking function and truncated part-list setup. Both generated results and history results use that initialization path. The local hotfix restores read-only part selection and the preview workflow. The new result-message regression failed on the original code and passes with the fix. Headless Chromium drew the Review canvas and populated the real DOM part list. No live Revit run was performed.
+
+### Day 5. Scratch-project placement checks
+
+- Added an opt-in Review check for native wall-hosted doors and windows and ceiling-hosted air terminals. The RFA is saved first. Setup and placement run in a separate unsaved project, roll back per type, and close without saving. This workflow leaves the active project alone and reports results under Checks.
+- For doors and windows the report checks the intended wall host, wall volume lost to the opening, equivalent full-depth cut area against native Width and Height, and available hand/facing controls. A window sill probe applies a 100 mm change and checks instance elevation. Cut area is a proxy for a rectangular opening and does not certify frame fit, rough opening shape, or swing.
+- In Revit 2022–2026 the ceiling case checks one HVAC connector's location, direction, shape, size and classification, then attempts a direct connection to a matching scratch duct. Earlier Revit versions explicitly report the ceiling probe unavailable. A missing project type or untested combination is shown in the results.
+- The user requested that live Revit testing be skipped. No live placement, cutting or connector result is recorded. Revit 2019 and 2024 reference builds and the Review bridge tests passed before packaging.

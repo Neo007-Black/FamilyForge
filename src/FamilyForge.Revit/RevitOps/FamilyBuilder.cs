@@ -50,12 +50,15 @@ namespace FamilyForge.Revit.RevitOps
         public double[] MeasuredSize { get; set; }
 
         public JArray FlexChecks { get; } = new JArray();
+        public JArray ProjectChecks { get; } = new JArray();
+        internal string Placement { get; set; }
+        internal string BuiltInCategory { get; set; }
 
         public JObject ToJson() => new JObject
         {
             ["ok"] = Ok, ["errors"] = new JArray(Errors), ["warnings"] = new JArray(Warnings), ["passed"] = new JArray(Passed), ["toCut"] = new JArray(ToCut),
             ["fileBytes"] = FileBytes, ["formCount"] = FormCount, ["parameterCount"] = ParameterCount, ["typeCount"] = TypeCount,
-            ["lockedFaces"] = LockedFaces, ["template"] = Template, ["rfaPath"] = RfaPath, ["flexChecks"] = FlexChecks,
+            ["lockedFaces"] = LockedFaces, ["template"] = Template, ["rfaPath"] = RfaPath, ["flexChecks"] = FlexChecks, ["projectChecks"] = ProjectChecks,
         };
     }
 
@@ -287,6 +290,12 @@ namespace FamilyForge.Revit.RevitOps
                 if (_spec.StrictParametric && _rep.Errors.Count > 0) return _rep;
                 Measure();
                 MeasureSize();
+                if (_ownsDoc && templateMetadata != null)
+                {
+                    _rep.Placement = templateMetadata.Placement;
+                    _rep.BuiltInCategory = _opt.CategoryPolicy == TemplateCategoryPolicy.Target
+                        ? target.ToString() : templateMetadata.BuiltInCategory;
+                }
                 if (_opt.ExportImage) _rep.ImagePng = TryExportImage();
                 Save();
                 _rep.Ok = _rep.Errors.Count == 0;

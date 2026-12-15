@@ -300,6 +300,10 @@
             <label class="check"><input type="checkbox" id="strictParametric" aria-describedby="strictParametricHint"> Require verified parametric constraints</label>
             <div class="hint" id="strictParametricHint">Save only when the build can verify the required native constraints and the shape of each declared type.</div>
           </div>
+          <div id="projectCheckRow" class="strict-parametric hidden">
+            <label class="check"><input type="checkbox" id="projectCheck" aria-describedby="projectCheckHint"> Test placement in a scratch project</label>
+            <div class="hint" id="projectCheckHint">Save the RFA and run placement checks without loading it into your open project.</div>
+          </div>
           <details class="fold hidden" id="templateReviewLayers">
             <summary>Template layers</summary>
             <p class="hint" id="templateSceneSummary"></p>

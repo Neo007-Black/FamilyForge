@@ -168,3 +168,15 @@ Import [the panel and cylinder fixture](../samples/day4-flex-check.spec.json). U
 - In a scratch copy of the spec, request a radius or profile constraint that the strict engine does not support. Confirm the build identifies the affected part and refuses to save. Use the non-strict workflow to check any intentional fixed geometry separately.
 - Open the saved door draft in the regular parametric workflow and measure the leaf and clear opening for each size. Record frame width and height, head, latch, hinge and bottom clearances. Test any requested swing separately. A measurement of the door's overall bounding box cannot prove its leaf-to-frame fit.
 - Live Revit testing is deferred at the user's request. Record actual Revit version and measurements here after running the checks. Reference assembly builds and automated validation are recorded in the sprint tracker.
+
+## Day 5. Scratch-project placement
+
+Use a disposable output folder. In Review, inspect the template, enable **Test placement in a scratch project**, and click **Create family**. The app saves the family and runs the checks on a new project in memory. Open **Checks → Scratch-project placement** for per-type results.
+
+| Fixture | What to verify |
+| --- | --- |
+| Simple native wall-hosted door with at least two Width and Height types | The host is the test wall. The cut changes with the opening sizes and supports the expected flippable orientations. Independently measure the clear opening to distinguish cut area from actual leaf-to-frame fit. |
+| Simple native wall-hosted window with at least two Width and Height types | Verify the wall cut and an increase of 100 mm in the native sill height. Check native hand/facing controls if the family exposes them. |
+| [Ceiling diffuser](../samples/ceiling-diffuser.spec.json), imported with `templateKind` set to `ceiling based` | On Revit 2022–2026, check the intended ceiling host, round Supply Air connector and direct connection to a test duct in at least two types. Verify the connector retains size and orientation. Revit 2018–2021 reports this probe as unsupported. |
+
+Record the Revit year, tested type names, category, host, and any failed or unsupported checks. Confirm that the active project is unchanged and the scratch project is closed. These are the live acceptance checks. They were deferred at the user's request.
