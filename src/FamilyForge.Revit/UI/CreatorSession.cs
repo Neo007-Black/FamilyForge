@@ -1020,7 +1020,17 @@ namespace FamilyForge.Revit.UI
             if (templatePath != null) templatePath = RequireKnownTemplate(templatePath);
             var policy = ReadTemplatePolicy(intoActive ? null : (string)m["categoryPolicy"], templatePath);
 
+            if (m["strictParametric"] != null && m["strictParametric"].Type != JTokenType.Boolean)
+                throw new InvalidOperationException("Strict parametric must be on or off.");
+            bool strictParametric = (bool?)m["strictParametric"] ?? draft.Spec.StrictParametric;
+            if (strictParametric && intoActive)
+                throw new InvalidOperationException("Strict parametric verification requires a new family built from a template.");
             var spec = draft.Spec;
+            if (strictParametric != spec.StrictParametric)
+            {
+                spec = spec.Clone();
+                spec.StrictParametric = strictParametric;
+            }
             bool imperial = _units == "imperial";
             TemplateReview review = null;
             if (!intoActive)

@@ -1,0 +1,21 @@
+{
+  "name": "Day 4 Flex Check Panel and Cylinder",
+  "category": "Generic Models",
+  "mode": "parametric",
+  "strictParametric": true,
+  "description": "Synthetic fixture for Revit Family Editor measurements. It uses a variable-width panel and a solid cylinder of constant radius with a variable top elevation.",
+  "parameters": [
+    { "name": "Panel Width", "kind": "length", "value": 200, "min": 120, "max": 320 },
+    { "name": "Cylinder Top", "kind": "length", "value": 180, "min": 140, "max": 240 }
+  ],
+  "solids": [
+    { "id": "panel", "kind": "box", "x": ["-Panel Width / 2", "Panel Width / 2"], "y": [-50, 50], "z": [0, 100] },
+    { "id": "post", "kind": "cylinder", "axis": "z", "center": [0, 0], "radius": 25, "range": [100, "Cylinder Top"] }
+  ],
+  "types": [
+    { "name": "Nominal", "values": { "Panel Width": 200, "Cylinder Top": 180 } },
+    { "name": "Minimum", "values": { "Panel Width": 120, "Cylinder Top": 140 } },
+    { "name": "Intermediate", "values": { "Panel Width": 260, "Cylinder Top": 210 } },
+    { "name": "Maximum", "values": { "Panel Width": 320, "Cylinder Top": 240 } }
+  ]
+}

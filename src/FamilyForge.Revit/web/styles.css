@@ -432,3 +432,11 @@ body.viewer .viewer-explode input[type=range] { width: 96px; flex: none; }
 .drawer.help b { color: var(--text); font-weight: 500; }
 
 .create-template-blocker { right: 14px; bottom: 77px; max-width: min(440px, calc(100% - 28px)); text-align: left; white-space: normal; z-index: 5; }
+
+.strict-parametric { margin: 10px 0; }
+.strict-parametric label { margin-bottom: 3px; }
+.native-flex { margin: 10px 0; }
+.native-flex > summary { cursor: pointer; color: var(--text); }
+.native-flex li { margin-top: 4px; overflow-wrap: anywhere; }
+.native-flex .native-flex-failed { color: var(--err); }
+.native-flex .native-flex-unsupported { color: var(--warn); }

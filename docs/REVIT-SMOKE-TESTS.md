@@ -153,3 +153,18 @@ Read the actual connector origin, diameter, profile, domain, system and directio
 | Case | Revit build and template | Result | Evidence |
 | --- | --- | --- | --- |
 | D3-01–D3-06 | Pending | Deferred at user request | Record native family measurements, installed WebView observations, and project placement or connection separately. |
+
+## Day 4. Measured native flex
+
+Import [the panel and cylinder fixture](../samples/day4-flex-check.spec.json). Use the stock Generic Model template and enable Strict parametric. Build to a disposable folder. For each row, compare the expected bounds, the reported native measurement and the Family Editor geometry. Values are millimetres relative to the family origin. The nominal type should be current in the saved file.
+
+| Type | Panel X bounds | Post Z bounds |
+| --- | --- | --- |
+| Nominal | −100 to 100 | 100 to 180 |
+| Minimum | −60 to 60 | 100 to 140 |
+| Intermediate | −130 to 130 | 100 to 210 |
+| Maximum | −160 to 160 | 100 to 240 |
+
+- In a scratch copy of the spec, request a radius or profile constraint that the strict engine does not support. Confirm the build identifies the affected part and refuses to save. Use the non-strict workflow to check any intentional fixed geometry separately.
+- Open the saved door draft in the regular parametric workflow and measure the leaf and clear opening for each size. Record frame width and height, head, latch, hinge and bottom clearances. Test any requested swing separately. A measurement of the door's overall bounding box cannot prove its leaf-to-frame fit.
+- Live Revit testing is deferred at the user's request. Record actual Revit version and measurements here after running the checks. Reference assembly builds and automated validation are recorded in the sprint tracker.

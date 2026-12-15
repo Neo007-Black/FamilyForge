@@ -56,7 +56,7 @@ const scene = {
   notes: [],
 };
 
-function fixture() {
+function fixture(specOverrides = {}) {
   const elements = new Map();
   const find = id => {
     if (!elements.has(id)) elements.set(id, element());
@@ -108,7 +108,8 @@ function fixture() {
   });
   vm.runInContext(`${appSource}\nwindow.seedReview = result => { state.result = result; preview = createPreview(); };`, context, { filename: 'app.js' });
   const result = {
-    spec: Object.freeze({ name: 'Test diffuser', category: 'Air Terminals', builtInCategory: 'OST_DuctTerminal', templateKind: 'wall based' }),
+    spec: Object.freeze({ name: 'Test diffuser', category: 'Air Terminals', builtInCategory: 'OST_DuctTerminal', templateKind: 'wall based', solids: [], ...specOverrides }),
+    checks: {},
     scene: Object.freeze({
       types: Object.freeze(['Test type']),
       scenes: Object.freeze({
@@ -278,4 +279,68 @@ test('Create Family shows the template blocker near the button and clears it on 
   accept(accepted, wall, 'native-template-approved');
   assert.equal(find('btnCreate').disabled, false);
   assert.equal(find('createTemplateBlocker').classList.contains('hidden'), true);
+});
+
+test('strict parametric defaults from an imported spec and can be changed for a template build', () => {
+  const { accept, click, find, select, sent } = fixture({ mode: 'parametric', strictParametric: true });
+  const request = select('');
+  assert.equal(find('strictParametricRow').classList.contains('hidden'), false);
+  assert.equal(find('strictParametric').checked, true);
+  click('btnCreate');
+  assert.ok(!sent.some(m => m.type === 'create'), 'strict selection must not bypass template approval');
+  accept(request, wall, 'approved');
+  click('btnCreate');
+  assert.equal(sent.at(-1).strictParametric, true);
+
+  const checkbox = find('strictParametric');
+  checkbox.checked = false;
+  checkbox.onchange({ target: checkbox });
+  click('btnCreate');
+  assert.equal(sent.at(-1).strictParametric, false);
+});
+
+test('strict parametric is opt-in and stays out of active-family build messages', () => {
+  const { accept, click, find, receive, select, sent } = fixture({ mode: 'parametric' });
+  accept(select(wall), wall, 'approved');
+  click('btnCreate');
+  assert.equal(sent.at(-1).strictParametric, false);
+
+  const checkbox = find('strictParametric');
+  checkbox.checked = true;
+  checkbox.onchange({ target: checkbox });
+  receive({ type: 'templates', active: 'Disposable family', activeForms: 0, templates: [] });
+  const active = find('biActive');
+  find('biTemplate').checked = false;
+  active.checked = true;
+  active.onchange({ target: active });
+  assert.equal(find('strictParametricRow').classList.contains('hidden'), true);
+  assert.equal(checkbox.disabled, true);
+  click('btnCreate');
+  assert.equal(sent.at(-1).buildInto, 'active');
+  assert.ok(!Object.hasOwn(sent.at(-1), 'strictParametric'));
+});
+
+test('complex template builds omit the strict switch and parameter', () => {
+  const { accept, click, find, select, sent } = fixture({ mode: 'complex' });
+  accept(select(wall), wall, 'approved');
+  assert.equal(find('strictParametricRow').classList.contains('hidden'), true);
+  click('btnCreate');
+  assert.ok(!Object.hasOwn(sent.at(-1), 'strictParametric'));
+});
+
+test('native checks separate measured passes, failed bounds, and unsupported geometry', () => {
+  const { find, receive } = fixture({ mode: 'parametric' });
+  receive({ type: 'buildReport', build: { ok: false, warnings: [], errors: [], flexChecks: [
+    { type: 'Small', part: 'Box', status: 'passed' },
+    { type: 'Large', part: '<Box>', status: 'failed', toleranceMm: 0.5,
+      expectedMinMm: [-5, 1, 2], expectedMaxMm: [5, 9, 12], actualMinMm: [-5, 1, 2], actualMaxMm: [5, 9, 10], message: 'Height < expected' },
+    { type: 'Medium', part: 'Sweep', status: 'unsupported', message: 'Cannot measure profile' },
+  ] } });
+  const content = find('checks').innerHTML;
+  assert.match(content, /Native type measurements · 1 passed · 1 failed · 1 unsupported/);
+  assert.match(content, /Large · &lt;Box&gt;/);
+  assert.match(content, /Height &lt; expected/);
+  assert.match(content, /Measured -5 to 5 \/ 1 to 9 \/ 2 to 10 mm .*tolerance 0.5 mm/);
+  assert.equal(find('checksBadge').textContent, 1);
+  assert.equal(find('buildChecksSection').open, true);
 });

@@ -49,11 +49,13 @@ namespace FamilyForge.Revit.RevitOps
         /// <summary>Overall size of the built solids for the first type, measured in Revit: width (X), depth (Y), height (Z) in mm. Null if nothing solid was measured.</summary>
         public double[] MeasuredSize { get; set; }
 
+        public JArray FlexChecks { get; } = new JArray();
+
         public JObject ToJson() => new JObject
         {
             ["ok"] = Ok, ["errors"] = new JArray(Errors), ["warnings"] = new JArray(Warnings), ["passed"] = new JArray(Passed), ["toCut"] = new JArray(ToCut),
             ["fileBytes"] = FileBytes, ["formCount"] = FormCount, ["parameterCount"] = ParameterCount, ["typeCount"] = TypeCount,
-            ["lockedFaces"] = LockedFaces, ["template"] = Template, ["rfaPath"] = RfaPath,
+            ["lockedFaces"] = LockedFaces, ["template"] = Template, ["rfaPath"] = RfaPath, ["flexChecks"] = FlexChecks,
         };
     }
 
@@ -62,7 +64,7 @@ namespace FamilyForge.Revit.RevitOps
     /// Complex: GeometryCreationUtilities solids (voids subtracted) as FreeFormElements.
     /// Must run on Revit's API thread (inside the dispatcher) with no open transaction.
     /// </summary>
-    public sealed class FamilyBuilder
+    public sealed partial class FamilyBuilder
     {
         private Application _app;
         private FamilySpec _spec; // replaced once by Flex.Prepare in Parametric mode
@@ -158,7 +160,7 @@ namespace FamilyForge.Revit.RevitOps
         internal BuildReport Build(Application app)
         {
             var report = BuildOnce(app);
-            if (!_retryWithoutAutomaticDimensions) return report;
+            if (_spec.StrictParametric || !_retryWithoutAutomaticDimensions) return report;
 
             var retry = new FamilyBuilder(app, _beforeAutomaticDimensions, _opt) { _skipAutomaticDimensions = true };
             var fallback = retry.BuildOnce(app);
@@ -172,6 +174,11 @@ namespace FamilyForge.Revit.RevitOps
             if (_res == null && _rep.Errors.Count == 0) Prepare();
             if (_rep.Errors.Count > 0) return _rep;
             _app = app;
+            if (_spec.StrictParametric && _opt.TargetDocument != null)
+            {
+                _rep.Errors.Add("Strict parametric verification requires a new family. Select a template to keep the open family unchanged.");
+                return _rep;
+            }
             BuiltInCategory target = BuiltInCategory.INVALID;
             TemplateMetadata templateMetadata = null;
             if (_opt.TargetDocument != null)
@@ -277,6 +284,7 @@ namespace FamilyForge.Revit.RevitOps
                 if (PlanSymbols.AsComponent(_spec)) PlaceSymbolComponent();
                 FallbackSolids(_lineArrayOriginals.Keys.Where(id => !_placedNested.Contains(id)).ToList());
                 FlexTypes();
+                if (_spec.StrictParametric && _rep.Errors.Count > 0) return _rep;
                 Measure();
                 MeasureSize();
                 if (_opt.ExportImage) _rep.ImagePng = TryExportImage();
@@ -3152,6 +3160,8 @@ namespace FamilyForge.Revit.RevitOps
 
         private void FlexTypes()
         {
+            bool audit = _spec.Mode == SpecModes.Parametric && !TwoD.Is2D(_spec);
+            if (audit) MeasurePrimitiveType(_spec.Types[0], "declared");
             for (int i = 1; i < _spec.Types.Count; i++)
             {
                 var type = _spec.Types[i];
@@ -3165,10 +3175,24 @@ namespace FamilyForge.Revit.RevitOps
                         SetTypeValues(type, first: false);
                         _doc.Regenerate();
                     }
+                    catch (Autodesk.Revit.Exceptions.RegenerationFailedException)
+                    {
+                        t.RollBack();
+                        throw;
+                    }
                     catch (Exception e) { q.Errors.Add(e.Message); }
-                    if (q.Errors.Count > 0) { t.RollBack(); _rep.Warnings.Add($"Type '{type.Name}' does not flex: {string.Join("; ", q.Errors.Distinct())}"); continue; }
-                    if (t.Commit() != TransactionStatus.Committed) _rep.Warnings.Add($"Type '{type.Name}' was rolled back by Revit.");
-                    else _rep.Passed.Add($"Type '{type.Name}' flexes.");
+                    if (q.Errors.Count > 0)
+                    {
+                        t.RollBack();
+                        FlexFailure(type.Name, "declared", $"Type '{type.Name}' does not flex: {string.Join("; ", q.Errors.Distinct())}");
+                        continue;
+                    }
+                    if (t.Commit() != TransactionStatus.Committed)
+                    {
+                        FlexFailure(type.Name, "declared", $"Type '{type.Name}' was rolled back by Revit.");
+                        continue;
+                    }
+                    if (audit) MeasurePrimitiveType(type, "declared");
                 }
             }
             // Leave the first type current.
@@ -3177,8 +3201,16 @@ namespace FamilyForge.Revit.RevitOps
                 t.Start();
                 var first = _fm.Types.Cast<FamilyType>().FirstOrDefault(x => x.Name == _spec.Types[0].Name);
                 if (first != null) _fm.CurrentType = first;
-                t.Commit();
+                if (t.Commit() != TransactionStatus.Committed)
+                {
+                    FlexFailure(_spec.Types[0].Name, "declared", "Revit could not restore the nominal family type.");
+                    return;
+                }
             }
+            if (audit && _ownsDoc && (!_spec.StrictParametric || _rep.Errors.Count == 0))
+                MeasureRangeSamples();
+            if (_spec.StrictParametric && _rep.Errors.Count == 0)
+                RequireMeasuredVariation();
         }
 
         private void Measure()

@@ -16,7 +16,7 @@ The sprint branch `codex/familyforge-beta-sprint` starts from `3ca0d453df2995ce0
 | D1 | P0 | Implemented. Windows regression tests passed. Live Revit 2019 verified a ceiling-hosted Air Terminal build and face-template category assignment. | Imperial/localized native checks and Door/Window build and placement. |
 | D2 | P0 | Implemented. Automated tests and live Revit 2019 template extraction and native build checks passed. | Installed WebView flow, newer native Revit versions, and project placement/cutting. |
 | D3 | P0 | Implemented for supported boxes. Core and web tests passed. | User deferred live Revit. Use the Day 3 smoke fixture to verify installed Review and native connector and formula behavior. |
-| D4 | P0/P1 | Not started | Measured native flex and strict constraint diagnostics. |
+| D4 | P0/P1 | Implemented for basic forms. Core and web tests passed. | Live Revit verification deferred. Door fit, advanced native constraints and connectors remain outside strict approval. |
 | D5 | P1 | Not started | Host cutting and placement, connector and opening flex, simple Door and Window. |
 | D6 | P0/P1 | Not started | Structured native QA, explicit approval, revisioned compatible reuse with zero provider calls. |
 | D7 | P0 | Not started | Integration, compatibility matrix, performance evidence, and packaging. |
@@ -90,3 +90,11 @@ Removed the standalone XYZ Move option and its preview handles. Resize, supporte
 ### Review manual editing removal
 
 Removed the remaining Geometry Edit panel, its resize, rotate, snap and Align & Lock actions, and its local editing bridge. Exploded View, parameter controls, template Review and AI part refinement remain available. Existing JSON designs still use the same schema.
+
+### Day 4 implementation
+
+Day 4 adds measured native flex reporting and an opt-in strict policy for verified primitive forms. Strict verification runs on a new template-based document. Live Revit testing is deferred at the user's request. Compilation and automated tests are recorded separately.
+
+- Review now reports native bounds against the expected bounds by part and type. Measurement covers supported boxes and solid cylinders, with bounds-only reporting for simple extrusions in regular mode. Strict mode blocks saving when required geometry is unsupported, unmeasured, mismatched or shows no measured movement. Explicit fixed parts are allowed in the eligible shape scope.
+- Strict mode accepts declared types and uses rollback-only probes for up to four eligible bounded dimensions. It excludes nested assemblies, connector geometry, curved profiles, rotations, and edits to open family documents. Door and other advanced families can still use regular mode. Part bounds alone cannot verify a door opening, hinge attachment, hardware behavior, or fit.
+- The strict panel and cylinder fixture passed Core validation with four declared types. All 192 Core and 59 web tests passed. Native code also compiled against Revit 2019, 2024 and 2026 reference APIs before packaging. These results are separate from Revit execution, which the user deferred.

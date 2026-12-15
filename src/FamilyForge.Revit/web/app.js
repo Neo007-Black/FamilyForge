@@ -36,6 +36,8 @@ const state = {
   partSelection: new Set(),
   partProposal: null,
   waitingForPartProposal: false,
+  strictBuildOverride: null,
+  resetStrictOnResult: false,
   lastError: '',
 };
 let preview = null;
@@ -43,6 +45,8 @@ let preview = null;
 // ================================================================ bridge
 
 function send(type, payload = {}) {
+  if (['generate', 'loadSpec', 'openHistory', 'editExisting', 'previous'].includes(type))
+    state.resetStrictOnResult = true;
   const msg = { type, ...payload };
   if (host) host.postMessage(msg); else console.log('[no host]', msg);
 }
@@ -73,6 +77,7 @@ function onMessage(m) {
     case 'symbolSuggestions': state.suggestions = (m.more ? state.suggestions || [] : []).concat(m.items || []); renderSuggestions(); break;
     case 'preQuestions': state.preQuestions = m.questions || []; state.answers = {}; renderQuestions(); break;
     case 'error':
+      state.resetStrictOnResult = false;
       state.lastError = m.message || '';
       if (!$('emailAuthModal').classList.contains('hidden')) $('authStatusMsg').textContent = m.message || 'Sign-in failed.';
       toast(m.message, 9000, { reportable: true, errorText: m.message }); batchOnError(m); break;
@@ -226,6 +231,7 @@ function syncActions() {
       inspection?.result ? 'Template inspection did not approve this build. Choose Inspect again or select a different template.' :
         'Inspecting the template…');
   info.title = info.textContent;
+  syncStrictParametric();
   syncPartActions();
 }
 
@@ -408,6 +414,8 @@ function onResult(m) {
     || previousSpec?.familyKind !== m.spec.familyKind
     || !!previousSpec?.editExisting !== !!m.spec.editExisting;
   if (m.revision && m.revision !== state.result?.revision) state.created = false;
+  if (state.resetStrictOnResult || previousSpec?.strictParametric !== m.spec.strictParametric) state.strictBuildOverride = null;
+  state.resetStrictOnResult = false;
   state.result = m;
   state.review = m.review || null;
   $('refineBox').classList.add('hidden'); $('revitSizeBox').classList.add('hidden');
@@ -1134,6 +1142,32 @@ function renderSizeCheck(scene) {
   $('sizeHint').textContent = bad ? 'Change with AI can fix the mismatches.' : '';
 }
 
+function renderNativeFlex(checks) {
+  if (!Array.isArray(checks) || !checks.length) return '';
+  const labels = { passed: 'Passed', failed: 'Failed', unsupported: 'Unsupported' };
+  const statuses = Object.keys(labels);
+  const known = checks.filter(check => check && statuses.includes(check.status));
+  if (!known.length) return '';
+  const summary = statuses.map(status => {
+    const count = known.filter(check => check.status === status).length;
+    return count ? `${count} ${labels[status].toLowerCase()}` : '';
+  }).filter(Boolean).join(' · ');
+  const range = (min, max) => {
+    if (![min, max].every(vector => Array.isArray(vector) && vector.length === 3 && vector.every(Number.isFinite))) return '';
+    return `${min.map((value, axis) => `${Number(value.toFixed(2))} to ${Number(max[axis].toFixed(2))}`).join(' / ')} mm (X / Y / Z)`;
+  };
+  const rows = known.map(check => {
+    const expected = range(check.expectedMinMm, check.expectedMaxMm);
+    const actual = range(check.actualMinMm, check.actualMaxMm);
+    const tolerance = Number.isFinite(check.toleranceMm) ? ` · tolerance ${esc(check.toleranceMm)} mm` : '';
+    return `<li class="native-flex-${check.status}"><strong>${labels[check.status]}</strong> · ${esc(check.type || 'All types')} · ${esc(check.part || 'Family')}
+      ${check.message ? `<div>${esc(check.message)}</div>` : ''}
+      ${expected ? `<div>Expected ${esc(expected)}</div>` : ''}
+      ${actual ? `<div>Measured ${esc(actual)}${tolerance}</div>` : ''}</li>`;
+  }).join('');
+  return `<details class="native-flex"${known.some(check => check.status === 'failed') ? ' open' : ''}><summary>Native type measurements · ${summary}</summary><ul>${rows}</ul></details>`;
+}
+
 function renderChecks() {
   if (!state.result) return;
   const b = state.result.build, c = state.result.checks, r = state.review;
@@ -1145,10 +1179,14 @@ function renderChecks() {
     : `<b>Revit</b><span>Preview only · not built yet</span><b>Overall</b><span>${size}</span>
        <b>Solids</b><span>${c.solidCount}</span><b>Types</b><span>${c.typeCount}</span><b>Params</b><span>${c.parameterCount} (${c.formulaCount} formulas)</span>`;
   const bb = b || { errors: [], warnings: [], passed: [] };
+  const flexChecks = Array.isArray(bb.flexChecks) ? bb.flexChecks : [];
+  const failedFlex = flexChecks.filter(check => check?.status === 'failed').length;
+  if (failedFlex) $('buildChecksSection').open = true;
   const list = (cls, title, items) => items && items.length ? `<div class="${cls}"><h4>${title}</h4><ul>${items.map(i => `<li>${esc(i)}</li>`).join('')}</ul></div>` : '';
   $('checks').innerHTML =
     list('err', 'Revit errors', bb.errors) +
     (bb.errors?.length ? '<div class="gap-top"><button type="button" class="ghost-btn sm accent" id="btnReportBuildErr">Send error to support</button></div>' : '') +
+    renderNativeFlex(flexChecks) +
     (r ? list('note', 'Could be better', r.issues) : '') +
     list('note', 'Notes', [...(c.notes || []), ...(bb.warnings || [])]) +
     (bb.toCut?.length ? list('cut', 'To cut in Revit · Modify → Cut Geometry', bb.toCut) : '') +
@@ -1156,7 +1194,8 @@ function renderChecks() {
     list('', 'Passed', [...(c.passed || []), ...(bb.passed || [])]);
   const repBtn = $('btnReportBuildErr');
   if (repBtn) repBtn.onclick = () => openReportModal((bb.errors || []).join('\n'));
-  const count = (bb.errors?.length || 0) + (r?.issues?.length || 0);
+  const count = (bb.errors?.length || 0) + (r?.issues?.length || 0) +
+    (!bb.errors?.length ? failedFlex : 0);
   $('checksBadge').textContent = count;
   $('checksBadge').classList.toggle('hidden', !count);
 }
@@ -1285,6 +1324,18 @@ function renderTemplateReview(metadata) {
   templateLayerOptions();
 }
 
+function canRequestStrictParametric() {
+  const spec = state.result?.spec;
+  return !isActiveBuild() && spec?.mode === 'parametric';
+}
+
+function syncStrictParametric() {
+  const available = canRequestStrictParametric();
+  $('strictParametricRow').classList.toggle('hidden', !available);
+  $('strictParametric').disabled = state.busy || !available;
+  $('strictParametric').checked = state.strictBuildOverride ?? (state.result?.spec?.strictParametric === true);
+}
+
 function syncBuildInto() {
   const active = isActiveBuild();
   const path = $('templateSelect').value;
@@ -1371,6 +1422,7 @@ function create() {
     familyName: $('familyName').value, folder: $('saveFolder').value,
     buildInto: active ? 'active' : 'template', templatePath,
     ...(!active && { categoryPolicy: templatePath ? $('templateCategoryPolicy').value : 'target', reviewToken }),
+    ...(canRequestStrictParametric() && { strictParametric: $('strictParametric').checked }),
   });
 }
 
@@ -1937,6 +1989,7 @@ function wire() {
     syncBuildInto();
   };
   $('templateCategoryPolicy').onchange = syncBuildInto;
+  $('strictParametric').onchange = e => { state.strictBuildOverride = e.target.checked; };
   $('templateInspectionCancel').onclick = toggleTemplateInspection;
   document.querySelectorAll('#templateReviewLayers input').forEach(input => input.oninput = templateLayerOptions);
   document.querySelectorAll('input[name=units]').forEach(input => input.addEventListener('change', syncBuildInto));

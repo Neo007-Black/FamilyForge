@@ -18,6 +18,8 @@ namespace FamilyForge.Core.Spec
         [JsonProperty("builtInCategory", NullValueHandling = NullValueHandling.Ignore)] public string BuiltInCategory { get; set; }
         /// <summary>"parametric" (reference planes + labelled dimensions) or "complex" (fixed free-form solids).</summary>
         [JsonProperty("mode")] public string Mode { get; set; } = SpecModes.Parametric;
+        /// <summary>Require measured native flex for supported forms. Omitted or false keeps regular build behavior.</summary>
+        [JsonProperty("strictParametric", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool StrictParametric { get; set; }
         /// <summary>Modifications and additions to a family that is open in Revit ("Edit existing .rfa"): its parameters and planes are reused, existing elements/parameters/types can be updated or deleted, and new elements added.</summary>
         [JsonProperty("editExisting", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool EditExisting { get; set; }
         /// <summary>Edit existing .rfa: Revit element IDs (solids, voids, connectors, symbolic lines, regions, nested instances, dimensions, planes) to delete before applying updates/replacements.</summary>
@@ -236,6 +238,8 @@ namespace FamilyForge.Core.Spec
         [JsonProperty("kind")] public string Kind { get; set; } = SolidKinds.Box;
         [JsonProperty("material", NullValueHandling = NullValueHandling.Ignore)] public string Material { get; set; }
         [JsonProperty("void")] public bool IsVoid { get; set; }
+        /// <summary>Allow a supported detail to keep deliberately fixed geometry in a strict build.</summary>
+        [JsonProperty("intentionalFixed", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool IntentionalFixed { get; set; }
         /// <summary>Optional group label for checks and plan graphics, e.g. "Doors".</summary>
         [JsonProperty("group", NullValueHandling = NullValueHandling.Ignore)] public string Group { get; set; }
         /// <summary>Revit subcategory of the family's category (Hardware, Glass, Frame…) for Visibility/Graphics and object styles.</summary>

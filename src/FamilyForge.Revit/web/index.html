@@ -296,6 +296,10 @@
             <div class="hint" id="templateBuildHint" aria-live="polite"></div>
             <button type="button" class="ghost-btn sm" id="templateInspectionCancel">Cancel inspection</button>
           </div>
+          <div id="strictParametricRow" class="strict-parametric hidden">
+            <label class="check"><input type="checkbox" id="strictParametric" aria-describedby="strictParametricHint"> Require verified parametric constraints</label>
+            <div class="hint" id="strictParametricHint">Save only when the build can verify the required native constraints and the shape of each declared type.</div>
+          </div>
           <details class="fold hidden" id="templateReviewLayers">
             <summary>Template layers</summary>
             <p class="hint" id="templateSceneSummary"></p>
@@ -368,7 +372,7 @@
           <summary>Connectors <span class="count" id="connCount"></span></summary>
           <div id="connList"></div>
         </details>
-        <details class="section fold">
+        <details class="section fold" id="buildChecksSection">
           <summary>Checks <span class="badge hidden" id="checksBadge"></span></summary>
           <div id="buildFacts" class="facts"></div>
           <div id="checks" class="checks"></div>
