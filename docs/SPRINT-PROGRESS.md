@@ -18,8 +18,8 @@ The sprint branch `codex/familyforge-beta-sprint` starts from `3ca0d453df2995ce0
 | D3 | P0 | Implemented for supported boxes. Core and web tests passed. | User deferred live Revit. Use the Day 3 smoke fixture to verify installed Review and native connector and formula behavior. |
 | D4 | P0/P1 | Implemented for basic forms. Core and web tests passed. | Live Revit verification deferred. Door fit, advanced native constraints and connectors remain outside strict approval. |
 | D5 | P1 | Implemented opt-in scratch-project checks for the initial family scope. | Live Revit validation deferred. Door leaf fit and swing, nonrectangular openings, and broader MEP categories remain outside this checkpoint. |
-| D6 | P0/P1 | Not started | Structured native QA, explicit approval, revisioned compatible reuse with zero provider calls. |
-| D7 | P0 | Local preview scope. | Reference builds, automated workflow and installer verification. Native acceptance pending. |
+| D6 | P0/P1 | Implemented draft QA and explicit approval for the local preview. | Native acceptance remains pending. Automatic compatible reuse was deferred. |
+| D7 | P0 | Local preview 2.0.7.12 built and verified. | Live Revit acceptance and release publication remain pending. |
 
 ## Day 1. Template resolution
 
@@ -115,3 +115,5 @@ Removing the manual editor removed the preview part-picking function and truncat
 Recent now records drafts, the build report, QA blockers, unverified checks, and the fingerprint of the saved RFA. Required project checks for doors, windows, and air terminals must pass for every declared type before a user can confirm approval. Only approved families can be saved as examples. A blocked result still leaves the saved draft available. Older history entries require a fresh build before approval. The existing example library remains available. Automatic reuse is deferred.
 
 Day 7 packages an unsigned local preview with the approval workflow and documents its verification limits. Live Revit testing was skipped at the user's request. Reference builds, automated and browser checks, and installer verification are tracked independently.
+
+The 2.0.7.12 installer packages source commit 14a8acb. All 195 Core tests and 63 web tests passed from the packaging checkout. A headless Chromium smoke test confirmed the Review canvas, part list, and blocked, eligible, and approved controls with simulated bridge messages. The add-in compiled against Revit 2018–2026. In an isolated temporary profile, the installer code detected 2.0.7.11 for all nine versions, upgraded them, verified the installed versions and manifest paths, and removed them on uninstall. Both operations preserved the sample settings file. The installer is unsigned. No live Revit testing was performed.
