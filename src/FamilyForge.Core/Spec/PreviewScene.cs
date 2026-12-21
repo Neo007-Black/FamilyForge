@@ -41,6 +41,11 @@ namespace FamilyForge.Core.Spec
             {
                 case SolidKinds.Box:
                     if (r.Fillet > 0) o["fillet"] = r.Fillet;
+                    if (r.BoxLocalMin != null)
+                    {
+                        o["boxMin"] = new JArray(r.BoxLocalMin);
+                        o["boxMax"] = new JArray(r.BoxLocalMax);
+                    }
                     break;
                 case SolidKinds.Cylinder:
                 case SolidKinds.Polygon:
@@ -109,6 +114,7 @@ private static JArray ConnectorsJson(FamilySpec spec, SpecResolver res)
                 if (c.Flow != null) o["flow"] = c.Flow;
                 if (c.Diameter > 0) o["diameter"] = c.Diameter;
                 if (c.Width > 0) { o["width"] = c.Width; o["height"] = c.Height; }
+                if (c.Angle.HasValue) o["angle"] = c.Angle.Value;
                 arr.Add(o);
             }
             return arr;
@@ -154,6 +160,11 @@ private static JArray ConnectorsJson(FamilySpec spec, SpecResolver res)
                         o["lmin"] = o["min"]; o["lmax"] = o["max"];
                         o["min"] = new JArray(r.Min); o["max"] = new JArray(r.Max);
                         o["nest"] = new JObject { ["id"] = n.Id, ["at"] = new JArray(r.NestAt), ["rotation"] = r.NestRotation };
+                        if (r.NestRadialAxis >= 0)
+                        {
+                            o["nest"]["radialAxis"] = "xyz"[r.NestRadialAxis].ToString();
+                            o["nest"]["radialDeg"] = r.NestRadialDeg;
+                        }
                         objs.Add(o);
                     }
                 }

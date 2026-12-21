@@ -343,6 +343,135 @@ namespace FamilyForge.Core.Tests
         }
 
         [Fact]
+        public async Task MultiPartRefinementEditsAndRemovesImmediately()
+        {
+            var spec = JsonConvert.DeserializeObject<FamilySpec>(Valid);
+            spec.Mode = SpecModes.Complex;
+            spec.Solids.Add(new SolidSpec { Id = "plate", Kind = SolidKinds.Box, X = new() { -80, 80 }, Y = new() { -80, 80 }, Z = new() { 300, 320 } });
+            spec.Solids.Add(new SolidSpec { Id = "cap", Kind = SolidKinds.Box, X = new() { -40, 40 }, Y = new() { -40, 40 }, Z = new() { 320, 350 } });
+            var v = SpecValidator.Validate(spec, SpecModes.Complex);
+            Assert.True(v.Ok, string.Join("; ", v.Errors));
+
+            var pick = new List<PartSelection>
+            {
+                new PartSelection { Id = "plate" },
+                new PartSelection { Id = "cap" },
+            };
+            var editedPlate = new SolidSpec { Id = "plate", Kind = SolidKinds.Box, X = new() { -90, 90 }, Y = new() { -90, 90 }, Z = new() { 300, 330 } };
+            var ai = new CapturingProvider(r =>
+            {
+                Assert.Contains("remove", r.System, StringComparison.OrdinalIgnoreCase);
+                return JsonConvert.SerializeObject(new
+                {
+                    edits = new object[]
+                    {
+                        new { id = "plate", solid = editedPlate },
+                        new { id = "cap", remove = true },
+                    },
+                });
+            });
+
+            var result = await new FamilyGenerator(ai, null).RefinePartsAsync(spec, pick, "Make plate thicker and remove cap", "metric", null, CancellationToken.None);
+            Assert.False(result.RequiresReview);
+            Assert.Equal(2, result.Spec.Solids.Count);
+            Assert.DoesNotContain(result.Spec.Solids, s => s.Id == "cap");
+            Assert.Contains(result.Spec.Solids, s => s.Id == "b");
+            Assert.Equal(330, (int)result.Spec.Solids.Single(s => s.Id == "plate").Z[1]);
+            Assert.Equal(3, spec.Solids.Count);
+            Assert.Contains(result.Changed, c => c.Contains("cap") && c.Contains("removed"));
+        }
+
+        [Fact]
+        public async Task RemovingAllNestedSolidsRemovesEmptyNestedComponent()
+        {
+            var spec = JsonConvert.DeserializeObject<FamilySpec>(Valid);
+            var child = JsonConvert.DeserializeObject<FamilySpec>(Valid);
+            spec.Nested = new List<NestedSpec>
+            {
+                new NestedSpec { Id = "knob", Spec = child, Placements = new List<PlacementSpec> { new PlacementSpec { At = new List<JToken> { 200, 0, 100 } } } },
+            };
+            Assert.True(SpecValidator.Validate(spec).Ok);
+
+            var pick = new List<PartSelection> { new PartSelection { Id = "b", NestedId = "knob" } };
+            var ai = new CapturingProvider(_ => JsonConvert.SerializeObject(new
+            {
+                edits = new object[] { new { id = "b", nestedId = "knob", remove = true } },
+            }));
+
+            var result = await new FamilyGenerator(ai, null).RefinePartsAsync(spec, pick, "Remove the knob", "metric", null, CancellationToken.None);
+            Assert.False(result.RequiresReview);
+            Assert.Null(result.Spec.Nested);
+            Assert.Contains("knob / b · removed", Assert.Single(result.Changed));
+            Assert.True(SpecValidator.Validate(result.Spec).Ok);
+            Assert.Single(spec.Nested);
+        }
+
+        [Fact]
+        public async Task FamilySpecClonePreservesExactJsonForFormulaAndLookupParameters()
+        {
+            var spec = JsonConvert.DeserializeObject<FamilySpec>(Valid);
+            spec.Category = "Pipe Accessories";
+            spec.PartType = "ValveNormal";
+            spec.Mode = SpecModes.Complex;
+            spec.Parameters.Add(new ParamSpec { Name = "Nominal Diameter", Kind = ParamKinds.Length, Value = 50 });
+            spec.Parameters.Add(new ParamSpec { Name = "Body Length", Kind = ParamKinds.Length, Value = 95 });
+            spec.Parameters.Add(new ParamSpec { Name = "Half Length", Kind = ParamKinds.Length, Formula = "Body Length / 2", Value = null });
+            spec.Lookups = new List<LookupSpec>
+            {
+                new LookupSpec
+                {
+                    Name = "ValveSizes",
+                    Key = "Nominal Diameter",
+                    Columns = { "Body Length" },
+                    Rows = { ["50"] = new List<double> { 95 } },
+                },
+            };
+            spec.Connectors = new List<ConnectorSpec>
+            {
+                new ConnectorSpec { Domain = "pipe", At = new() { -47.5, 0, 0 }, Direction = "-x", Diameter = 50 },
+                new ConnectorSpec { Domain = "pipe", At = new() { 47.5, 0, 0 }, Direction = "+x", Diameter = 50 },
+            };
+            spec.Solids.Add(new SolidSpec { Id = "body_turret", Kind = SolidKinds.Cylinder, Axis = "z", Center = new() { 0, 0 }, Radius = 24, Range = new() { -35, 65 } });
+            var v = SpecValidator.Validate(spec, SpecModes.Complex);
+            Assert.True(v.Ok, string.Join("; ", v.Errors));
+
+            string originalJson = spec.ToJson(false);
+            var clone = spec.Clone();
+            Assert.Equal(originalJson, clone.ToJson(false));
+
+            var pick = new List<PartSelection> { new PartSelection { Id = "body_turret" } };
+            var editedTurret = new SolidSpec { Id = "body_turret", Kind = SolidKinds.Cylinder, Axis = "z", Center = new() { 0, 0 }, Radius = 24, Range = new() { 0, 65 } };
+            var ai = new CapturingProvider(_ => JsonConvert.SerializeObject(new
+            {
+                edits = new object[] { new { id = "body_turret", solid = editedTurret } },
+            }));
+
+            var result = await new FamilyGenerator(ai, null).RefinePartsAsync(clone, pick, "bottom side should end at center of pipe", "metric", null, CancellationToken.None);
+
+            Assert.Equal(originalJson, spec.ToJson(false));
+            Assert.False(result.RequiresReview);
+            Assert.Equal(0, (double)result.Spec.Solids.Single(s => s.Id == "body_turret").Range[0]);
+        }
+
+        [Fact]
+        public void RemovingOutsideSelectionOrLastSolidThrows()
+        {
+            var spec = JsonConvert.DeserializeObject<FamilySpec>(Valid);
+            spec.Mode = SpecModes.Complex;
+            spec.Solids.Add(new SolidSpec { Id = "plate", Kind = SolidKinds.Box, X = new() { -50, 50 }, Y = new() { -50, 50 }, Z = new() { 300, 320 } });
+
+            var pickPlate = new List<PartSelection> { new PartSelection { Id = "plate" } };
+            Assert.Throws<FormatException>(() =>
+                PartRefinement.Apply(spec, pickPlate, new List<PartEdit> { new PartEdit { Id = "b", Remove = true } }, out _));
+
+            var single = JsonConvert.DeserializeObject<FamilySpec>(Valid);
+            single.Mode = SpecModes.Complex;
+            var pickAll = new List<PartSelection> { new PartSelection { Id = "b" } };
+            Assert.Throws<FormatException>(() =>
+                PartRefinement.Apply(single, pickAll, new List<PartEdit> { new PartEdit { Id = "b", Remove = true } }, out _));
+        }
+
+        [Fact]
         public async Task ReadyMadeSymbolsDropBrokenOptions()
         {
             string reply = "{ \"options\": [ { \"name\": \"Pendent\", \"symbols\": [ { \"kind\": \"circle\", \"center\": [0, 0], \"radius\": 2.5 }, { \"kind\": \"filled\", \"center\": [0, 0], \"radius\": 2.5, \"angle\": [-90, 90] } ] }," +
@@ -466,6 +595,62 @@ namespace FamilyForge.Core.Tests
             public Task<AiResponse> CompleteAsync(AiRequest r, CancellationToken ct) => Task.FromResult(new AiResponse { Text = _reply(r), Provider = Kind });
             public Task<string> CheckAsync(CancellationToken ct) => Task.FromResult("ok");
             public Task<System.Collections.Generic.List<string>> ListModelsAsync(CancellationToken ct) => Task.FromResult(new System.Collections.Generic.List<string>());
+        }
+
+        [Fact]
+        public async Task RestoresEnvelopeAndNamedOffsetPlanesWithoutAnotherAiCall()
+        {
+            const string json = @"{
+              ""name"":""Socket"", ""mode"":""parametric"",
+              ""parameters"":[
+                {""name"":""Width"",""value"":147},
+                {""name"":""Depth"",""value"":44},
+                {""name"":""Knockout Depth Offset"",""value"":-8}
+              ],
+              ""types"":[{""name"":""147 × 80 × 44""},{""name"":""180 × 80 × 50"",""values"":{""Width"":180,""Depth"":50,""Knockout Depth Offset"":-10}}],
+              ""solids"":[{""id"":""box"",""kind"":""box"",""x"":[""Left"",""Right""],""y"":[""Front"",""Knockout Depth Axis""],""z"":[0,80]}]
+            }";
+            var ai = new ScriptedProvider(json);
+            var result = await new FamilyGenerator(ai, null, maxRepairs: 0).GenerateAsync(
+                new GenerationRequest { Description = "a socket", Mode = SpecModes.Parametric, HasTypeTable = true }, CancellationToken.None);
+
+            Assert.Equal(1, ai.Calls);
+            Assert.Equal(4, result.Validation.Fixes.Count(fix => fix.StartsWith("Restored reference plane")));
+            var larger = new SpecResolver(result.Spec, result.Spec.Types[1]);
+            Assert.Equal(-90, larger.PlaneOffset("Left"));
+            Assert.Equal(90, larger.PlaneOffset("Right"));
+            Assert.Equal(-25, larger.PlaneOffset("Front"));
+            Assert.Equal(-10, larger.PlaneOffset("Knockout Depth Axis"));
+        }
+
+        [Fact]
+        public async Task RepairsAnUnknownCustomOffsetAutomaticallyWithoutLosingRecoveredPlanes()
+        {
+            const string json = @"{
+              ""name"":""Wall socket"", ""mode"":""parametric"", ""templateKind"":""wall based"",
+              ""parameters"":[{""name"":""Width"",""value"":147},{""name"":""Depth"",""value"":44}],
+              ""planes"":[{""name"":""Back"",""axis"":""y"",""offset"":0}],
+              ""dimensions"":[{""from"":""Front"",""to"":""Back"",""param"":""Depth""}],
+              ""solids"":[{""id"":""box"",""kind"":""box"",""x"":[""Left"",""Right""],""y"":[""Front"",""Knockout Depth Axis""],""z"":[0,80]}]
+            }";
+            int calls = 0;
+            var ai = new CapturingProvider(request =>
+            {
+                if (++calls == 1) return json;
+                Assert.Contains("Unknown parameter 'Knockout Depth Axis'", request.Prompt);
+                Assert.Contains("Define the plane once", request.Prompt);
+                Assert.Contains(@"""name"":""Right""", request.Prompt);
+                Assert.Contains(@"""name"":""Front""", request.Prompt);
+                return @"{""repair"":[{""op"":""add"",""path"":""/planes/-"",""value"":{""name"":""Knockout Depth Axis"",""axis"":""y"",""offset"":-8}}]}";
+            });
+
+            var result = await new FamilyGenerator(ai, null, maxRepairs: 1).GenerateAsync(
+                new GenerationRequest { Description = "a wall socket", Mode = SpecModes.Parametric }, CancellationToken.None);
+
+            Assert.Equal(2, calls);
+            var resolver = new SpecResolver(result.Spec, result.Spec.Types[0]);
+            Assert.Equal(-44, resolver.PlaneOffset("Front"));
+            Assert.Equal(-8, resolver.PlaneOffset("Knockout Depth Axis"));
         }
 
         [Fact]
@@ -2070,6 +2255,177 @@ namespace FamilyForge.Core.Tests
             Assert.DoesNotContain("iVBORw0KGgo", clean);
             Assert.Contains("[REDACTED]", clean);
             Assert.Contains("[IMAGE_OMITTED]", clean);
+        }
+
+        [Fact]
+        public void ParametricModeForcesInstanceNonMaterialParamsAndSingleDefaultType()
+        {
+            var spec = new FamilySpec
+            {
+                Name = "Cabinet",
+                Category = "Casework",
+                Mode = SpecModes.Parametric,
+                Parameters =
+                {
+                    new ParamSpec { Name = "Width", Kind = ParamKinds.Length, Value = 800, Instance = false },
+                    new ParamSpec { Name = "Board Thickness", Kind = ParamKinds.Length, Formula = "Width / 40", Instance = false },
+                    new ParamSpec { Name = "Show Handle", Kind = ParamKinds.YesNo, Value = true, Instance = false },
+                    new ParamSpec { Name = "Body Material", Kind = ParamKinds.Material, Value = "Wood", Instance = true },
+                },
+                Materials = { new MaterialSpec { Name = "Wood", Color = "#A07040", Param = "Body Material" } },
+                Solids = { new SolidSpec { Id = "body", Kind = SolidKinds.Box, Material = "Wood", X = new() { -400, 400 }, Y = new() { -200, 200 }, Z = new() { 0, 700 } } },
+                Types =
+                {
+                    new TypeSpec { Name = "600x400", Values = new Dictionary<string, JToken> { ["Width"] = 600 } },
+                    new TypeSpec { Name = "900x400", Values = new Dictionary<string, JToken> { ["Width"] = 900 } },
+                },
+            };
+
+            SpecValidator.ApplyModeParameterRules(spec);
+
+            Assert.True(spec.Parameters.Single(p => p.Name == "Width").Instance);
+            Assert.True(spec.Parameters.Single(p => p.Name == "Board Thickness").Instance);
+            Assert.True(spec.Parameters.Single(p => p.Name == "Show Handle").Instance);
+            Assert.False(spec.Parameters.Single(p => p.Name == "Body Material").Instance);
+            Assert.Equal(600, (int)spec.Parameters.Single(p => p.Name == "Width").Value);
+            var soleType = Assert.Single(spec.Types);
+            Assert.Equal("Cabinet", soleType.Name);
+        }
+
+        [Fact]
+        public void ParametricModeWithTypeTablePreservesTypesAndTypeColumns()
+        {
+            var spec = new FamilySpec
+            {
+                Name = "Bench",
+                Category = "Furniture",
+                Mode = SpecModes.Parametric,
+                Parameters =
+                {
+                    new ParamSpec { Name = "Width", Kind = ParamKinds.Length, Value = 1200, Instance = true },
+                    new ParamSpec { Name = "Seat Height", Kind = ParamKinds.Length, Value = 450, Instance = true },
+                    new ParamSpec { Name = "Top Material", Kind = ParamKinds.Material, Value = "Oak", Instance = false },
+                },
+                Materials = { new MaterialSpec { Name = "Oak", Color = "#C09060", Param = "Top Material" } },
+                Solids = { new SolidSpec { Id = "bench", Kind = SolidKinds.Box, Material = "Oak", X = new() { -600, 600 }, Y = new() { -200, 200 }, Z = new() { 0, 450 } } },
+            };
+
+            var table = TypeTable.Parse("Type\tWidth\nSmall\t1000\nLarge\t1600");
+            table.Apply(spec);
+            SpecValidator.ApplyModeParameterRules(spec, preserveTypes: spec.HasTypeTable);
+
+            Assert.True(spec.HasTypeTable);
+            Assert.Equal(2, spec.Types.Count);
+            Assert.False(spec.Parameters.Single(p => p.Name == "Width").Instance);
+            Assert.True(spec.Parameters.Single(p => p.Name == "Seat Height").Instance);
+            Assert.False(spec.Parameters.Single(p => p.Name == "Top Material").Instance);
+        }
+
+        [Fact]
+        public void ComplexModeForcesTypeInfoParametersAndClearsFlexConstraints()
+        {
+            var spec = new FamilySpec
+            {
+                Name = "Valve Sculpture",
+                Category = "Generic Models",
+                Mode = SpecModes.Complex,
+                Parameters =
+                {
+                    new ParamSpec { Name = "Width", Kind = ParamKinds.Length, Value = 500, Instance = true },
+                    new ParamSpec { Name = "Model Code", Kind = ParamKinds.Text, Value = "FF-100", Instance = true },
+                    new ParamSpec { Name = "Body Material", Kind = ParamKinds.Material, Value = "Steel", Instance = true },
+                },
+                Materials = { new MaterialSpec { Name = "Steel", Color = "#80858A", Param = "Body Material" } },
+                Planes = { new PlaneSpec { Name = "Left", Axis = "x", Offset = -250 } },
+                Dimensions = { new DimSpec { From = "Left", To = BuiltInPlanes.CenterLR, Param = "Width" } },
+                Solids = { new SolidSpec { Id = "body", Kind = SolidKinds.Box, Material = "Steel", X = new() { -250, 250 }, Y = new() { -100, 100 }, Z = new() { 0, 300 } } },
+                Types = { new TypeSpec { Name = "A" }, new TypeSpec { Name = "B" } },
+            };
+
+            SpecValidator.ApplyModeParameterRules(spec);
+
+            Assert.All(spec.Parameters, p => Assert.False(p.Instance));
+            Assert.Empty(spec.Planes);
+            Assert.Empty(spec.Dimensions);
+            Assert.Empty(spec.Equalities);
+            Assert.Single(spec.Types);
+        }
+
+        [Fact]
+        public void DoorAndWindowKeepBuiltInTemplateParamsAsTypeAndAllowSillElevation()
+        {
+            var door = new FamilySpec
+            {
+                Name = "Flush Door",
+                Category = "Doors",
+                Mode = SpecModes.Parametric,
+                Parameters =
+                {
+                    new ParamSpec { Name = "Width", Kind = ParamKinds.Length, Value = 900, Instance = true },
+                    new ParamSpec { Name = "Height", Kind = ParamKinds.Length, Value = 2100, Instance = true },
+                    new ParamSpec { Name = "Frame Width", Kind = ParamKinds.Length, Value = 75, Instance = true },
+                    new ParamSpec { Name = "Jamb Depth", Kind = ParamKinds.Length, Value = 150, Instance = false },
+                    new ParamSpec { Name = "Frame Material", Kind = ParamKinds.Material, Value = "Timber", Instance = true },
+                },
+                Materials = { new MaterialSpec { Name = "Timber", Color = "#8B5A2B", Param = "Frame Material" } },
+                Solids = { new SolidSpec { Id = "leaf", Kind = SolidKinds.Box, Material = "Timber", X = new() { -420, 420 }, Y = new() { -22, 22 }, Z = new() { 0, 2070 } } },
+            };
+
+            SpecValidator.ApplyModeParameterRules(door);
+
+            Assert.False(door.Parameters.Single(p => p.Name == "Width").Instance);
+            Assert.False(door.Parameters.Single(p => p.Name == "Height").Instance);
+            Assert.False(door.Parameters.Single(p => p.Name == "Frame Width").Instance);
+            Assert.True(door.Parameters.Single(p => p.Name == "Jamb Depth").Instance);
+            Assert.False(door.Parameters.Single(p => p.Name == "Frame Material").Instance);
+            var doorChecks = SpecChecks.Run(door);
+            Assert.DoesNotContain(doorChecks.Notes, n => n.Contains("Placement Side"));
+
+            var window = new FamilySpec
+            {
+                Name = "Casement Window",
+                Category = "Windows",
+                Mode = SpecModes.Parametric,
+                Parameters =
+                {
+                    new ParamSpec { Name = "Width", Kind = ParamKinds.Length, Value = 1200, Instance = true },
+                    new ParamSpec { Name = "Height", Kind = ParamKinds.Length, Value = 1400, Instance = true },
+                    new ParamSpec { Name = "Default Sill Height", Kind = ParamKinds.Length, Value = 900, Instance = true },
+                    new ParamSpec { Name = "Mullion Width", Kind = ParamKinds.Length, Value = 50, Instance = false },
+                },
+                Solids = { new SolidSpec { Id = "frame", Kind = SolidKinds.Box, X = new() { -600, 600 }, Y = new() { -50, 50 }, Z = new() { 900, 2300 } } },
+            };
+
+            SpecValidator.ApplyModeParameterRules(window);
+
+            Assert.False(window.Parameters.Single(p => p.Name == "Width").Instance);
+            Assert.False(window.Parameters.Single(p => p.Name == "Default Sill Height").Instance);
+            Assert.True(window.Parameters.Single(p => p.Name == "Mullion Width").Instance);
+            var winChecks = SpecChecks.Run(window);
+            Assert.DoesNotContain(winChecks.Notes, n => n.Contains("Ref. Level"));
+        }
+
+        [Fact]
+        public void EditExistingKeepsExistingParameterFlagsAndTypes()
+        {
+            var spec = new FamilySpec
+            {
+                Name = "Existing Cabinet",
+                Category = "Casework",
+                Mode = SpecModes.Parametric,
+                EditExisting = true,
+                Parameters =
+                {
+                    new ParamSpec { Name = "Width", Kind = ParamKinds.Length, Value = 800, Instance = false },
+                },
+                Solids = { new SolidSpec { Id = "body", Kind = SolidKinds.Box, X = new() { -400, 400 }, Y = new() { -200, 200 }, Z = new() { 0, 700 } } },
+                Types = { new TypeSpec { Name = "Type A" }, new TypeSpec { Name = "Type B" } },
+            };
+
+            SpecValidator.ApplyModeParameterRules(spec);
+
+            Assert.False(spec.Parameters.Single(p => p.Name == "Width").Instance);
+            Assert.Equal(2, spec.Types.Count);
         }
 }
 }

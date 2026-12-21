@@ -256,11 +256,18 @@
               <div class="explode-head"><span>Explosion spacing</span><span class="pval" id="explosionValue">0%</span></div>
               <input type="range" id="explosionSpacing" min="0" max="200" step="5" value="0" aria-label="Explosion spacing">
             </div>
-            <select id="partList" class="part-list" size="5" multiple aria-label="Geometry parts"></select>
+            <div class="parts-toolbar">
+              <label class="switch sm" title="On: click parts in the preview or list to toggle multiple selections without holding Ctrl">
+                <input type="checkbox" id="partMultiSelect"><span class="track"></span><span>Multi-select</span>
+              </label>
+              <button type="button" class="link-btn hidden" id="btnClearParts">Clear</button>
+            </div>
+            <div id="partList" class="part-list" role="listbox" aria-multiselectable="true" aria-label="Geometry parts"></div>
+            <div id="partChips" class="part-chips hidden"></div>
             <p class="hint" id="partScope">Select a part here or in the preview.</p>
             <div id="partRefinePanel" class="hidden">
               <label class="label" for="partPrompt">Change request</label>
-              <textarea id="partPrompt" rows="2" placeholder="Describe the change for the selected parts"></textarea>
+              <textarea id="partPrompt" rows="2" placeholder="Describe changes or ask to remove the selected parts"></textarea>
               <div class="prompt-bar"><span class="grow"></span><button id="btnRefineParts" class="ghost-btn sm accent">Refine selected</button></div>
               <div id="partProposal" class="hidden" aria-live="polite">
                 <p id="partProposalNote" class="hint"></p>

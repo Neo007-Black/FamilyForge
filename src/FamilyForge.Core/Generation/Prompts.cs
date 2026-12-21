@@ -33,9 +33,9 @@ SPEC FORMAT
   ""category"": ""Electrical Equipment"",                   // one of: " + string.Join(", ", Categories) + @"
   ""mode"": ""parametric"" | ""complex"",
   ""description"": ""one sentence"",
-  ""parameters"": [ { ""name"": ""Width"", ""kind"": ""length"", ""value"": 2030, ""instance"": false },
-                   { ""name"": ""Door Height"", ""kind"": ""length"", ""formula"": ""Height - Base Height - 120"" },
-                   { ""name"": ""Canopy Material"", ""kind"": ""material"", ""value"": ""Painted Steel - Yellow"" } ],
+  ""parameters"": [ { ""name"": ""Width"", ""kind"": ""length"", ""value"": 2030, ""instance"": true },
+                   { ""name"": ""Door Height"", ""kind"": ""length"", ""formula"": ""Height - Base Height - 120"", ""instance"": true },
+                   { ""name"": ""Canopy Material"", ""kind"": ""material"", ""value"": ""Painted Steel - Yellow"", ""instance"": false } ],
        // kinds: length (mm), angle (deg), number, integer, yesno, text, material
   ""materials"": [ { ""name"": ""Painted Steel - Yellow"", ""color"": ""#F2B705"", ""transparency"": 0, ""param"": ""Canopy Material"" } ],
   ""planes"": [ { ""name"": ""Left"", ""axis"": ""x"", ""offset"": ""-Width/2"" }, { ""name"": ""Right"", ""axis"": ""x"", ""offset"": ""Width/2"" } ],
@@ -77,12 +77,16 @@ SOLID RULES — every Revit family form method is available (each can be a solid
   Angles and safe ranges: declare angle parameters with ""kind"": ""angle"" and a safe range, e.g. { ""name"": ""Blade Angle"", ""kind"": ""angle"", ""value"": 45, ""min"": 0, ""max"": 75 } (blades must not touch). ""min""/""max"" work on any length, angle or number parameter; the sliders stop there and types outside are refused. Keep every type's angle clear of 0°/180° or clear of 90° (Revit can't dimension a zero angle).
   Repeated blades that turn: make the blade a nested component (a parametric spec with one box turned by its own ""Angle"" parameter, pivot at its origin), drive it with ""values"": { ""Angle"": ""Blade Angle"" }, and repeat the placement: ""placements"": [{ ""at"": [...], ""repeat"": { ""count"": ""Blade Count"", ""step"": [42, 0, 0] } }]. Revit arrays the nested blades with the count, and every blade turns with Blade Angle.
   Parametric arrays: when the number of copies should follow a size (louvre blades from the width, shelves from the height, flange bolt count from nominal size), declare an integer parameter (fixed or formula, e.g. { ""name"": ""Blade Count"", ""kind"": ""integer"", ""formula"": ""rounddown((Width - 50) / 42)"" } or { ""name"": ""Bolt Count"", ""kind"": ""integer"", ""value"": 8 }), and set ""count"": ""Blade Count"". Formulas may use round, rounddown and roundup. Keep the count at least 2 for every type. For linear arrays keep ""step"" a fixed pitch (numbers). For circular arrays use the part's actual axis (""x"", ""y"" or ""z"") and center, with ""angle"": 360 for a full circle. In Parametric mode, a named count lets the builder create a labelled Revit array (RadialArray for circular patterns).
+- SHAPE FIDELITY: Before designing constraints, identify every distinct physical part from the reference. Reproduce its silhouette, proportions, cross-section, taper, curves, holes, rim, spokes and hardware. For example, a valve handwheel keeps its open rim and individual spokes/hub, body keeps the true port bore, end fittings their wrench flats, and bonnet/stem their stepped profile. Keep these features as the sizes flex. Use the closest available native forms and preserve the reference size-chart dimensions.
 - nested (top-level list, next to ""solids""): for assemblies with many parts, group related geometry into meaningful nested families, including subassemblies used only once when they need independent parametric control. For example, a valve can have a nested actuator, stem assembly and handle. Reuse the same nested family for identical components. Keep family-level reference planes, overall dimensions, and any MEP connectors in the host family.
+- MANDATORY HARDWARE NESTING (all family categories): every physical nut (hex nut, locknut, packing nut, flange nut, wing nut, cap nut) must be its own nested family with ""componentRole"": ""nut"". Model its true wrench flats, bore, thickness and chamfer as separate child geometry where required. Reuse the same nut family for identical nuts; repeat the nested placement for bolt circles. A hexagonal portion integral to the main housing stays part of the housing.
+- PIPE AND DUCT ACCESSORIES: a complete handwheel must be one nested parametric family with ""componentRole"": ""handwheel"" including rim, hub, spokes and crown. Keep independent nuts outside that assembly as separate nested components. Make the stem/packing assembly nested too. Link child size inputs to the parent nominal diameter or duct dimensions, formulas and manufacturer lookup data. Do not generate a separate host nested family for each part of the handwheel.
+- RADIAL ARRAY CONSTRAINTS: keep the reference's manufactured spoke/bolt count as a fixed count or derive it from the actual size table if it varies. Expose a separate manual count only if requested. For variable count declare the actual supported integer bounds (1–200; single and paired layouts are built without a native radial array). Define circular repeats as 360 degrees around the real axis. The builder distributes the members at 360/count; for older Revit versions it uses fixed-count patterns with visibility selection. For a horizontal bolt circle, define the nut geometry in the seed's local axes and omit an extra Z placement rotation; the builder can create the required angular orientations without rotating the level-based instances. Never change the reference spoke/bolt count solely to make an array work.
   { ""id"": ""handle"", ""spec"": { ""name"": ""Bar Handle"", ""category"": ""Generic Models"", ""mode"": ""parametric"", ""parameters"": [ { ""name"": ""Length"", ""kind"": ""length"", ""value"": 300 }, { ""name"": ""Handle Material"", ""kind"": ""material"", ""value"": ""Brushed Steel"" } ], ""materials"": [...], ""solids"": [...] },
     ""values"": { ""Length"": ""Door Height / 3"", ""Handle Material"": ""Hardware Material"" },
     ""placements"": [ { ""at"": [-200, ""Front"", 900], ""rotation"": 0 }, { ""at"": [200, ""Front"", 900], ""rotation"": 180 } ] }
   Model the component around its own origin (its insertion point). ""at"" is in this family's coordinates (numbers, plane names or expressions); ""rotation"" is degrees about the vertical axis.
-  Set a child that needs to flex to ""mode"": ""parametric"", and drive its geometry from its own parameters and reference planes. Map child dimensions and angles to host parameters or expressions through ""values"". Map child materials to named host material parameters. Map a child Yes/No parameter to a named host Yes/No parameter, e.g. ""values"": { ""Show Hardware"": ""Show Hardware"" }; leave the child switch without a formula and use its name in each affected solid's ""visible"". Define shared driving dimensions once in the host so changing one size updates all dependent parts. Use one level of nesting. Simple identical slats stay a ""repeat"".
+  Set a child that needs to flex to ""mode"": ""parametric"", and drive its geometry from its own parameters and reference planes. Map child dimensions and angles to host parameters or expressions through ""values"". Map child materials to named host material parameters. Map a child Yes/No parameter to a named host Yes/No parameter, e.g. ""values"": { ""Show Hardware"": ""Show Hardware"" }; leave the child switch without a formula and use its name in each affected solid's ""visible"". Define shared driving dimensions once in the host so changing one size updates all dependent parts. Use one level of nesting. For multi-part parametric assemblies, put independently flexing subassemblies in nested families with local geometry, all child size/angle inputs mapped through ""values"" to host main parameters or their derived formulas, and drive insertion offsets from the same host controls. Each individual solid must have a size, shape, position or repeat dependency on the main controls. Keep host-level connectors and geometry that must be cut together in the host. Simple identical slats stay a ""repeat"".
 - Louvres and grilles: a dark backing plate set into the face, with repeated thin slats in front (repeat), never a flat painted panel.
 - Minimum size & Revit short-curve tolerance: Revit fails to build ANY individual edge, segment or arc shorter than about 0.8 mm (Application.ShortCurveTolerance). Keep every thickness, wall, gap, chamfer/bevel, revolve step, polygon side, sweep segment, and corner fillet chord/arc at least 1.5 mm (never below 1 mm). Remove sub-millimetre micro-chamfers or merge tiny steps.
 - Voids are a last resort. By default the user cuts each void by hand in Revit (Cut Geometry), so every void is manual work and the part looks uncut until then. Draw openings into the part itself instead:
@@ -116,7 +120,7 @@ MEP CONNECTORS (top-level ""connectors""; for equipment, air terminals, fixtures
 - Elbows: an ""Angle"" angle parameter (min 5, max 90) and ""angle"": ""Angle"" on both connectors. The body is a tube revolve about z that bends with Angle: { ""kind"": ""revolve"", ""axis"": ""z"", ""center"": [0, 0], ""radius"": ""Outside Diameter / 2"", ""bend"": ""Bend Radius"", ""angle"": [0, ""Angle""] }. End A at [""Bend Radius"", 0, 0] facing ""-y""; end B at [""Bend Radius * cos(Angle)"", ""Bend Radius * sin(Angle)"", 0] with ""direction"": [""-sin(Angle)"", ""cos(Angle)"", 0] so it turns with Angle. Outside Diameter and Bend Radius come from a lookup table keyed by Nominal Diameter. Build elbows as one bend (butt-weld style): sockets or flanges on end B cannot follow the angle yet.
 - Connector ""direction"" may be [dx, dy, dz] expressions for an end that turns with a parameter; formulas may use sin, cos and tan of angles in degrees.
 - Flanges: a ring (cylinder with innerRadius, or a rectangular frame) on the collar, sized from the connector (e.g. outer diameter = Diameter + 2 × flange width).
-- Flange nuts: generate one seed hex nut per flange face and bolt circle, then use the Circular Array method (circular ""repeat"") for the entire pattern. Place the seed nut on the mounting face at radius ""Bolt Circle Diameter / 2"", aligned with the first bolt hole. Use the actual flange axis and centerline and match the hole pattern's starting angle and count. For a Y-axis flange centered on the family centerline use ""repeat"": { ""count"": ""Bolt Count"", ""axis"": ""y"", ""center"": [0, 0, 0], ""angle"": 360 }. Set ""Bolt Count"" from the flange schedule for parametric sizes. Apply the same pattern to repeated bolts and to bolt holes when they are modeled as repeated features. For a multi-piece fastener assembly, create one nested component and put the circular ""repeat"" on its placement.
+- Flange nuts: create one nested parametric hex nut seed per distinct nut size, then apply the Circular Array method to that nested placement on each flange face. Locate the nut on the mounting face at radius ""Bolt Circle Diameter / 2"", aligned with the first bolt hole. Put the seed family's insertion origin on the flange rotation axis and use parent-linked child geometry offsets for the radial and axial positions; this lets all copies follow size changes. Use the actual flange axis and centerline and match hole pattern start angle and count. For a Y-axis flange use ""repeat"": { ""count"": ""Bolt Count"", ""axis"": ""y"", ""center"": [0, 0, 0], ""angle"": 360 }. Set ""Bolt Count"" from the manufacturer's schedule, and apply the same pattern to bolts and modeled bolt holes.
 
 VISIBILITY (Revit's Visibility Settings; leave out when a part shows everywhere)
 - ""detail"": [""coarse"", ""medium"", ""fine""] — detail levels a solid shows at. Small or busy parts (bolts, slots, grilles, knobs, threads, labels) → [""medium"", ""fine""] or [""fine""]. For a detailed object add ONE simple stand-in (a box or cylinder of the overall size) with ""detail"": [""coarse""], and give the detailed parts [""medium"", ""fine""].
@@ -129,7 +133,8 @@ VISIBILITY (Revit's Visibility Settings; leave out when a part shows everywhere)
             {
                 sb.AppendLine(@"
 PARAMETRIC MODE (the family must flex)
-- Declare length parameters for every size a user should control (at least Width, Depth, Height).
+- INSTANCE PARAMETERS EVERYWHERE: set ""instance"": true on ALL dimensional and part parameters (length, angle, number, integer, yesno, text), including nested child parameters. ONLY ""material"" parameters (""instance"": false) and Revit's built-in Door/Window template parameters (Width, Height, Default Sill Height, Frame Width, Frame Projection Int., Frame Projection Ext.) stay Type parameters.
+- Every sub-part dimension must be declared as an Instance parameter and related via formulas to the user's chosen main parameters (or left independently editable when the user chose All manual).
 - Make reference planes for each controlling face and drive them: a dimension between two planes labelled with a parameter, plus an equality to keep symmetric planes centred.
   Typical: Left/Right with equality about ""Center (Left/Right)"" and dimension Width; Front/Back likewise with Depth; dimension ""Ref. Level"" → Top labelled Height.
 - Plane offsets MUST be expressions that agree with the dimensions for every type (Left = -Width/2, Right = Width/2, Top = Height).
@@ -137,18 +142,25 @@ PARAMETRIC MODE (the family must flex)
 - Extrude outlines flex the same way: write each straight edge's position as a plane name or an expression (e.g. [[""Left"", 0], [""Right"", 0], [""Right"", ""Plate Thickness""], [""Left"", ""Plate Thickness""]]) and use the SAME text for both ends of the edge. Edges written as plain numbers stay fixed. Sloped edges keep their built angle.
 - Round parts: a cylinder's radius may be an expression (it flexes: e.g. ""radius"": ""Pipe Diameter / 2 + 2""). Its centre should be 0, a plane name, or a number; a centre written as an expression stays where it was built. To place a round part at a size-driven height (a pipe clamp at the pipe height), declare a plane there and use its name as the centre.
 - Never dimension the same pair of planes twice. Never chain dimensions that over-constrain a plane.
-- Add 2-4 types with realistic sizes when the object comes in a range; otherwise one type.");
+- TYPES: Create ONLY ONE default type named after the family (do NOT create extra size types; Revit users flex via Instance parameters), unless a Types from Excel table was explicitly provided.");
             }
             else
             {
                 sb.AppendLine(@"
 COMPLEX 3D MODE (fixed geometry, high fidelity)
-- Do not use planes, dimensions or equalities. Use numbers (expressions of constant parameters are fine).
+- Do not use planes, dimensions or equalities. Use fixed numbers in geometry so the high-detail 3D shape stays exact.
+- INFORMATIONAL TYPE PARAMETERS: ALWAYS declare Type parameters (""instance"": false) for the family's key information — overall dimensions (Width, Depth, Height, or Nominal Diameter / Length) matching the built geometry, key part/spec-sheet dimensions or text ratings, plus material parameters — strictly for Revit Type Properties, schedules and tags (these parameters are info-only and do not flex geometry).
 - Capture the silhouette and the details that make the object recognisable: recesses, frames, grilles, handles, feet, rounded parts (revolve/cylinder), sloped parts (extrude profiles, lofts), pipes and handles (sweeps), hex fixings (polygon).
 - Model recessed panels as a thin frame plus an inset panel 5-15 mm back, not a flat plate and not a void.
 - Keep proportions true to the references. Read every dimension written on drawings or spec sheets.
-- One type. Materials remain swappable through material parameters.");
+- One type only.");
             }
+
+            sb.AppendLine(@"
+DOOR & WINDOW TEMPLATES (categories Doors and Windows)
+- Revit's Door and Window templates already include a host wall (centered at Y = 0), a wall opening, and built-in Type parameters (""instance"": false). Reuse those built-in Type parameters so the wall opening and template geometry flex together.
+- DOORS (""category"": ""Doors""): reuse built-in Type parameters ""Width"", ""Height"", ""Frame Width"", ""Frame Projection Int."", ""Frame Projection Ext."" (""instance"": false). Keep the template's existing interior/exterior trim/casing extrusions — do NOT draw duplicate outer trim frames outside the wall faces; include a ""Frame Material"" material parameter so FamilyForge binds it to the existing trim. Declare planes ""Left"" (x = -Width/2), ""Right"" (x = Width/2), ""Top"" (z = Height), ""Interior"" (y = -75), ""Exterior"" (y = 75) and fit your jamb liner, door stop, door leaf/panel, glazing and hardware cleanly inside ""Left""..""Right"" and ""Ref. Level""..""Top"" (Y = 0 wall center).
+- WINDOWS (""category"": ""Windows""): reuse built-in Type parameters ""Width"", ""Height"", ""Default Sill Height"" (""instance"": false). Declare planes ""Left"" (x = -Width/2), ""Right"" (x = Width/2), ""Sill"" (z = Default Sill Height), ""Head"" (z = Default Sill Height + Height), ""Interior"" (y = -100), ""Exterior"" (y = 100). Build ALL window geometry between ""Sill"" and ""Head"" (NEVER at Z = 0), fitting the outer frame inside ""Left""..""Right"" and ""Sill""..""Head"", with mullions, sashes, sills and glass inside the frame.");
 
             sb.AppendLine(@"
 READING DRAWINGS AND PHOTOS (when references are attached)
@@ -242,9 +254,22 @@ Before you answer, check your spec silently and fix anything that fails:
             (allowPatch
                 ? "Fix the validation errors with the smallest possible JSON patch. Return one object with a repair array, e.g. {\"repair\":[{\"op\":\"replace\",\"path\":\"/solids/0/x\",\"value\":[-100,100]}]}. Use JSON Pointer paths (zero-based indices); operations are add, replace, remove in order. Leave unrelated fields untouched. If a patch is impractical, return the complete corrected family JSON instead."
                 : "Your previous spec failed validation. Fix every error and return the complete corrected JSON object.") + "\n\nErrors:\n" +
-            string.Join("\n", errors.Take(30).Select(e => "- " + e)) +
+            string.Join("\n", errors.Distinct().Take(30).Select(e => "- " + e)) +
+            "\nFor an unknown name in a geometry coordinate, check whether it is an omitted reference plane. " +
+            "Define the plane once in 'planes' with its x, y or z axis and a signed offset supported by the existing design, " +
+            "or replace the coordinate with an equivalent expression using declared parameters. " +
+            "Use the template origin, adjacent geometry and declared dimensions to recover custom offsets. Preserve unrelated geometry and sizes." +
             "\n\nPrevious spec:\n" + previousJson;
 
+        public const string FlexRepairRules = @"
+
+PROTECTED PARAMETRIC FLEX REPAIR
+- The reference images and original JSON are the fixed design baseline. Keep the default-size appearance of every part: silhouette, profile vertices, holes/bores, wall thicknesses, curves, radii, spokes, hardware, material, placement and copy count. Keep each leaf solid's existing id even when transferring it to a nested family. Do not replace formed parts with simpler primitives, close openings, or merge/drop physical parts.
+- Keep the host category, template, hosting flags, MEP connectors and all named sizes, lookup rows, main input names/defaults and safe ranges. Keep the original drawing dimensions and measurement labels; update paths to nested part IDs if needed.
+- Rebuild the dimensional dependency chain from the chosen main controls. Every solid and void must have size, shape, location or repeat controlled by main parameters, directly or through formulas/lookup columns. Use actual dependencies that produce measurable changes across sizes. Keep manually adjustable secondary inputs only when the user's parameter control is all manual.
+- Use the mandatory hardware nesting rules: each physical nut is its own nested family and a Pipe/Duct Accessory handwheel is one complete nested parametric assembly. Use local component coordinates, native forms and instance dimensions. Associate every independent child geometry dimension to a host main or formula-driven parameter via nested values. Link the insertions and rotations to the same host reference dimensions. Keep existing cut relationships and host MEP connectors.
+- Test small, original, large and every declared manufacturer size in your calculations. Preserve the original part profiles and proportions while allowing the intended dimension changes. The repair is checked against the original resolved default geometry and driver associations before being accepted.
+- If validation rejects a repair, use the original design supplied with the repair context as the baseline again.";
         public static string Change(string currentJson, string request, IEnumerable<string> reviewNotes, bool verifySpec = false)
         {
             var sb = new StringBuilder();
@@ -309,21 +334,22 @@ Rules for ""param_scope"":
             {
                 return "\nPARAMETRIC PARAMETER CONTROL — ALL PARAMETERS MANUALLY ADJUSTABLE:\n" +
                        "- The user chose ALL parameters to be manually adjustable by hand.\n" +
-                       "- Declare independent, manually editable parameters (without formulas locking them) for EVERY meaningful dimension and feature: " +
+                       "- Declare independent, manually editable Instance parameters (\"instance\": true, without formulas locking them; material parameters stay \"instance\": false; built-in Door/Window template parameters stay Type) for EVERY meaningful dimension and feature: " +
                        "overall envelope (Width, Depth, Height) AND sub-component dimensions (frame/panel/wall thicknesses, plinth/base heights, clearances, offsets, collar/hole diameters, spacings, angles, counts), with realistic defaults and safe \"min\"/\"max\" bounds where appropriate.\n" +
+                       "- Do NOT create extra size types; include ONLY ONE default type named after the family (unless a Types from Excel table was supplied).\n" +
                        "- Do NOT hardcode sub-component sizes as plain numbers when a user could reasonably adjust them, and use formulas only where strictly needed to keep geometry valid.\n" +
                        "- Avoid over-constraining Revit planes: use primary reference planes + dimensions/equalities for the main envelope, and position sub-parts with parameter expressions (e.g. \"-Width/2 + Frame Width\", \"Base Height\", \"Height - Top Rail\") so FamilyForge generates clean driven planes without double-dimensioning plane chains.";
             }
             if (!string.IsNullOrWhiteSpace(cleanedMain))
             {
                 return $"\nPARAMETRIC PARAMETER CONTROL — MAIN PARAMETERS ONLY ({cleanedMain}):\n" +
-                       $"- The user selected ONLY these main adjustable parameters: {cleanedMain} (plus material parameters and any required MEP connector parameters).\n" +
-                       "- Do NOT create extra manual size sliders beyond these chosen main parameters.\n" +
-                       "- Drive secondary parts that should scale or move with the family automatically via formulas referencing these main parameters, and keep fixed manufacture details (sheet thickness, small fillets, standard clearances) as plain numbers.";
+                       $"- The user selected ONLY these driving main parameters: {cleanedMain} (plus material parameters and any required MEP connector parameters).\n" +
+                       "- Set \"instance\": true on ALL dimensional and part parameters (material parameters stay \"instance\": false; Door/Window built-in template parameters Width, Height, Default Sill Height, Frame Width, Frame Projection Int./Ext. stay Type).\n" +
+                       $"- Declare every part dimension/offset/thickness as a named Instance parameter related via \"formula\" to the user's chosen main parameters ({cleanedMain}), rather than leaving part sizes as unlabelled numbers. Keep ONLY ONE default type (no extra size types) unless a Types from Excel table was supplied.";
             }
             return "\nPARAMETRIC PARAMETER CONTROL — MAIN PARAMETERS ONLY:\n" +
-                   "- Keep manual size parameters strictly to the primary overall/controlling dimensions of this object (typically 2-4 main parameters such as Width, Depth, Height, or Nominal Diameter / Angle for fittings, plus material parameters).\n" +
-                   "- Drive secondary sub-parts automatically via formulas from the main parameters, and keep minor fixed details as plain numbers rather than adding manual sliders for every small part.";
+                   "- Keep primary driving inputs to 2-4 main parameters (such as Width, Depth, Height, or Nominal Diameter / Angle for fittings, plus material parameters).\n" +
+                   "- Set \"instance\": true on ALL non-material parameters (except Revit's built-in Door/Window template parameters), relate sub-part parameters via formulas to those main parameters, and keep ONLY ONE default type unless a Types from Excel table was supplied.";
         }
 
         /// <summary>Ready-made 2D symbols for a family, on request.</summary>
@@ -402,3 +428,4 @@ At most 10 issues, most important first. Do not invent requirements the user did
         }
     }
 }
+

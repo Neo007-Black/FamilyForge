@@ -65,6 +65,7 @@ namespace FamilyForge.Core.Spec
                 map[c] = p;
             }
             var types = new List<TypeSpec>();
+            foreach (var kv in map) kv.Value.Instance = false;
             foreach (var r in Rows)
             {
                 var ty = spec.Types.FirstOrDefault(x => string.Equals(x.Name, r.Type, StringComparison.OrdinalIgnoreCase))
@@ -79,6 +80,7 @@ namespace FamilyForge.Core.Spec
                 }
                 types.Add(ty);
             }
+            spec.HasTypeTable = true;
             spec.Types = types;
             return notes.Distinct().ToList();
         }

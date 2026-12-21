@@ -343,6 +343,19 @@ test('parametric arrays: the blade count follows the width; rounding functions',
   assert.equal(G.evalExpr('rounddown(12.9) + roundup(0.2) + round(2.5)', () => undefined), 16);
 });
 
+test('radial nut copies rotate their profiles about the flange axis', () => {
+  const spec = { parameters: [], solids: [], types: [{ name: 'Default' }],
+    nested: [{ id: 'nut', spec: { parameters: [], types: [{name:'Default'}],
+      solids: [{ id: 'hex', kind: 'polygon', axis: 'y', center: [20, 0], radius: 4, sides: 6, range: [0, 5] }] },
+      placements: [{ at: [0, 0, 0], repeat: { axis: 'y', angle: 360, count: 4 } }] }] };
+  const scene = G.resolveScene(spec, 'Default', {});
+  assert.deepEqual(scene.errors, []);
+  assert.equal(scene.objects.length, 4);
+  assert.equal(scene.objects[1].nest.radialAxis, 'y');
+  assert.equal(scene.objects[1].nest.radialDeg, 90);
+  assert.equal((scene.objects[1].min[2] + scene.objects[1].max[2]) / 2, -20);
+});
+
 test('angles: nested blades repeat with the count and carry each type\'s angle', () => {
   const spec = require('../../samples/louvre-blades-angle.spec.json');
   const blades = t => G.resolveScene(spec, t, {}).objects.filter(o => o.id.startsWith('blade'));

@@ -34,6 +34,7 @@ const state = {
   explodeSpacing: 100,
   partScene: null,
   partSelection: new Set(),
+  multiSelectParts: false,
   partProposal: null,
   waitingForPartProposal: false,
   resetProjectCheckOnResult: false,
@@ -67,6 +68,8 @@ function onMessage(m) {
         state.result.build = m.build;
         renderFamilyMeta();
         renderChecks();
+        if (m.build?.flexFailures?.length || m.build?.flexPassed?.length || m.build?.flexSkipped?.length)
+          $('checks').closest('details').open = true;
         syncActions();
       }
       break;
@@ -234,6 +237,8 @@ function syncActions() {
   const projectCheckAvailable = canRequestProjectCheck();
   $('projectCheckRow').classList.toggle('hidden', !projectCheckAvailable);
   $('projectCheck').disabled = state.busy || !projectCheckAvailable;
+  const flexFix = $('btnFixFlex');
+  if (flexFix) flexFix.disabled = state.busy;
   syncPartActions();
 }
 
@@ -344,26 +349,44 @@ function setPartScene(scene) {
   const list = $('partList');
   list.replaceChildren();
   objects.forEach((o, i) => {
-    if (!o.hidden && o.sourceId) list.add(new Option(o.void ? o.id + ' (void)' : o.id, String(i)));
+    if (o.hidden || !o.sourceId) return;
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'part-item';
+    item.setAttribute('role', 'option');
+    item.setAttribute('aria-selected', 'false');
+    item.dataset.index = String(i);
+    const check = document.createElement('span');
+    check.className = 'part-check';
+    const label = document.createElement('span');
+    label.className = 'part-name';
+    label.textContent = o.void ? `${o.id} (void)` : o.id;
+    item.append(check, label);
+    item.onclick = e => pickPart(i, e.ctrlKey || e.metaKey || e.shiftKey);
+    list.appendChild(item);
   });
-  $('partsPanel').classList.toggle('hidden', list.options.length === 0);
+  $('partsPanel').classList.toggle('hidden', list.children.length === 0);
   setPartSelection([]);
 }
 
 function pickPart(index, extend) {
   if (state.busy) return;
-  const selected = extend ? new Set(state.partSelection) : new Set();
-  if (index >= 0) {
+  const multi = extend || state.multiSelectParts;
+  if (index < 0) {
+    if (!multi) setPartSelection([]);
+    return;
+  }
+  const selected = multi ? new Set(state.partSelection) : new Set();
+  if (multi) {
     if (selected.has(index)) selected.delete(index);
     else selected.add(index);
-    $('partsPanel').open = true;
+  } else if (!(state.partSelection.size === 1 && state.partSelection.has(index))) {
+    selected.add(index);
   }
+  $('partsPanel').open = true;
   setPartSelection(selected);
-  if (index >= 0) {
-    const list = $('partList');
-    const option = Array.from(list.options).find(o => Number(o.value) === index);
-    option?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }
+  const option = $('partList').querySelector(`.part-item[data-index="${index}"]`);
+  option?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 function selectedSources() {
@@ -376,19 +399,50 @@ function selectedSources() {
   return sources;
 }
 
+function updatePartScope(sources = selectedSources()) {
+  const instances = (state.partScene?.objects || []).filter(o => !o.hidden && sources.has(partKey(o))).length;
+  $('partScope').textContent = sources.size === 0
+    ? (state.multiSelectParts ? 'Multi-select is on: click parts in the preview or list to pick several.' : 'Select a part here or in the preview. Turn on Multi-select or Ctrl-click for more.')
+    : instances > sources.size ? `${sources.size} selected · applies to all ${instances} matching copies in this type.`
+    : sources.size === 1 ? '1 part selected' : `${sources.size} parts selected`;
+}
+
 function setPartSelection(indices) {
   state.partSelection = new Set(indices);
   clearPartProposal();
-  $('partPrompt').value = '';
-  const list = $('partList');
-  for (const option of list.options) option.selected = state.partSelection.has(Number(option.value));
+  for (const item of $('partList').querySelectorAll('.part-item')) {
+    const on = state.partSelection.has(Number(item.dataset.index));
+    item.classList.toggle('on', on);
+    item.setAttribute('aria-selected', String(on));
+    item.querySelector('.part-check').textContent = on ? '✓' : '';
+  }
   preview?.setSelectedParts(state.partSelection);
   const sources = selectedSources();
+  if (sources.size === 0) $('partPrompt').value = '';
   $('partRefinePanel').classList.toggle('hidden', sources.size === 0);
-  const instances = (state.partScene?.objects || []).filter(o => !o.hidden && sources.has(partKey(o))).length;
-  $('partScope').textContent = sources.size === 0 ? 'Select a part here or in the preview. Ctrl-click to select more.'
-    : instances > sources.size ? 'This edit applies to all ' + instances + ' matching copies in this type.'
-    : sources.size === 1 ? '1 part selected' : sources.size + ' parts selected';
+  $('btnClearParts').classList.toggle('hidden', state.partSelection.size === 0);
+  const chips = $('partChips');
+  chips.replaceChildren();
+  chips.classList.toggle('hidden', sources.size === 0);
+  const objects = state.partScene?.objects || [];
+  for (const [key, src] of sources.entries()) {
+    const chip = document.createElement('span');
+    chip.className = 'part-chip';
+    const text = document.createElement('span');
+    text.textContent = src.nestedId ? `${src.nestedId} / ${src.id}` : src.id;
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.textContent = '×';
+    x.title = `Deselect ${text.textContent}`;
+    x.onclick = () => {
+      if (state.busy) return;
+      const next = [...state.partSelection].filter(i => objects[i] && partKey(objects[i]) !== key);
+      setPartSelection(next);
+    };
+    chip.append(text, x);
+    chips.appendChild(chip);
+  }
+  updatePartScope(sources);
   syncPartActions();
 }
 
@@ -400,11 +454,12 @@ function clearPartProposal() {
 }
 
 function syncPartActions() {
-  const busy = state.busy;
-  $('partList').disabled = busy;
-  $('partPrompt').disabled = busy;
-  $('btnRefineParts').disabled = busy || state.waitingForPartProposal || state.partSelection.size === 0 || !$('partPrompt').value.trim();
-  $('btnApplyParts').disabled = busy || !state.partProposal;
+  for (const item of $('partList').querySelectorAll('.part-item')) item.disabled = state.busy;
+  $('partMultiSelect').disabled = state.busy;
+  $('btnClearParts').disabled = state.busy;
+  $('partPrompt').disabled = state.busy;
+  $('btnRefineParts').disabled = state.busy || state.waitingForPartProposal || state.partSelection.size === 0 || !$('partPrompt').value.trim();
+  $('btnApplyParts').disabled = state.busy || !state.partProposal;
 }
 
 function onPartProposal(m) {
@@ -780,6 +835,12 @@ function renderParams() {
   const spec = state.result.spec;
   const list = $('paramList');
   list.innerHTML = '';
+  if (spec.mode === 'complex' && !spec.editExisting) {
+    const note = document.createElement('div');
+    note.className = 'param-mode-note';
+    note.textContent = 'Type info (non-flexing) · saved to Revit Type Properties';
+    list.appendChild(note);
+  }
   const groups = [
     ['Dimensions', p => p.kind === 'length' || p.kind === 'angle'],
     ['Values', p => p.kind === 'number' || p.kind === 'integer'],
@@ -806,7 +867,7 @@ function paramRow(p) {
   row.dataset.param = p.name;
   const v = currentValue(p);
   const fromTable = (state.result.spec.lookups || []).find(l => (l.columns || []).some(c => String(c).toLowerCase() === p.name.toLowerCase()));
-  const tag = p.formula ? '<span class="fx">ƒx</span>' : fromTable ? '<span class="fx" title="From the lookup table">Table</span>' : p.instance ? '<span class="inst">Instance</span>' : '';
+  const tag = p.formula ? '<span class="fx">ƒx</span>' : fromTable ? '<span class="fx" title="From the lookup table">Table</span>' : `<span class="inst">${p.instance ? 'Instance' : 'Type'}</span>`;
   row.innerHTML = `<div class="ptop"><span class="pname"><span class="rename"></span></span><span class="pval"></span>${tag}</div>`;
   const nameEl = row.querySelector('.rename');
   nameEl.textContent = p.name; nameEl.title = 'Click to rename';
@@ -836,7 +897,33 @@ function paramRow(p) {
     };
     return row;
   }
+  if (p.kind === 'text') {
+    const ctl = document.createElement('div'); ctl.className = 'pctl info-ctl';
+    const box = document.createElement('input');
+    box.type = 'text'; box.value = v == null ? '' : String(v);
+    box.addEventListener('change', () => {
+      if (state.busy) { toast('Busy · try again when the AI is done.'); return; }
+      send('setParam', { type: state.typeName, name: p.name, value: box.value });
+    });
+    ctl.appendChild(box);
+    row.appendChild(ctl);
+    return row;
+  }
   if (!['length', 'angle', 'number', 'integer'].includes(p.kind)) return row;
+
+  if (state.result.spec.mode === 'complex' && !state.result.spec.editExisting) {
+    const ctl = document.createElement('div'); ctl.className = 'pctl info-ctl';
+    const box = document.createElement('input');
+    box.type = 'number'; box.step = p.kind === 'integer' ? 1 : 'any';
+    box.value = round(toDisplay(p, Number(v)));
+    const unit = p.kind === 'angle' ? '°' : p.kind === 'length' ? (units() === 'imperial' ? 'in' : 'mm') : '';
+    box.title = unit;
+    box.addEventListener('change', () => commit(p, fromDisplay(p, Number(box.value))));
+    ctl.appendChild(box);
+    if (unit) { const u = document.createElement('span'); u.className = 'hint'; u.textContent = unit; ctl.appendChild(u); }
+    row.appendChild(ctl);
+    return row;
+  }
 
   const r = G.sliderRange(p, Number(v));
   const ctl = document.createElement('div'); ctl.className = 'pctl';
@@ -1207,16 +1294,28 @@ function renderChecks() {
   $('checks').innerHTML =
     list('err', 'Revit errors', bb.errors) +
     (bb.errors?.length ? '<div class="gap-top"><button type="button" class="ghost-btn sm accent" id="btnReportBuildErr">Send error to support</button></div>' : '') +
+    list('err', 'Parametric tests · failed', bb.flexFailures) +
+    (bb.flexFailures?.length || bb.flexFixedParts?.length || bb.flexUnverifiedParts?.length ? '<div class="gap-top"><button type="button" class="ghost-btn sm accent" id="btnFixFlex">Fix with AI</button></div>' : '') +
+    list('', 'Parametric tests · passed', bb.flexPassed) +
+    list('note', 'Parametric tests · unverified', bb.flexSkipped) +
+    list('note', 'Parts fixed across tested sizes', bb.flexFixedParts) +
+    list('note', 'Parts needing further verification', bb.flexUnverifiedParts) +
+    list('', 'Individual part checks', bb.flexPartChecks) +
     renderNativeFlex(flexChecks) +
     renderNativeFlex(projectChecks, 'Scratch-project placement') +
     (r ? list('note', 'Could be better', r.issues) : '') +
-    list('note', 'Notes', [...(c.notes || []), ...(bb.warnings || [])]) +
+    list('note', 'Notes', [...(c.notes || []), ...(bb.warnings || []).filter(w => !bb.flexFailures?.includes(w))]) +
     (bb.toCut?.length ? list('cut', 'To cut in Revit · Modify → Cut Geometry', bb.toCut) : '') +
     (r ? list('', 'Good', r.good) : '') +
     list('', 'Passed', [...(c.passed || []), ...(bb.passed || [])]);
   const repBtn = $('btnReportBuildErr');
   if (repBtn) repBtn.onclick = () => openReportModal((bb.errors || []).join('\n'));
-  const count = (bb.errors?.length || 0) + (r?.issues?.length || 0) +
+  const flexFix = $('btnFixFlex');
+  if (flexFix) {
+    flexFix.disabled = state.busy;
+    flexFix.onclick = () => send('fixFlex');
+  }
+  const count = (bb.errors?.length || 0) + (bb.flexFailures?.length || 0) + (r?.issues?.length || 0) +
     (!bb.errors?.length ? failedFlex : 0) + failedProject;
   $('checksBadge').textContent = count;
   $('checksBadge').classList.toggle('hidden', !count);
@@ -1835,7 +1934,11 @@ function wire() {
       preview?.setExplosion(false, 0, false);
     }
   };
-  $('partList').onchange = e => setPartSelection(Array.from(e.target.selectedOptions, o => Number(o.value)));
+  $('partMultiSelect').onchange = () => {
+    state.multiSelectParts = $('partMultiSelect').checked;
+    updatePartScope();
+  };
+  $('btnClearParts').onclick = () => { if (!state.busy) setPartSelection([]); };
   $('partPrompt').oninput = () => { clearPartProposal(); syncPartActions(); };
   $('btnRefineParts').onclick = () => {
     const parts = [...selectedSources().values()];

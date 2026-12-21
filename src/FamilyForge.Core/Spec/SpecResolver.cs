@@ -170,8 +170,7 @@ namespace FamilyForge.Core.Spec
             double totalDeg = rep.Angle == null || rep.Angle.Type == JTokenType.Null ? 360.0 : Eval(rep.Angle, false);
             if (Math.Abs(totalDeg) < 1e-6 || Math.Abs(totalDeg) > 360.0 + 1e-6)
                 throw new FormatException($"{owner}: circular 'repeat.angle' must be between -360 and 360 degrees (non-zero).");
-            bool fullCircle = Math.Abs(Math.Abs(totalDeg) - 360.0) < 1e-6;
-            double stepDeg = fullCircle ? totalDeg / count : (count > 1 ? totalDeg / (count - 1) : 0.0);
+            double stepDeg = RadialPatterns.MemberAngle(totalDeg, count);
             return (ax, center, stepDeg);
         }
 
@@ -416,6 +415,10 @@ namespace FamilyForge.Core.Spec
         public string Id, Kind, Material, Group, Axis, Plane;
         public bool IsVoid;
         public double[] Min, Max, Center, LoftBottom, LoftTop;
+        /// <summary>Original box bounds before a repeated copy's rotation changes its world envelope.</summary>
+        public double[] BoxLocalMin, BoxLocalMax;
+        public double[] BoxMin => BoxLocalMin ?? Min;
+        public double[] BoxMax => BoxLocalMax ?? Max;
         public double Radius, InnerRadius, RangeStart, RangeEnd, Fillet, Bend, Rotation, AngleStart, AngleEnd = 360;
         /// <summary>Revolved tube (elbows): centre-line radius, section radius, inner radius (0 = solid) and height along the axis.</summary>
         public double TubeBend, TubeRadius, TubeInner, TubeH;
@@ -437,6 +440,8 @@ namespace FamilyForge.Core.Spec
         public string NestId;
         public double[] NestAt;
         public double NestRotation;
+        public int NestRadialAxis = -1;
+        public double NestRadialDeg;
         /// <summary>The part in the component's own coordinates (for drawing with the nest transform).</summary>
         public ResolvedSolid Local;
 
@@ -506,6 +511,11 @@ namespace FamilyForge.Core.Spec
 
             var bmin = new[] { double.MaxValue, double.MaxValue, double.MaxValue };
             var bmax = new[] { double.MinValue, double.MinValue, double.MinValue };
+            if (Kind == SolidKinds.Box && BoxLocalMin == null)
+            {
+                BoxLocalMin = (double[])Min.Clone();
+                BoxLocalMax = (double[])Max.Clone();
+            }
             for (int ix = 0; ix < 2; ix++)
                 for (int iy = 0; iy < 2; iy++)
                     for (int iz = 0; iz < 2; iz++)

@@ -16,12 +16,20 @@ namespace FamilyForge.Core.Spec
     public sealed class PartEdit : PartSelection
     {
         [JsonProperty("solid")] public SolidSpec Solid { get; set; }
+        [JsonProperty("remove", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool Remove { get; set; }
     }
 
     public static class PartRefinement
     {
         private static List<SolidSpec> Solids(FamilySpec spec, PartSelection part) =>
             part.NestedId == null ? spec.Solids : spec.Nested?.FirstOrDefault(n => n.Id == part.NestedId)?.Spec?.Solids;
+
+        private static void PruneEmptyNested(FamilySpec spec)
+        {
+            if (spec.Nested == null) return;
+            spec.Nested.RemoveAll(n => n?.Spec?.Solids == null || n.Spec.Solids.Count == 0);
+            if (spec.Nested.Count == 0) spec.Nested = null;
+        }
 
         public static void CheckSelection(FamilySpec spec, List<PartSelection> parts)
         {
@@ -34,14 +42,16 @@ namespace FamilyForge.Core.Spec
 
         public static bool HasChangesOutsideSelection(FamilySpec original, FamilySpec revised, List<PartSelection> selection)
         {
-            var outside = revised.Clone();
+            var origMasked = original.Clone();
+            var revMasked = revised.Clone();
             foreach (var part in selection)
             {
-                var originals = Solids(original, part);
-                var candidates = Solids(outside, part);
-                candidates[candidates.FindIndex(s => s.Id == part.Id)] = originals.First(s => s.Id == part.Id);
+                Solids(origMasked, part)?.RemoveAll(s => s.Id == part.Id);
+                Solids(revMasked, part)?.RemoveAll(s => s.Id == part.Id);
             }
-            return !JToken.DeepEquals(JObject.FromObject(original), JObject.FromObject(outside));
+            PruneEmptyNested(origMasked);
+            PruneEmptyNested(revMasked);
+            return !JToken.DeepEquals(JObject.FromObject(origMasked), JObject.FromObject(revMasked));
         }
 
         public static List<string> ApplyParameterEdits(FamilySpec revised, JArray edits)
@@ -87,10 +97,20 @@ namespace FamilyForge.Core.Spec
             changed = new List<string>();
             foreach (var edit in edits ?? new List<PartEdit>())
             {
-                if (edit?.Solid == null || edit.Solid.Id != edit.Id || !allowed.Remove((edit.NestedId, edit.Id)))
-                    throw new FormatException("The AI tried to add, rename, or edit a part outside the selection.");
+                if (edit == null || !allowed.Remove((edit.NestedId, edit.Id)))
+                    throw new FormatException("The AI tried to add, rename, remove, or edit a part outside the selection.");
                 var solids = Solids(revised, edit);
-                int index = solids.FindIndex(s => s.Id == edit.Id);
+                int index = solids?.FindIndex(s => s.Id == edit.Id) ?? -1;
+                if (index < 0)
+                    throw new FormatException("The AI tried to add, rename, remove, or edit a part outside the selection.");
+                if (edit.Remove)
+                {
+                    solids.RemoveAt(index);
+                    changed.Add($"{edit.Label} · removed");
+                    continue;
+                }
+                if (edit.Solid == null || edit.Solid.Id != edit.Id)
+                    throw new FormatException("The AI tried to add, rename, remove, or edit a part outside the selection.");
                 var before = JObject.FromObject(solids[index]);
                 var after = JObject.FromObject(edit.Solid);
                 var keys = before.Properties().Select(p => p.Name).Union(after.Properties().Select(p => p.Name));
@@ -99,6 +119,10 @@ namespace FamilyForge.Core.Spec
                 solids[index] = edit.Solid;
                 changed.AddRange(fields.Select(field => $"{edit.Label} · {field}: {Display(before[field])} → {Display(after[field])}"));
             }
+            PruneEmptyNested(revised);
+            if (!TwoD.Is2D(revised) && !LineArrays.IsArrayFamily(revised) && !Nested.HasPhysicalSolid(revised) && !revised.EditExisting &&
+                (revised.Solids.Count == 0 || revised.Solids.All(s => s.IsVoid)))
+                throw new FormatException("Cannot remove all solids from the family — at least one non-void solid must remain.");
             return revised;
         }
 

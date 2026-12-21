@@ -80,6 +80,8 @@ namespace FamilyForge.Core.Spec
                 if (so.Plane != null) so.Plane = so.Plane.Trim().ToLowerInvariant();
             }
 
+            ReferencePlaneRecovery.Restore(s, r);
+
             // Ids for unnamed solids.
             int n = 1;
             foreach (var so in s.Solids.Where(x => string.IsNullOrWhiteSpace(x.Id))) so.Id = $"solid{n++}";
@@ -119,6 +121,94 @@ namespace FamilyForge.Core.Spec
             {
                 s.Types.Add(new TypeSpec { Name = string.IsNullOrWhiteSpace(s.Name) ? "Default" : s.Name });
                 r.Fixes.Add("Added a default type.");
+            }
+        }
+
+        /// <summary>
+        /// Enforces the confirmed parameter &amp; type rules for newly generated/updated families:
+        /// - Parametric mode: non-material parameters (except built-in Door/Window template Type params) become Instance, single default type unless preserveTypes/HasTypeTable.
+        /// - Complex 3D mode: clears flex planes/dimensions/equalities and makes all info parameters Type.
+        /// - EditExisting &amp; 2D families keep existing parameters and types untouched.
+        /// </summary>
+        public static void ApplyModeParameterRules(FamilySpec s, ValidationResult r = null, bool preserveTypes = false)
+        {
+            if (s == null || s.EditExisting || TwoD.Is2D(s)) return;
+            s.Parameters = s.Parameters ?? new List<ParamSpec>();
+            s.Types = s.Types ?? new List<TypeSpec>();
+            bool keepTypes = preserveTypes || s.HasTypeTable;
+
+            if (s.Mode == SpecModes.Parametric)
+            {
+                var tableDrivenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (keepTypes && s.Types.Count > 1)
+                    foreach (var t in s.Types.Where(t => t?.Values != null))
+                        foreach (var k in t.Values.Keys)
+                            tableDrivenNames.Add(k);
+
+                foreach (var p in s.Parameters)
+                {
+                    if (string.Equals(p.Kind, ParamKinds.Material, StringComparison.OrdinalIgnoreCase))
+                        p.Instance = false;
+                    else if (FamilyTemplates.IsDoorOrWindowTemplateTypeParam(s, p.Name))
+                        p.Instance = false;
+                    else if (tableDrivenNames.Contains(p.Name))
+                        p.Instance = false;
+                    else
+                        p.Instance = true;
+                }
+
+                foreach (var n in s.Nested ?? new List<NestedSpec>())
+                {
+                    if (n?.Spec == null) continue;
+                    n.Spec.Parameters = n.Spec.Parameters ?? new List<ParamSpec>();
+                    bool nestedParametric = string.Equals(n.Spec.Mode, SpecModes.Parametric, StringComparison.OrdinalIgnoreCase);
+                    foreach (var cp in n.Spec.Parameters)
+                        cp.Instance = nestedParametric && !string.Equals(cp.Kind, ParamKinds.Material, StringComparison.OrdinalIgnoreCase);
+                }
+
+                if (!keepTypes)
+                {
+                    string defName = string.IsNullOrWhiteSpace(s.Name) ? "Default" : s.Name.Trim();
+                    if (s.Types.Count == 0)
+                        s.Types.Add(new TypeSpec { Name = defName });
+                    else
+                    {
+                        var first = s.Types[0] ?? new TypeSpec();
+                        if (first.Values != null)
+                        {
+                            foreach (var kv in first.Values)
+                            {
+                                var p = s.Parameters.FirstOrDefault(x => Eq(x.Name, kv.Key));
+                                if (p != null && string.IsNullOrWhiteSpace(p.Formula))
+                                    p.Value = kv.Value?.DeepClone();
+                            }
+                        }
+                        first.Name = defName;
+                        if (s.Types.Count > 1)
+                        {
+                            s.Types = new List<TypeSpec> { first };
+                            r?.Fixes.Add("Kept a single default type (Parametric mode uses Instance parameters).");
+                        }
+                    }
+                }
+                Nested.PropagateInstance(s);
+            }
+            else if (s.Mode == SpecModes.Complex)
+            {
+                if (s.Planes != null && s.Planes.Count > 0) s.Planes.Clear();
+                if (s.Dimensions != null && s.Dimensions.Count > 0) s.Dimensions.Clear();
+                if (s.Equalities != null && s.Equalities.Count > 0) s.Equalities.Clear();
+
+                foreach (var p in s.Parameters) p.Instance = false;
+                foreach (var n in s.Nested ?? new List<NestedSpec>())
+                    if (n?.Spec?.Parameters != null)
+                        foreach (var cp in n.Spec.Parameters) cp.Instance = false;
+
+                if (!keepTypes && s.Types.Count > 1)
+                {
+                    s.Types = new List<TypeSpec> { s.Types[0] };
+                    r?.Fixes.Add("Kept a single type for Complex 3D mode.");
+                }
             }
         }
 
@@ -177,7 +267,8 @@ namespace FamilyForge.Core.Spec
                     r.Errors.Add($"Template placement '{s.TemplateKind}' is incompatible with a 2D {s.FamilyKind} family.");
             }
             if (s.Mode != SpecModes.Parametric && s.Mode != SpecModes.Complex) r.Errors.Add("'mode' must be 'parametric' or 'complex'.");
-            if (s.Solids.Count == 0 && !TwoD.Is2D(s) && !LineArrays.IsArrayFamily(s) && !s.EditExisting) r.Errors.Add("At least one solid is required.");
+            if (s.Solids.Count == 0 && !Nested.HasPhysicalSolid(s) && !TwoD.Is2D(s) && !LineArrays.IsArrayFamily(s) && !s.EditExisting)
+                r.Errors.Add("At least one solid is required (in the host or a nested family).");
             if (s.Solids.Count > MaxSolids) r.Errors.Add($"Too many solids ({s.Solids.Count}); the limit is {MaxSolids}. Merge small details.");
             if (s.Solids.All(x => x.IsVoid) && s.Solids.Count > 0 && !s.EditExisting) r.Errors.Add("All solids are voids; add at least one solid.");
 
@@ -311,7 +402,8 @@ namespace FamilyForge.Core.Spec
                     {
                         var all = res.ResolveAll(so);
                         var rs = all[0];
-                        if (so.Repeat != null && s.Mode == SpecModes.Parametric && all.Count < 2 && so.Repeat.Count?.Type == JTokenType.String)
+                        if (so.Repeat != null && s.Mode == SpecModes.Parametric && all.Count < 2 && so.Repeat.Count?.Type == JTokenType.String &&
+                            (!so.Repeat.IsCircular || so.IsVoid))
                             r.Errors.Add($"Type '{t.Name}': repeat of '{so.Id}' gives {all.Count} copy; a parametric array needs at least 2 for every type (adjust the count formula).");
                         var size = rs.Size;
                         // Revit cannot model anything under about 0.8 mm.

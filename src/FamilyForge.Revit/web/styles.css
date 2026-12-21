@@ -162,8 +162,23 @@ button:disabled { opacity: .4; cursor: default; }
 #assemblyModes button { flex: 1; }
 .explode-spacing { display: grid; gap: 6px; margin-top: 10px; color: var(--soft); font-size: 12px; }
 .explode-head { display: flex; justify-content: space-between; align-items: baseline; }
-.part-list { display: block; width: 100%; margin-top: 8px; padding: 3px; background: var(--input); color: var(--text); border: 1px solid var(--line); border-radius: 7px; }
-.part-list option { padding: 4px 6px; }
+.parts-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.switch.sm { font-size: 12px; gap: 7px; }
+.switch.sm .track { width: 28px; height: 16px; }
+.switch.sm .track::after { width: 12px; height: 12px; }
+.switch.sm input:checked + .track::after { left: 14px; }
+.part-list { display: flex; flex-direction: column; gap: 2px; width: 100%; max-height: 152px; overflow-y: auto; margin-top: 6px; padding: 4px; background: var(--input); color: var(--text); border: 1px solid var(--line); border-radius: 7px; }
+.part-item { display: flex; align-items: center; gap: 7px; width: 100%; padding: 4px 7px; border: 0.5px solid transparent; border-radius: 5px; background: transparent; color: var(--soft); text-align: left; font-size: 12px; line-height: 1.35; }
+.part-item:hover:not(:disabled) { background: var(--panel); color: var(--text); }
+.part-item.on { background: var(--gold-wash); border-color: var(--gold); color: var(--text); }
+.part-check { width: 14px; height: 14px; flex: none; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; border: 1px solid var(--line-2); font-size: 10px; line-height: 1; color: var(--on-gold); }
+.part-item.on .part-check { background: var(--gold); border-color: var(--gold); }
+.part-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.part-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+.part-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 999px; background: var(--gold-wash); border: 0.5px solid var(--gold); color: var(--text); font-size: 11px; max-width: 100%; }
+.part-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.part-chip button { border: none; background: none; padding: 0 2px; color: var(--muted); font-size: 12px; line-height: 1; }
+.part-chip button:hover { color: var(--text); }
 #partRefinePanel textarea { display: block; box-sizing: border-box; width: 100%; margin-top: 5px; padding: 7px; border: 1px solid var(--line); border-radius: 7px; color: var(--text); background: var(--input); resize: vertical; }
 #partProposalChanges { overflow-wrap: anywhere; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -190,6 +205,8 @@ button:disabled { opacity: .4; cursor: default; }
 .inst { font-size: 10px; color: var(--muted); border: 0.5px solid var(--line-2); border-radius: 4px; padding: 0 4px; }
 .pctl { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 .pctl input[type=number] { width: 78px; flex: none; padding: 4px 7px; font-size: 12px; text-align: right; }
+.pctl.info-ctl input[type=number], .pctl.info-ctl input[type=text] { width: auto; flex: 1; padding: 5px 8px; font-size: 12px; text-align: left; }
+.param-mode-note { font-size: 11px; color: var(--gold-2); background: var(--gold-wash); border: 0.5px solid var(--gold); border-radius: 7px; padding: 6px 9px; margin: 4px 0 8px; }
 input[type=range] { -webkit-appearance: none; appearance: none; flex: 1; height: 2px; padding: 0; border: none; border-radius: 2px; box-shadow: none;
   background: linear-gradient(to right, var(--gold) var(--fill, 50%), var(--line-2) var(--fill, 50%)); }
 input[type=range]:focus { box-shadow: none; }

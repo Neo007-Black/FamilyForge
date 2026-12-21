@@ -52,6 +52,61 @@ namespace FamilyForge.Core.Spec
 
         public const string WallOnSurface = "on wall";
         public const string WallRecessed = "recessed";
+        public const string FrameDepthMatchWall = "match wall";
+        public const string FrameDepthFixed = "fixed";
+
+        private static readonly HashSet<string> DoorTemplateTypeParams = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Width", "Height", "Rough Width", "Rough Height", "Thickness",
+            "Frame Width", "Frame Projection Int.", "Frame Projection Ext.",
+        };
+
+        private static readonly HashSet<string> WindowTemplateTypeParams = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Width", "Height", "Default Sill Height", "Rough Width", "Rough Height",
+        };
+
+        public static bool IsDoor(FamilySpec s) =>
+            s != null && (string.Equals(s.Category, "Doors", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(s.BuiltInCategory, "OST_Doors", StringComparison.OrdinalIgnoreCase));
+
+        public static bool IsWindow(FamilySpec s) =>
+            s != null && (string.Equals(s.Category, "Windows", StringComparison.OrdinalIgnoreCase) ||
+                          string.Equals(s.BuiltInCategory, "OST_Windows", StringComparison.OrdinalIgnoreCase));
+
+        public static bool IsOpeningFamily(FamilySpec s) => IsDoor(s) || IsWindow(s);
+
+        public static bool IsDoorOrWindowRequest(string category, string description)
+        {
+            if (string.Equals(category, "Doors", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(category, "Windows", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (!string.IsNullOrWhiteSpace(category) && !string.Equals(category, "Auto", StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (string.IsNullOrWhiteSpace(description)) return false;
+            var matches = Regex.Matches(description, @"\b(?:door|doors|window|windows)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            return matches.Cast<Match>().Any(m => !Negation.IsMatch(description.Substring(0, m.Index)));
+        }
+
+        public static string FrameDepthFromRequest(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            bool matchWall = Regex.IsMatch(text, @"\b(?:match\s+(?:host\s+)?wall|wall\s+thickness|full\s+wall|interior\s*(?:and|&|to)\s*exterior)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            bool fixedDepth = Regex.IsMatch(text, @"\b(?:fixed\s+(?:frame|depth)|independent\s+of\s+wall)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (matchWall && !fixedDepth) return FrameDepthMatchWall;
+            if (fixedDepth && !matchWall) return FrameDepthFixed;
+            return null;
+        }
+
+        public static bool IsDoorOrWindowTemplateTypeParam(FamilySpec s, string paramName)
+        {
+            if (string.IsNullOrWhiteSpace(paramName)) return false;
+            if (IsDoor(s)) return DoorTemplateTypeParams.Contains(paramName.Trim());
+            if (IsWindow(s)) return WindowTemplateTypeParams.Contains(paramName.Trim());
+            return false;
+        }
 
         public static string WallMountFromRequest(string request)
         {

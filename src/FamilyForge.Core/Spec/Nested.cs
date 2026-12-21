@@ -8,7 +8,17 @@ namespace FamilyForge.Core.Spec
     /// <summary>Resolves nested families: their parameter values from the host, and their parts placed in the host.</summary>
     public static class Nested
     {
+        public sealed class Spot
+        {
+            public double[] at;
+            public double rot;
+            public int radialAxis = -1;
+            public double radialDeg;
+        }
         public const int MaxPlacements = 50;
+
+        public static bool HasPhysicalSolid(FamilySpec host) =>
+            (host.Nested ?? new List<NestedSpec>()).Any(n => n?.Spec?.Solids?.Any(s => !s.IsVoid) == true);
 
         /// <summary>The component's numeric and Yes/No values for one host type. Materials are associated in Revit.</summary>
         public static TypeSpec SubType(NestedSpec n, SpecResolver host)
@@ -63,14 +73,17 @@ namespace FamilyForge.Core.Spec
                 var spots = Spots(n, hostRes);
                 for (int k = 0; k < spots.Count; k++)
                 {
-                    var (at, rot) = spots[k];
+                    var spot = spots[k];
+                    var at = spot.at;
+                    var rot = spot.rot;
                     string prefix = n.Id + (k == 0 ? "" : "#" + (k + 1));
                     foreach (var r0 in parts)
                     {
                         var r = Clone(r0);
                         r.Id = prefix + "/" + r0.Id;
                         r.NestId = n.Id; r.NestAt = at; r.NestRotation = rot; r.Local = r0;
-                        Place(r0.Min, r0.Max, at, rot, out r.Min, out r.Max);
+                        r.NestRadialAxis = spot.radialAxis; r.NestRadialDeg = spot.radialDeg;
+                        Place(r0.Min, r0.Max, at, rot, out r.Min, out r.Max, spot.radialAxis, spot.radialDeg);
                         list.Add(r);
                     }
                 }
@@ -79,9 +92,9 @@ namespace FamilyForge.Core.Spec
         }
 
         /// <summary>Every insertion point and rotation, with placement repeats expanded (copy k at at + k × step).</summary>
-        public static List<(double[] at, double rot)> Spots(NestedSpec n, SpecResolver hostRes)
+        public static List<Spot> Spots(NestedSpec n, SpecResolver hostRes)
         {
-            var list = new List<(double[], double)>();
+            var list = new List<Spot>();
             foreach (var pl in n.Placements)
             {
                 var at = new[] { 0, 1, 2 }.Select(i => pl.At != null && i < pl.At.Count ? hostRes.Bound(pl.At[i]) : 0.0).ToArray();
@@ -97,31 +110,36 @@ namespace FamilyForge.Core.Spec
                         for (int k = 0; k < count; k++)
                         {
                             double deg = stepDeg * k;
-                            list.Add((SpecResolver.RotatePoint3D(at, ax, center, deg), ax == 2 ? rot + deg : rot));
+                            list.Add(new Spot { at = SpecResolver.RotatePoint3D(at, ax, center, deg),
+                                rot = ax == 2 ? rot + deg : rot, radialAxis = ax == 2 ? -1 : ax, radialDeg = ax == 2 ? 0 : deg });
                         }
                         continue;
                     }
                     for (int i = 0; i < 3; i++) step[i] = pl.Repeat.Step != null && i < pl.Repeat.Step.Count ? hostRes.Eval(pl.Repeat.Step[i], false) : 0;
                 }
-                for (int k = 0; k < count; k++) list.Add((new[] { at[0] + step[0] * k, at[1] + step[1] * k, at[2] + step[2] * k }, rot));
+                for (int k = 0; k < count; k++) list.Add(new Spot { at = new[] { at[0] + step[0] * k, at[1] + step[1] * k, at[2] + step[2] * k }, rot = rot });
             }
             return list;
         }
 
         /// <summary>Bounding box of a box rotated about z by deg, then moved to at.</summary>
-        public static void Place(double[] min, double[] max, double[] at, double deg, out double[] pmin, out double[] pmax)
+        public static void Place(double[] min, double[] max, double[] at, double deg, out double[] pmin, out double[] pmax, int radialAxis = -1, double radialDeg = 0)
         {
-            double a = deg * Math.PI / 180, c = Math.Cos(a), s = Math.Sin(a);
-            pmin = new[] { double.MaxValue, double.MaxValue, min[2] + at[2] };
-            pmax = new[] { double.MinValue, double.MinValue, max[2] + at[2] };
+            pmin = new[] { double.MaxValue, double.MaxValue, double.MaxValue };
+            pmax = new[] { double.MinValue, double.MinValue, double.MinValue };
             foreach (var x in new[] { min[0], max[0] })
                 foreach (var y in new[] { min[1], max[1] })
-                {
-                    double px = x * c - y * s + at[0], py = x * s + y * c + at[1];
-                    pmin[0] = Math.Min(pmin[0], px); pmax[0] = Math.Max(pmax[0], px);
-                    pmin[1] = Math.Min(pmin[1], py); pmax[1] = Math.Max(pmax[1], py);
-                }
-            for (int i = 0; i < 2; i++) { pmin[i] = Math.Round(pmin[i], 6); pmax[i] = Math.Round(pmax[i], 6); }
+                    foreach (var z in new[] { min[2], max[2] })
+                    {
+                        var point = SpecResolver.RotatePoint3D(new[] { x, y, z }, 2, new double[3], deg);
+                        if (radialAxis >= 0) point = SpecResolver.RotatePoint3D(point, radialAxis, new double[3], radialDeg);
+                        for (int i = 0; i < 3; i++)
+                        {
+                            pmin[i] = Math.Min(pmin[i], point[i] + at[i]);
+                            pmax[i] = Math.Max(pmax[i], point[i] + at[i]);
+                        }
+                    }
+            for (int i = 0; i < 3; i++) { pmin[i] = Math.Round(pmin[i], 6); pmax[i] = Math.Round(pmax[i], 6); }
         }
 
         private static ResolvedSolid Clone(ResolvedSolid r)

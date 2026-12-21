@@ -17,9 +17,8 @@
     <Nullable>disable</Nullable>
     <RootNamespace>FamilyForge.Revit</RootNamespace>
     <AssemblyName>FamilyForge.Revit</AssemblyName>
-    <Version>3.0.0</Version>
-    <!-- The published build supersedes the earlier local 3.0.0 installer. -->
-    <AssemblyVersion>3.0.0.1</AssemblyVersion>
+    <Version>3.1.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <DefineConstants>$(DefineConstants);REVIT$(RevitVersion)</DefineConstants>
     <DefineConstants Condition="'$(RevitVersion)' &lt;= '2020'">$(DefineConstants);REVIT_LEGACY_UNITS</DefineConstants>
     <DefineConstants Condition="'$(RevitVersion)' &lt;= '2021'">$(DefineConstants);REVIT_LEGACY_PARAMS</DefineConstants>
@@ -58,3 +57,6 @@
   </Target>
 
 </Project>
+
+
+

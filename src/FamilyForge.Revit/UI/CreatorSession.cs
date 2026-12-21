@@ -122,6 +122,7 @@ namespace FamilyForge.Revit.UI
                     case "analyzeExisting": await RunAsync(() => AnalyzeExistingAsync((bool?)m["auto"] ?? false)); break;
                     case "pickRfa": await RunAsync(() => PickRfaAsync()); break;
                     case "refineFix": await RunAsync(() => RefineFixAsync(m)); break;
+                    case "fixFlex": await RunAsync(() => FixFlexAsync()); break;
                     case "refineParts": await RunAsync(() => RefinePartsAsync(m)); break;
                     case "applyPartRefinement": ApplyPartRefinement((string)m["id"]); break;
                     case "discardPartRefinement": if (_partProposal.Id == (string)m["id"]) _partProposal = default; break;
@@ -195,12 +196,25 @@ namespace FamilyForge.Revit.UI
 
         // ------------------------------------------------------------------ init and settings
 
+        private static string AppVersionDisplay()
+        {
+            var asm = typeof(CreatorSession).Assembly;
+            var info = (System.Reflection.AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(asm, typeof(System.Reflection.AssemblyInformationalVersionAttribute));
+            string raw = info?.InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                int plus = raw.IndexOf('+');
+                return plus > 0 ? raw.Substring(0, plus) : raw;
+            }
+            return asm.GetName().Version.ToString(3);
+        }
+
         private void SendInit()
         {
             var s = AppSettings.Load();
             Send("init", new
             {
-                version = typeof(CreatorSession).Assembly.GetName().Version is Version v ? v.ToString(v.Revision > 0 ? 4 : 3) : "",
+                version = AppVersionDisplay(),
                 revit = _uiapp.Application.VersionNumber,
                 categories = new[] { "Auto" }.Concat(Prompts.Categories),
                 settings = SettingsView(s),
@@ -249,7 +263,7 @@ namespace FamilyForge.Revit.UI
             try
             {
                 var s = AppSettings.Load();
-                string appVer = typeof(CreatorSession).Assembly.GetName().Version.ToString(3);
+                string appVer = AppVersionDisplay();
                 string revitVer = _uiapp?.Application?.VersionNumber ?? "";
                 string userNote = ((string)m["userNote"] ?? "").Trim();
                 string errorSummary = ((string)m["errorSummary"] ?? "").Trim();
@@ -463,8 +477,12 @@ namespace FamilyForge.Revit.UI
             var answers = ParseAnswers(m);
             bool skip = (bool?)m["skipQuestions"] ?? false;
             string preTemplate = FamilyTemplates.FromRequest(_description);
-            bool askWallMount = string.Equals(preTemplate, "wall based", StringComparison.OrdinalIgnoreCase)
+            bool isDoorOrWindow = FamilyTemplates.IsDoorOrWindowRequest(_category, _description);
+            bool askWallMount = !isDoorOrWindow
+                && string.Equals(preTemplate, "wall based", StringComparison.OrdinalIgnoreCase)
                 && FamilyTemplates.WallMountFromRequest(_description) == null;
+            bool askFrameDepth = isDoorOrWindow
+                && FamilyTemplates.FrameDepthFromRequest(_description) == null;
             if (answers == null && !skip)
             {
                 var questions = await gen.QuestionsAsync(request, _category, _references.Concat(_symbolRefs).ToList(), settings.Model, _cts.Token, _mode, paramScope);
@@ -480,6 +498,20 @@ namespace FamilyForge.Revit.UI
                             "Recessed (into wall from Placement Side)",
                         },
                         Assumed = "On wall (surface-mounted on Placement Side)",
+                    });
+                }
+                if (askFrameDepth && !questions.Any(q => string.Equals(q.Id, "frame_depth", StringComparison.OrdinalIgnoreCase)))
+                {
+                    questions.Insert(0, new QuestionSpec
+                    {
+                        Id = "frame_depth",
+                        Question = "How should the outer frame depth fit the host wall?",
+                        Options = new List<string>
+                        {
+                            "Match host wall thickness (locked to Interior & Exterior wall faces)",
+                            "Fixed frame depth (independent of wall thickness)",
+                        },
+                        Assumed = "Match host wall thickness (locked to Interior & Exterior wall faces)",
                     });
                 }
                 if (questions.Count > 0)
@@ -499,10 +531,21 @@ namespace FamilyForge.Revit.UI
 
             string templateKind = FamilyTemplates.FromRequest(_description)
                 ?? FamilyTemplates.FromRequest(string.Join("\n", otherAnswers?.Select(a => a.a) ?? Enumerable.Empty<string>()));
+            if (isDoorOrWindow)
+            {
+                string frameDepthAnswer = otherAnswers?
+                    .FirstOrDefault(a => string.Equals(a.id, "frame_depth", StringComparison.OrdinalIgnoreCase)).a;
+                string frameDepth = FamilyTemplates.FrameDepthFromRequest(frameDepthAnswer)
+                    ?? FamilyTemplates.FrameDepthFromRequest(_description)
+                    ?? FamilyTemplates.FrameDepthMatchWall;
+                request += frameDepth == FamilyTemplates.FrameDepthFixed
+                    ? "\nFrame depth choice: FIXED FRAME DEPTH. Model the outer frame/jamb with an explicit frame depth dimension (independent of host wall thickness), positioned relative to Center (Front/Back) or Exterior rather than stretching from Interior to Exterior."
+                    : "\nFrame depth choice: MATCH HOST WALL THICKNESS. Bind the outer frame/jamb Y faces directly to the template's \"Interior\" and \"Exterior\" reference planes so the frame adapts automatically to any host wall thickness in a project.";
+            }
             if (templateKind != null)
             {
                 request += $"\nUse {templateKind} family placement. FamilyForge will select the Revit template separately from the category.";
-                if (string.Equals(templateKind, "wall based", StringComparison.OrdinalIgnoreCase))
+                if (!isDoorOrWindow && string.Equals(templateKind, "wall based", StringComparison.OrdinalIgnoreCase))
                 {
                     string wallMountAnswer = otherAnswers?
                         .FirstOrDefault(a => string.Equals(a.id, "wall_mount", StringComparison.OrdinalIgnoreCase)).a;
@@ -524,6 +567,9 @@ namespace FamilyForge.Revit.UI
             {
                 Description = request, Mode = _mode, Units = _units, Category = _category,
                 References = _references.Concat(_symbolRefs).ToList(), Model = settings.Model, OwnExamples = own,
+                HasTypeTable = !table.IsEmpty,
+                ParameterControl = SelectedParametricScope(_mode, paramScope, mainParams, answers).scope,
+                MainParameters = SelectedParametricScope(_mode, paramScope, mainParams, answers).names,
             }, _cts.Token);
             r.Spec.TemplateKind = TwoD.Is2D(r.Spec) ? null : templateKind ?? r.Spec.TemplateKind;
             if (!TwoD.Is2D(r.Spec) && Categories.TryGet(_category, null, out var targetCategory))
@@ -601,19 +647,37 @@ namespace FamilyForge.Revit.UI
             await ApplyChangeAsync(gen, settings, r, notes.Length > 0 ? notes : "Fix the mismatches found by Refine");
         }
 
+        private async Task FixFlexAsync()
+        {
+            var draft = _current;
+            if (draft?.Build == null || draft.Build.FlexFailures.Count + draft.Build.FlexFixedParts.Count + draft.Build.FlexUnverifiedParts.Count == 0)
+                throw new InvalidOperationException("Create the family and run its Revit parametric checks first.");
+            var diagnostics = RevitProblems(draft.Build);
+            diagnostics.AddRange(draft.Build.FlexFixedParts.Select(id => $"Part '{id}' has no predicted geometry or visibility change across the tested sizes. Connect its geometry or placement to the main size parameters while preserving its existing shape."));
+            diagnostics.AddRange(draft.Build.FlexUnverifiedParts.Select(id => $"Part '{id}' could not be fully measured in at least one native size test. Review its geometry and constraints."));
+
+            Step("Repairing Revit parametric tests and reviewing fixed parts…");
+            var gen = NewGenerator(out var settings, out _);
+            var result = await gen.RepairFlexAsync(draft.Spec, diagnostics, _references, _units, settings.Model, _cts.Token);
+            await ApplyChangeAsync(gen, settings, result, "Fix failed Revit parametric tests");
+            Step("Updated the design. Create family again to rebuild and repeat the Revit tests.", "done");
+        }
+
         private async Task RefinePartsAsync(JObject message)
         {
             if (_current == null) throw new InvalidOperationException("Generate a family first.");
             string instruction = ((string)message["text"] ?? "").Trim();
             if (instruction.Length == 0) throw new InvalidOperationException("Describe the change for the selected parts.");
             _partProposal = default;
-            var original = _current.Spec.Clone();
+            var originalDraft = _current;
+            var originalJson = originalDraft.Spec.ToJson(false);
+            var original = originalDraft.Spec.Clone();
             var parts = (message["parts"] as JArray)?.ToObject<List<PartSelection>>();
             var gen = NewGenerator(out var settings, out _);
             var result = await gen.RefinePartsAsync(original, parts, instruction, _units, settings.Model, _cts.Token);
             _cts.Token.ThrowIfCancellationRequested();
-            var originalJson = original.ToJson(false);
-            if (_current?.Spec.ToJson(false) != originalJson) throw new InvalidOperationException("The family changed while refining. Select the parts again.");
+            if (!ReferenceEquals(_current, originalDraft) || _current?.Spec.ToJson(false) != originalJson)
+                throw new InvalidOperationException("The family changed while refining. Select the parts again.");
             if (result.Changed.Count > 0 && !result.RequiresReview)
             {
                 CommitPartRefinement(result.Spec, instruction, result.Changed);
@@ -768,6 +832,16 @@ namespace FamilyForge.Revit.UI
                 .Select(a => (id: ((string)a["id"] ?? "").Trim(), q: ((string)a["question"] ?? "").Trim(), a: ((string)a["answer"] ?? "").Trim()))
                 .Where(a => a.q.Length > 0 && a.a.Length > 0).ToList();
 
+        private static (string scope, List<string> names) SelectedParametricScope(string mode, string paramScope, string mainParams, List<(string id, string q, string a)> answers)
+        {
+            if (mode != SpecModes.Parametric) return (null, null);
+            string scope = (paramScope ?? "ask").Trim().ToLowerInvariant();
+            string selected = scope == "main" ? mainParams : answers?.FirstOrDefault(a => a.id == "param_scope").a;
+            if (scope == "all" || (selected ?? "").IndexOf(Prompts.AllManualOption, StringComparison.OrdinalIgnoreCase) >= 0)
+                return ("all", null);
+            return ("main", (selected ?? "").Split(new[] { ',', ';', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(n => n.Trim()).Where(n => n.Length > 0).ToList());
+        }
         private static string BuildParametricSection(string mode, string paramScope, string mainParams, List<(string id, string q, string a)> answers)
         {
             if (mode != SpecModes.Parametric) return "";
@@ -979,8 +1053,8 @@ namespace FamilyForge.Revit.UI
         private static List<string> RevitProblems(BuildReport b)
         {
             if (b == null) return new List<string>();
-            return b.Errors.Concat(b.Warnings.Where(w => w.Contains("does not flex") || w.Contains("skipped")
-                || w.Contains("could not be created") || w.Contains("were not created"))).Select(w => "Revit: " + w).ToList();
+            return b.Errors.Concat(b.FlexFailures).Concat(b.Warnings.Where(w => w.Contains("does not flex") || w.Contains("skipped")
+                || w.Contains("could not be created") || w.Contains("were not created"))).Distinct().Select(w => "Revit: " + w).ToList();
         }
 
         private void Previous()
@@ -1044,6 +1118,7 @@ namespace FamilyForge.Revit.UI
                 ExportImage = false, TemplatePath = review?.ResolvedPath, CutVoids = settings.CutVoids, CategoryPolicy = policy,
                 ReviewedTemplateRevision = review?.Revision, ReviewedTemplateWasAutomatic = templatePath == null,
                 ReviewedOriginMm = review?.OriginMm,
+                TestParametrics = true,
             };
             Step("Preparing geometry and checking family types…");
             var builder = await Task.Run(() =>
@@ -1079,6 +1154,9 @@ namespace FamilyForge.Revit.UI
                 Send("buildReport", new { build = build.ToJson() });
                 SendSizeCheck(build, m["expectedSize"] as JArray);
             }
+            if (build.FlexPassed.Count + build.FlexFailures.Count + build.FlexSkipped.Count > 0)
+                Step($"Revit parametric tests: {build.FlexPassed.Count} passed, {build.FlexFailures.Count} failed, {build.FlexSkipped.Count} unverified.",
+                    build.FlexFailures.Count > 0 ? "error" : "done");
             if (!build.Ok)
             {
                 Step("Revit could not build it. The problems are listed under Checks; press Refine to let the AI fix them.", "error");
@@ -1142,7 +1220,8 @@ namespace FamilyForge.Revit.UI
             Send("created", new { message = msg, path = build.RfaPath });
             await SaveToHistoryAsync(draft, spec, name, build);
             if (RevitProblems(build).Count > 0)
-                Step("Revit reported warnings. Press Refine to check the JSON spec, then Create family again after fixing it.", "error");
+                Step(build.FlexFailures.Count > 0 ? "Revit parametric tests failed. Use Fix with AI under Checks, then create the family again to retest."
+                    : "Revit reported warnings. Press Refine to check the JSON spec, then Create family again after fixing it.", "error");
         }
 
         private async Task SaveToHistoryAsync(Draft draft, FamilySpec builtSpec, string name, BuildReport build)
@@ -1493,6 +1572,18 @@ namespace FamilyForge.Revit.UI
                 SendState();
                 return;
             }
+            if (p.Kind == ParamKinds.Text)
+            {
+                string txt = m["value"]?.Type == JTokenType.Null ? "" : (string)m["value"] ?? "";
+                var tt = spec.Types.FirstOrDefault(t => t.Name == typeName) ?? spec.Types[0];
+                tt.Values[p.Name] = txt;
+                if (spec.Types.Count == 1) p.Value = txt;
+                var tv = SpecValidator.Validate(spec);
+                if (!tv.Ok) { SendResult(_current); return; }
+                _current = new Draft { Spec = spec, Validation = tv, Checks = SpecChecks.Run(spec, tv), Attempts = _current.Attempts, Review = _current.Review, Changes = _current.Changes, ChangeRequest = _current.ChangeRequest };
+                SendResult(_current);
+                return;
+            }
             double value = (double?)m["value"] ?? double.NaN;
             if (double.IsNaN(value) || double.IsInfinity(value)) return;
             if (p.Kind == ParamKinds.Integer) value = Math.Round(value);
@@ -1600,3 +1691,4 @@ namespace FamilyForge.Revit.UI
         }
     }
 }
+

@@ -51,6 +51,18 @@ namespace FamilyForge.Core.Spec
                 {
                     if (Fittings.IsFitting(spec) || Fittings.IsAccessory(spec))
                         CheckFittingCenter(spec, res, min, max, rep);
+                    else if (FamilyTemplates.IsWindow(spec))
+                    {
+                        double cx = (min[0] + max[0]) / 2;
+                        if (Math.Abs(cx) > 5) rep.Notes.Add($"The X centre is at {cx:0} mm, not on Center (Left/Right).");
+                    }
+                    else if (FamilyTemplates.IsDoor(spec))
+                    {
+                        if (Math.Abs(min[2]) > 5)
+                            rep.Notes.Add($"The lowest door solid starts at Z = {min[2]:0} mm, not on the Ref. Level.");
+                        double cx = (min[0] + max[0]) / 2;
+                        if (Math.Abs(cx) > 5) rep.Notes.Add($"The X centre is at {cx:0} mm, not on Center (Left/Right).");
+                    }
                     else
                     {
                         if (Math.Abs(min[2]) > 1)

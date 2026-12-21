@@ -6,12 +6,14 @@ FamilyForge is an AI family creator for Revit 2018–2026. Describe an object, a
 
 ## What's in it
 
-See [What's new in v3.0.0](docs/RELEASE-v3.0.0.md) for the current release features and verification scope.
+See [What's new in v3.1.0](docs/RELEASE-v3.1.0.md) for the complete update history since v3.0.0, features and verification scope.
 
 ![FamilyForge Software UI](docs/images/ui-new-family.png)
 
 - **Describe → Review → Create.** Generate gives a spec, a live 3D preview and checks. Nothing touches Revit until **Create family**.
 - **Parametric parameter control.** Choose **Ask me** (AI suggests main parameters vs. all parameters manually adjustable before building), **Main only**, or **All manual**.
+- **Native parametric verification.** Create a family and check its native Revit geometry at declared manufacturer sizes and representative parameter values. Use **Fix with AI** in Checks to repair reported flex problems while protecting the original design.
+- **Nested parametric hardware and complete profile controls.** Linked nuts, accessory handwheels, flange arrays and internal sketch profiles follow the main size parameters, including dimensions for holes, wall thickness and rounded corners.
 - **Edit existing `.rfa` with full analysis.** Open or select an existing family to inspect its geometry (`#id`s), parameters, formulas, constraints, MEP connectors and 2D symbols first, then answer *"What things need to update?"* to modify, replace, delete or add elements.
 - **Live sliders.** Every size parameter has a slider. The preview, the reference planes, the gold W/D/H dimensions and any formulas update while you drag. Releasing the slider saves the value to the current type.
 - **Build into your template.** Either build into the family you have open in Revit (New → Family → your .rft), or pick any .rft. The template's category, matching reference planes and labelled dimensions are kept.
@@ -70,5 +72,5 @@ docs/ARCHITECTURE.md      design, BIM Pure findings, spec reference, roadmap
 
 ## Known limits (MVP)
 - **Offline 3D preview & protected UI:** Three.js r160 is bundled offline and minified/embedded inside `FamilyForge.Revit.dll` (`FamilyForge.WebPak`), so air-gapped offices work without CDN access.
-- Every part is a native Revit form (Extrusion, Revolve, Blend, Sweep, Swept Blend) when Revit accepts it, otherwise free form (listed in Checks). Only extrusion faces lock to reference planes so far.
+- Every part is a native Revit form (Extrusion, Revolve, Blend, Sweep, Swept Blend) when Revit accepts it, otherwise free form (listed in Checks). Supported sketch profiles and faces connect to formula-driven dimensions. Complex rotations, repeated forms, oblique sweeps and topology changes may require individual verification in Revit.
 - Revit 2025+ load add-in dependencies into a shared context. If another add-in ships an older Newtonsoft.Json or WebView2, load order can matter.

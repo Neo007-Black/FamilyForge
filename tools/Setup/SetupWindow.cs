@@ -21,6 +21,7 @@ namespace FamilyForge.Setup
         static readonly Brush Bg = Hex("#0D0E11"), PanelB = Hex("#17181C"), LineB = Hex("#2A2C33"), Text = Hex("#E8E6E1"),
             Muted = Hex("#8B8F98"), Gold = Hex("#C9A96E"), GoldDark = Hex("#1A1A1A"), Good = Hex("#7FC48A"), Bad = Hex("#E07A6A");
         static readonly Version SetupVersion = typeof(SetupWindow).Assembly.GetName().Version;
+        static readonly string SetupVersionLabel = ((System.Reflection.AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(typeof(SetupWindow).Assembly, typeof(System.Reflection.AssemblyInformationalVersionAttribute)))?.InformationalVersion?.Split('+')[0] ?? SetupVersion.ToString(3);
         const string CreatorCredit = "Created by TYRO";
 
         int _step = 1;
@@ -88,7 +89,7 @@ namespace FamilyForge.Setup
             foot.Children.Add(_uninstall);
             var tag = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
             tag.Children.Add(new TextBlock { Text = CreatorCredit, Foreground = Gold, FontWeight = FontWeights.SemiBold, FontSize = 12 });
-            tag.Children.Add(new TextBlock { Text = "   v" + SetupVersion.ToString(3), Foreground = Muted, FontSize = 12 });
+            tag.Children.Add(new TextBlock { Text = "   v" + SetupVersionLabel, Foreground = Muted, FontSize = 12 });
             Grid.SetColumn(tag, 1);
             foot.Children.Add(tag);
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 24, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -264,7 +265,7 @@ namespace FamilyForge.Setup
             if (!_installed)
             {
                 p.Children.Add(H(IsUpdate ? "Update FamilyForge" : "Ready to install"));
-                p.Children.Add(Sub(IsUpdate ? $"Update existing add-ins to v{SetupVersion.ToString(3)}. Your AI settings and saved families are kept." : "Check the summary, then press Install."));
+                p.Children.Add(Sub(IsUpdate ? $"Update existing add-ins to v{SetupVersionLabel}. Your AI settings and saved families are kept." : "Check the summary, then press Install."));
                 var sum = new StackPanel();
                 sum.Children.Add(Row("Revit", string.Join(", ", years)));
                 if (!IsUpdate)

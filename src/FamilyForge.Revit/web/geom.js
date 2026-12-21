@@ -38,7 +38,7 @@
     for (const p of parts) {
       const n = p.o.nest;
       const key = n
-        ? `nest:${n.id}@${(n.at || [0, 0, 0]).map(v => Number(v).toFixed(3)).join(',')}#${n.rotation || 0}`
+        ? `nest:${n.id}@${(n.at || [0, 0, 0]).map(v => Number(v).toFixed(3)).join(',')}#${n.rotation || 0}/${n.radialAxis || ''}/${n.radialDeg || 0}`
         : `part:${p.index}`;
       if (!nestGroups.has(key)) nestGroups.set(key, []);
       nestGroups.get(key).push(p);
@@ -755,6 +755,7 @@
       return r;
     }
     const bmin = [Infinity, Infinity, Infinity], bmax = [-Infinity, -Infinity, -Infinity];
+    if (r.kind === 'box' && !r.boxMin) { r.boxMin = [...r.min]; r.boxMax = [...r.max]; }
     for (let ix = 0; ix < 2; ix++)
       for (let iy = 0; iy < 2; iy++)
         for (let iz = 0; iz < 2; iz++) {
@@ -1058,7 +1059,8 @@
               const { ax, center, stepDeg } = circularParams(pl.repeat, R.ev, R.bound, count, `Nested '${n.id}'`);
               for (let c = 0; c < count; c++) {
                 const deg = stepDeg * c;
-                spots.push({ at: rotatePoint3D(at, ax, center, deg), rot: ax === 2 ? rot + deg : rot });
+                spots.push({ at: rotatePoint3D(at, ax, center, deg), rot: ax === 2 ? rot + deg : rot,
+                  radialAxis: ax === 2 ? undefined : ax, radialDeg: ax === 2 ? 0 : deg });
               }
               continue;
             }
@@ -1066,11 +1068,12 @@
           }
           for (let c = 0; c < count; c++) spots.push({ at: at.map((v, i) => v + step[i] * c), rot });
         }
-        spots.forEach(({ at, rot }, k) => {
+        spots.forEach(({ at, rot, radialAxis, radialDeg }, k) => {
           const prefix = n.id + (k === 0 ? '' : `#${k + 1}`);
           for (const o0 of local.objects) {
             const o = { ...o0, id: `${prefix}/${o0.id}`, lmin: o0.min, lmax: o0.max, nest: { id: n.id, at, rotation: rot } };
-            const b = placeBox(o0.min, o0.max, at, rot);
+            if (radialAxis !== undefined) { o.nest.radialAxis = 'xyz'[radialAxis]; o.nest.radialDeg = radialDeg; }
+            const b = placeBox(o0.min, o0.max, at, rot, radialAxis, radialDeg);
             o.min = b.min; o.max = b.max;
             objects.push(o);
           }
@@ -1225,12 +1228,15 @@
   }
 
   /** Bounding box of a local box rotated about z by deg and moved to at (mirrors C# Nested.Place). */
-  function placeBox(min, max, at, deg) {
-    const a = deg * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
-    const xs = [], ys = [];
-    for (const x of [min[0], max[0]]) for (const y of [min[1], max[1]]) { xs.push(x * c - y * s + at[0]); ys.push(x * s + y * c + at[1]); }
+  function placeBox(min, max, at, deg, radialAxis, radialDeg) {
+    const points = [];
+    for (const x of [min[0], max[0]]) for (const y of [min[1], max[1]]) for (const z of [min[2], max[2]]) {
+      let p = rotatePoint3D([x, y, z], 2, [0, 0, 0], deg);
+      if (radialAxis !== undefined) p = rotatePoint3D(p, radialAxis, [0, 0, 0], radialDeg);
+      points.push(p.map((v, i) => v + at[i]));
+    }
     const r = v => Math.round(v * 1e6) / 1e6 + 0; // + 0 turns -0 into 0
-    return { min: [r(Math.min(...xs)), r(Math.min(...ys)), min[2] + at[2]], max: [r(Math.max(...xs)), r(Math.max(...ys)), max[2] + at[2]] };
+    return { min: [0, 1, 2].map(i => r(Math.min(...points.map(p => p[i])))), max: [0, 1, 2].map(i => r(Math.max(...points.map(p => p[i])))) };
   }
 
   /** Sensible slider range for a numeric parameter. */

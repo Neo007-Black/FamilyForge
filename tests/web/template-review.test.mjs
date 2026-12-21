@@ -12,6 +12,7 @@ const appSource = readFileSync(new URL('../../src/FamilyForge.Revit/web/app.js',
 
 function element(value = '') {
   const classes = new Set();
+  const attributes = new Map();
   return {
     value,
     textContent: '',
@@ -30,14 +31,29 @@ function element(value = '') {
       },
     },
     options: [{}, {}],
+    children: [],
     add(option) { this.options.push(option); },
-    replaceChildren(...children) { this.options = children; },
+    replaceChildren(...children) { this.options = children; this.children = children; },
     addEventListener() {},
-    setAttribute() {},
-    appendChild() {},
-    append() {},
+    setAttribute(name, value) { attributes.set(name, String(value)); },
+    getAttribute(name) { return attributes.get(name); },
+    appendChild(child) { this.children.push(child); return child; },
+    append(...children) { this.children.push(...children); },
     scrollIntoView() {},
-    querySelector: () => element(),
+    focus() {},
+    querySelectorAll(selector) {
+      if (selector === '.part-item') return this.children.filter(child => child.className === 'part-item');
+      return [];
+    },
+    querySelector(selector) {
+      if (selector.startsWith('.part-item[data-index=')) {
+        const index = selector.match(/data-index="(\d+)"/)[1];
+        return this.children.find(child => child.dataset.index === index) ?? null;
+      }
+      if (selector === '.part-check' || selector === '.part-name')
+        return this.children.find(child => child.className === selector.slice(1)) ?? null;
+      return element();
+    },
     getContext: () => ({}),
   };
 }
@@ -328,9 +344,9 @@ test('a fresh result opens Review, renders the family and enables preview part p
   assert.equal(find('viewReview').classList.contains('hidden'), false);
   assert.equal(find('viewDescribe').classList.contains('hidden'), true);
   assert.ok(rendered.includes(previewScene));
-  assert.equal(find('partList').options[0].text, 'body');
+  assert.equal(find('partList').children[0].querySelector('.part-name').textContent, 'body');
   pick(0);
-  assert.equal(find('partList').options[0].selected, true);
+  assert.equal(find('partList').children[0].getAttribute('aria-selected'), 'true');
   assert.equal(find('partRefinePanel').classList.contains('hidden'), false);
 });
 

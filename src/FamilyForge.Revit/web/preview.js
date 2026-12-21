@@ -80,7 +80,7 @@ export function createPreview(container, onPartPick) {
       ray.setFromCamera(new THREE.Vector2((e.clientX - rect.left) / rect.width * 2 - 1, 1 - (e.clientY - rect.top) / rect.height * 2), camera);
       const hits = ray.intersectObjects(content.children.filter(m => m.isMesh && m.visible), false);
       const hit = view === 'section' ? hits.find(h => section.distanceToPoint(h.point) >= 0) : hits[0];
-      onPartPick(hit?.object.userData.partIndex ?? -1, e.ctrlKey || e.metaKey);
+      onPartPick(hit?.object.userData.partIndex ?? -1, e.ctrlKey || e.metaKey || e.shiftKey);
     });
     canvas.addEventListener('pointercancel', () => { down = null; });
   }
@@ -182,6 +182,7 @@ export function createPreview(container, onPartPick) {
   function geometry(o) {
     switch (o.kind) {
       case 'box': {
+        if (o.boxMin) o = { ...o, min: o.boxMin, max: o.boxMax };
         if (o.fillet > 0) {
           const f = o.fillet;
           const rect = [[o.min[0], o.min[1], f], [o.max[0], o.min[1], f], [o.max[0], o.max[1], f], [o.min[0], o.max[1], f]];
@@ -346,9 +347,14 @@ export function createPreview(container, onPartPick) {
       // Nested-family parts are drawn in their own coordinates, then rotated about z and moved to the insertion point.
       const made = geometry(o.nest ? { ...o, min: o.lmin, max: o.lmax } : o);
       if (!made) continue;
-      const nestMatrix = o.nest
-        ? new THREE.Matrix4().makeTranslation(o.nest.at[0], o.nest.at[1], o.nest.at[2]).multiply(new THREE.Matrix4().makeRotationZ((o.nest.rotation || 0) * Math.PI / 180))
-        : null;
+      let nestMatrix = null;
+      if (o.nest) {
+        nestMatrix = new THREE.Matrix4().makeTranslation(...o.nest.at);
+        const radial = (o.nest.radialDeg || 0) * Math.PI / 180;
+        if (o.nest.radialAxis === 'x') nestMatrix.multiply(new THREE.Matrix4().makeRotationX(radial));
+        if (o.nest.radialAxis === 'y') nestMatrix.multiply(new THREE.Matrix4().makeRotationY(radial));
+        nestMatrix.multiply(new THREE.Matrix4().makeRotationZ((o.nest.rotation || 0) * Math.PI / 180));
+      }
       // Turned parts (blades, flaps): rotate about the pivot, in the part's own coordinates.
       let turn = null;
       if (o.rotate) {

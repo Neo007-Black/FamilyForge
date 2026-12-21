@@ -25,6 +25,10 @@ namespace FamilyForge.Core.Generation
         public List<FamilyForge.Core.Settings.SavedExample> OwnExamples { get; set; } = new List<FamilyForge.Core.Settings.SavedExample>();
         /// <summary>Edit existing .rfa: the open family's parameters, planes and types, merged into the AI's additions before checking.</summary>
         public FamilySpec BaseSpec { get; set; }
+        /// <summary>True when a user-supplied Types from Excel table will populate family types after generation.</summary>
+        public bool HasTypeTable { get; set; }
+        public string ParameterControl { get; set; }
+        public List<string> MainParameters { get; set; }
     }
 
     public class GenerationResult
@@ -72,9 +76,27 @@ namespace FamilyForge.Core.Generation
                 ? Prompts.DesignUser(req.Description, null, req.References.Count)
                 : Prompts.DesignUser(req.Description, req.Category, req.References.Count,
                     own?.Count > 0 ? null : Examples.For(req.Category, req.Mode, req.Description), own);
-            Action<FamilySpec> prepare = null;
-            if (req.BaseSpec != null) prepare = spec => EditMerge.Merge(spec, req.BaseSpec);
-            return RunLoopAsync(system, user, req.References, req.Mode, req.Model, "design", ct, prepare);
+            Action<FamilySpec> prepare = spec =>
+            {
+                if (req.BaseSpec != null) EditMerge.Merge(spec, req.BaseSpec);
+                if (req.HasTypeTable) spec.HasTypeTable = true;
+                SpecValidator.ApplyModeParameterRules(spec, preserveTypes: spec.HasTypeTable);
+            };
+            Action<FamilySpec, ValidationResult> check = req.BaseSpec == null
+                ? (Action<FamilySpec, ValidationResult>)((spec, validation) => validation.Errors.AddRange(HardwareNesting.Check(spec)))
+                : null;
+            if (req.BaseSpec == null && req.Mode == SpecModes.Parametric && req.ParameterControl != null)
+                check = (spec, validation) =>
+                {
+                    validation.Errors.AddRange(HardwareNesting.Check(spec));
+                    ParametricDesign.SetControl(spec, req.ParameterControl, req.MainParameters);
+                    foreach (var name in req.MainParameters ?? new List<string>())
+                        if (!ParametricDesign.MainInputs(spec).Contains(name, StringComparer.OrdinalIgnoreCase))
+                            validation.Errors.Add($"Keep the user's selected main parameter '{name}' as an independent size input.");
+                    validation.Errors.AddRange(ParametricDesign.Check(spec));
+                };
+            return RunLoopAsync(system, user, req.References, req.Mode, req.Model, "design", ct, prepare, check,
+                preserveContext: check != null);
         }
 
         /// <summary>
@@ -194,10 +216,43 @@ namespace FamilyForge.Core.Generation
         {
             string system = Prompts.DesignSystem(current.Mode, units, _standards.PromptSection());
             string user = Prompts.Change(current.ToJson(), request, reviewNotes, verifySpec);
-            Action<FamilySpec> prepare = current.EditExisting ? (Action<FamilySpec>)(s => s.EditExisting = true) : null;
-            return RunLoopAsync(system, user, references ?? new List<AiImage>(), current.Mode, model, "change", ct, prepare);
+            Action<FamilySpec> prepare = s =>
+            {
+                if (current.EditExisting) s.EditExisting = true;
+                if (current.HasTypeTable) s.HasTypeTable = true;
+                s.ParameterControl = current.ParameterControl;
+                s.MainParameters = current.MainParameters?.ToList();
+                SpecValidator.ApplyModeParameterRules(s, preserveTypes: s.HasTypeTable);
+            };
+            return RunLoopAsync(system, user, references ?? new List<AiImage>(), current.Mode, model, "change", ct, prepare,
+                (s, validation) => validation.Errors.AddRange(HardwareNesting.Check(s)), preserveContext: true);
         }
 
+        /// <summary>Repair native flex failures while protecting every existing physical part and size definition.</summary>
+        public Task<GenerationResult> RepairFlexAsync(FamilySpec current, IEnumerable<string> diagnostics,
+            List<AiImage> references, string units, string model, CancellationToken ct)
+        {
+            var main = ParametricDesign.MainInputs(current);
+            string system = Prompts.DesignSystem(current.Mode, units, _standards.PromptSection()) + Prompts.FlexRepairRules;
+            string original = current.ToJson(false);
+            string user = Prompts.Change(original, "Repair all reported flex failures and connect every part to the main size controls: " +
+                string.Join(", ", main) + ". Preserve the reference appearance and all size chart values.", diagnostics, verifySpec: true);
+            return RunLoopAsync(system, user, references ?? new List<AiImage>(), current.Mode, model, "flex-repair", ct,
+                s =>
+                {
+                    s.EditExisting = current.EditExisting;
+                    s.HasTypeTable = current.HasTypeTable;
+                    s.ParameterControl = current.ParameterControl ?? "main";
+                    s.MainParameters = main.ToList();
+                    SpecValidator.ApplyModeParameterRules(s, preserveTypes: true);
+                },
+                (s, validation) =>
+                {
+                    validation.Errors.AddRange(FlexRepairGuard.Check(current, s));
+                    validation.Errors.AddRange(HardwareNesting.Check(s));
+                    validation.Errors.AddRange(ParametricDesign.Check(s));
+                }, preserveContext: true);
+        }
         public async Task<(FamilySpec Spec, List<string> Changed, string Note, bool RequiresReview)> RefinePartsAsync(FamilySpec current,
             List<PartSelection> parts, string instruction, string units, string model, CancellationToken ct)
         {
@@ -209,8 +264,11 @@ namespace FamilyForge.Core.Generation
 
 PART REFINEMENT RESPONSE FORMAT
 For this request, return one JSON object with an ""edits"" array, an optional ""parameterEdits"" array, and an optional ""note"".
-Each edit has ""id"", optional ""nestedId"" (only for a nested component), and ""solid"" (the complete replacement SolidSpec with the same id).
-Edit only selected solids. Read the complete spec to understand the geometry, formulas and existing parameter names.
+Each edit has ""id"", optional ""nestedId"" (only for a nested component), and EITHER:
+- ""solid"" (the complete replacement SolidSpec with the same id), OR
+- ""remove"": true (when the user asks to remove or delete that selected part; omit ""solid"").
+You may edit and/or remove one or multiple selected solids in the same ""edits"" array. Keep at least one non-void solid in the family.
+Edit or remove only selected solids. Read the complete spec to understand the geometry, formulas and existing parameter names.
 Prefer changing selected solid expressions. If a shared parent parameter value must change, include it in ""parameterEdits"" as {""name"": ""Existing Parameter"", ""value"": 25}, optionally with ""type"" naming an existing family type. Only propose changes to existing editable numeric or Yes/No values. Note which other parts may be affected.
 If the request needs other changes outside the selection, explain the dependency in note and leave the edit arrays empty.",
                 Prompt = "Selected solids:\n" + JsonConvert.SerializeObject(parts) +
@@ -241,7 +299,7 @@ If the request needs other changes outside the selection, explain the dependency
             return (revised, changed, response.Value<string>("note"), review);
         }
 
-        private async Task<GenerationResult> RunLoopAsync(string system, string user, List<AiImage> images, string mode, string model, string purpose, CancellationToken ct, Action<FamilySpec> prepare = null)
+        private async Task<GenerationResult> RunLoopAsync(string system, string user, List<AiImage> images, string mode, string model, string purpose, CancellationToken ct, Action<FamilySpec> prepare = null, Action<FamilySpec, ValidationResult> check = null, bool preserveContext = false)
         {
             var sw = Stopwatch.StartNew();
             string prompt = user;
@@ -255,7 +313,7 @@ If the request needs other changes outside the selection, explain the dependency
                 {
                     System = system, Prompt = prompt, Model = model, Timeout = _timeout, Purpose = purpose,
                     // Images only on the first call; repairs are about the JSON.
-                    Images = attempt == 1 ? images : new List<AiImage>(),
+                    Images = attempt == 1 || preserveContext ? images : new List<AiImage>(),
                 };
                 AiResponse reply;
                 try { reply = await _ai.CompleteAsync(request, ct).ConfigureAwait(false); }
@@ -288,10 +346,14 @@ If the request needs other changes outside the selection, explain the dependency
                 if (spec != null)
                 {
                     var validationClock = Stopwatch.StartNew();
+                    int declaredPlanes = spec.Planes?.Count ?? 0;
                     var v = SpecValidator.Validate(spec, mode);
+                    if (draft != null && spec.Planes.Count > declaredPlanes)
+                        draft["planes"] = JArray.FromObject(spec.Planes);
                     // FamilyForge makes 3D families; 2D goes in as a plan symbol (familyKind is only for the nested detail component).
                     if (spec.FamilyKind != null)
                         v.Errors.Add("Leave out 'familyKind' and make a 3D family; draw any 2D symbol with 'symbols' and 'planSymbol'.");
+                    if (v.Ok) check?.Invoke(spec, v);
                     ActivityLog.Write(purpose + "-validation", reply.Provider, reply.Model, validationClock.Elapsed,
                         v.Ok, $"attempt {attempt}; {v.Errors.Count} errors", 0, 0, 0);
                     if (v.Ok)
@@ -307,6 +369,7 @@ If the request needs other changes outside the selection, explain the dependency
                 if (draft != null) json = draft.ToString(Formatting.None);
                 bool patchable = draft != null && json.Length <= 60000;
                 prompt = Prompts.Repair(json.Length > 60000 ? json.Substring(0, 60000) : json, lastErrors, patchable);
+                if (preserveContext) prompt += "\n\nOriginal protected design and repair request:\n" + user;
             }
             throw new AiException("The AI could not produce a valid family spec:\n" + string.Join("\n", (lastErrors ?? new List<string>()).Take(12).Select(e => "• " + e)));
         }
@@ -373,3 +436,4 @@ If the request needs other changes outside the selection, explain the dependency
         }
     }
 }
+

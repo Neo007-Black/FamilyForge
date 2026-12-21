@@ -58,6 +58,12 @@ namespace FamilyForge.Core.Spec
         [JsonProperty("planSymbol", NullValueHandling = NullValueHandling.Ignore)] public PlanSymbolSpec PlanSymbol { get; set; }
 
         // ---- fidelity (read by the UI and checks; the Revit builder ignores these)
+        /// <summary>True when types came from a user-supplied Types from Excel table.</summary>
+        [JsonProperty("hasTypeTable", DefaultValueHandling = DefaultValueHandling.Ignore)] public bool HasTypeTable { get; set; }
+        /// <summary>Parameter control chosen on the Describe screen, retained for later repairs.</summary>
+        [JsonProperty("parameterControl", NullValueHandling = NullValueHandling.Ignore)] public string ParameterControl { get; set; }
+        /// <summary>Names of the independent parent size parameters selected for parametric control.</summary>
+        [JsonProperty("mainParameters", NullValueHandling = NullValueHandling.Ignore)] public List<string> MainParameters { get; set; }
         /// <summary>Critical questions the AI could not answer from the references (at most 3). The spec is still its best guess.</summary>
         [JsonProperty("questions", NullValueHandling = NullValueHandling.Ignore)] public List<QuestionSpec> Questions { get; set; }
         /// <summary>Dimensions written on the user's drawings or description, compared with the family by the size check.</summary>
@@ -67,7 +73,7 @@ namespace FamilyForge.Core.Spec
         /// <summary>What each reference image shows, so the AI check can render the family from the same view and compare side by side.</summary>
         [JsonProperty("referenceViews", NullValueHandling = NullValueHandling.Ignore)] public List<ReferenceView> ReferenceViews { get; set; }
 
-        public FamilySpec Clone() => JsonConvert.DeserializeObject<FamilySpec>(JsonConvert.SerializeObject(this));
+        public FamilySpec Clone() => JsonConvert.DeserializeObject<FamilySpec>(ToJson(indented: false));
         public string ToJson(bool indented = true) =>
             JsonConvert.SerializeObject(this, indented ? Formatting.Indented : Formatting.None,
                 new JsonSerializerSettings { NullValueHandling = NullValueHandling.Ignore });
@@ -76,6 +82,8 @@ namespace FamilyForge.Core.Spec
     public class NestedSpec
     {
         [JsonProperty("id")] public string Id { get; set; } = "";
+        /// <summary>Physical component role, e.g. nut, handwheel or stemPacking.</summary>
+        [JsonProperty("componentRole", NullValueHandling = NullValueHandling.Ignore)] public string ComponentRole { get; set; }
         /// <summary>The component's own spec (complex or parametric; no further nesting). Its origin is its insertion point.</summary>
         [JsonProperty("spec")] public FamilySpec Spec { get; set; }
         /// <summary>
@@ -234,6 +242,8 @@ namespace FamilyForge.Core.Spec
     public class SolidSpec
     {
         [JsonProperty("id")] public string Id { get; set; } = "";
+        /// <summary>Physical part role used to check required nested hardware.</summary>
+        [JsonProperty("componentRole", NullValueHandling = NullValueHandling.Ignore)] public string ComponentRole { get; set; }
         [JsonProperty("kind")] public string Kind { get; set; } = SolidKinds.Box;
         [JsonProperty("material", NullValueHandling = NullValueHandling.Ignore)] public string Material { get; set; }
         [JsonProperty("void")] public bool IsVoid { get; set; }

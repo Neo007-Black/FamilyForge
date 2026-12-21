@@ -7,6 +7,7 @@
     <Nullable>disable</Nullable>
     <RootNamespace>FamilyForge.Core</RootNamespace>
     <AssemblyName>FamilyForge.Core</AssemblyName>
+    <Version>3.1.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -20,3 +21,5 @@
   </ItemGroup>
 
 </Project>
+
+

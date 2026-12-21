@@ -268,7 +268,8 @@ namespace FamilyForge.Revit.RevitOps
 
         internal static ReferencePlane PlacementSidePlane(Document doc, FamilySpec spec, IEnumerable<ReferencePlane> planes)
         {
-            if (spec.EditExisting || TwoD.Is2D(spec)) return null;
+            if (spec.EditExisting || TwoD.Is2D(spec) || FamilyTemplates.IsOpeningFamily(spec) ||
+                new FilteredElementCollector(doc).OfClass(typeof(Opening)).Any()) return null;
             bool hasWall = new FilteredElementCollector(doc).OfClass(typeof(Wall)).Any();
             if (!hasWall && !string.Equals(spec.TemplateKind, "wall based", StringComparison.OrdinalIgnoreCase)) return null;
             return planes.FirstOrDefault(plane =>
@@ -296,7 +297,10 @@ namespace FamilyForge.Revit.RevitOps
             double x = OriginCoordinate(originPlanes, 0);
             double y = OriginCoordinate(originPlanes, 1);
             double z = OriginCoordinate(originPlanes, 2);
-            if (placement == "wall based")
+            bool opening = FamilyTemplates.IsOpeningFamily(spec) || new FilteredElementCollector(doc).OfClass(typeof(Opening)).Any()
+                || (namedPlanes.Any(p => string.Equals(p.Name, "Interior", StringComparison.OrdinalIgnoreCase))
+                    && namedPlanes.Any(p => string.Equals(p.Name, "Exterior", StringComparison.OrdinalIgnoreCase)));
+            if (placement == "wall based" && !opening)
             {
                 var placementSide = namedPlanes.FirstOrDefault(plane => Math.Abs(Math.Abs(plane.Normal.Y) - 1) < 1e-6 &&
                     string.Equals(plane.Name.Trim(), BuiltInPlanes.PlacementSide, StringComparison.OrdinalIgnoreCase));
