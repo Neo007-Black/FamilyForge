@@ -1,209 +1,198 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
-using System.Text;
+using System.Linq;
 
 namespace FamilyForge.Core.Spec
 {
-    /// <summary>
-    /// Writes a FamilyForge expression as a Revit formula whose units add up. FamilyForge treats every number as mm or
-    /// a plain number; Revit needs "50 mm" where a number stands for a length, e.g. a count
-    /// "rounddown((Width - 50) / 42)" becomes "rounddown((Width - 50 mm) / 42 mm)".
-    /// </summary>
+    /// <summary>Convert the shared numeric syntax to Revit formulas with explicit units and native conditional syntax.</summary>
     public static class FormulaUnits
     {
-        /// <param name="lengthDims">Returns 1 for length parameters, 0 otherwise (angles and numbers).</param>
-        /// <param name="target">Units of the result: 0 = plain number (count, integer), 1 = length.</param>
-        public static string ToRevit(string expr, Func<string, int> lengthDims, int target)
+        public const int Angle = FormulaSyntax.Angle;
+        public const int Boolean = FormulaSyntax.Boolean;
+
+        /// <param name="lengthDims">Length exponent, 0 for scalar, Angle for an angle, or Boolean for Yes/No.</param>
+        public static string ToRevit(string expr, Func<string, int> lengthDims, int target, Func<string, string> canonicalName = null)
         {
-            var p = new P(expr ?? "");
-            var n = p.Expr();
-            p.Ws();
-            if (!p.End) throw new FormatException($"Unexpected '{p.Rest}' in \"{expr}\"");
-            Assign(n, target, lengthDims);
-            return Emit(n, 0);
+            var node = FormulaSyntax.Parse(expr);
+            var writer = new Writer(lengthDims, canonicalName ?? (name => name));
+            if (target == Boolean)
+            {
+                writer.AssignCondition(node);
+                return writer.Condition(node);
+            }
+            writer.Assign(node, target);
+            return writer.Emit(node, 0);
         }
 
-        private sealed class N
+        private sealed class Writer
         {
-            public char Op;            // 'n' number, 'v' name, '~' negate, + - * /, 'f' function
-            public string Text;        // number text, name or function name
-            public N A, B;
-            public List<N> Args;
-            public int Units;          // numbers: 0 plain, 1 mm
-        }
+            private readonly Func<string, int> _dimensions;
+            private readonly Func<string, string> _names;
 
-        private static int? Dim(N n, Func<string, int> d)
-        {
-            switch (n.Op)
-            {
-                case 'n': return null;
-                case 'v': return d(n.Text);
-                case '~': return Dim(n.A, d);
-                case '+': case '-': return Dim(n.A, d) ?? Dim(n.B, d);
-                case '*': { var a = Dim(n.A, d); var b = Dim(n.B, d); return a == null && b == null ? (int?)null : (a ?? 0) + (b ?? 0); }
-                case '/': { var a = Dim(n.A, d); var b = Dim(n.B, d); return a == null && b == null ? (int?)null : (a ?? 0) - (b ?? 0); }
-                case 'f':
-                    if (n.Args.Count == 0 || Trig(n)) return 0;
-                    var x = Dim(n.Args[0], d);
-                    return n.Text.ToLowerInvariant() == "sqrt" ? (x == null ? (int?)null : x / 2) : x;
-            }
-            return 0;
-        }
+            public Writer(Func<string, int> dimensions, Func<string, string> names) { _dimensions = dimensions; _names = names; }
 
-        private static void Assign(N n, int target, Func<string, int> d)
-        {
-            switch (n.Op)
+            private int? Dim(FormulaNode n, bool assigned = false)
             {
-                case 'n': n.Units = target; break;
-                case '~': Assign(n.A, target, d); break;
-                case '+': case '-': Assign(n.A, target, d); Assign(n.B, target, d); break;
-                case '*':
+                switch (n.Op)
                 {
-                    var a = Dim(n.A, d); var b = Dim(n.B, d);
-                    if (a == null && b != null) { Assign(n.A, target - b.Value, d); Assign(n.B, b.Value, d); }
-                    else if (b == null && a != null) { Assign(n.B, target - a.Value, d); Assign(n.A, a.Value, d); }
-                    else if (a == null) { Assign(n.A, target, d); Assign(n.B, 0, d); }
-                    else { Assign(n.A, a.Value, d); Assign(n.B, b.Value, d); }
-                    break;
-                }
-                case '/':
-                {
-                    var a = Dim(n.A, d); var b = Dim(n.B, d);
-                    if (b == null && a != null) { Assign(n.B, a.Value - target, d); Assign(n.A, a.Value, d); }
-                    else if (a == null && b != null) { Assign(n.A, target + b.Value, d); Assign(n.B, b.Value, d); }
-                    else if (a == null) { Assign(n.A, target, d); Assign(n.B, 0, d); }
-                    else { Assign(n.A, a.Value, d); Assign(n.B, b.Value, d); }
-                    break;
-                }
-                case 'f':
-                    foreach (var x in n.Args) Assign(x, Trig(n) ? 0 : n.Text.ToLowerInvariant() == "sqrt" ? target * 2 : target, d);
-                    break;
-            }
-        }
-
-        private static bool Trig(N n) { var f = n.Text.ToLowerInvariant(); return f == "sin" || f == "cos" || f == "tan"; }
-
-        private static int Prec(N n) => n.Op == '+' || n.Op == '-' ? 1 : n.Op == '*' || n.Op == '/' ? 2 : 3;
-
-        private static string Emit(N n, int outer)
-        {
-            string s;
-            switch (n.Op)
-            {
-                case 'n': s = n.Text + (n.Units == 1 ? " mm" : n.Units == 2 ? " mm²" : ""); break;
-                case 'v': s = n.Text; break;
-                case '~': s = "-" + Emit(n.A, 3); break;
-                case 'f':
-                    var parts = new List<string>();
-                    foreach (var x in n.Args) parts.Add(Emit(x, 0));
-                    s = n.Text + "(" + string.Join(", ", parts) + ")";
-                    break;
-                default:
-                    int pr = Prec(n);
-                    // Right side of - and / needs brackets at equal precedence.
-                    s = Emit(n.A, pr) + " " + n.Op + " " + Emit(n.B, n.Op == '-' || n.Op == '/' ? pr + 1 : pr);
-                    if (pr < outer) s = "(" + s + ")";
-                    return s;
-            }
-            return s;
-        }
-
-        private sealed class P
-        {
-            private readonly string _s; private int _i;
-            public P(string s) { _s = s; }
-            public bool End => _i >= _s.Length;
-            public string Rest => _s.Substring(_i);
-            public void Ws() { while (!End && char.IsWhiteSpace(_s[_i])) _i++; }
-
-            public N Expr()
-            {
-                var a = Term();
-                while (true)
-                {
-                    Ws();
-                    if (End || (_s[_i] != '+' && _s[_i] != '-')) return a;
-                    char op = _s[_i++];
-                    a = new N { Op = op, A = a, B = Term() };
+                    case "number": return n.ExplicitUnit ?? (assigned ? (int?)n.Unit : null);
+                    case "boolean": return Boolean;
+                    case "pi": return 0;
+                    case "name": return _dimensions(n.Text);
+                    case "neg": return Dim(n.A, assigned);
+                    case "+": case "-": return Dim(n.A, assigned) ?? Dim(n.B, assigned);
+                    case "*": case "/":
+                        var a = Dim(n.A, assigned); var b = Dim(n.B, assigned);
+                        return a == null && b == null ? (int?)null : (a ?? 0) + (n.Op == "*" ? (b ?? 0) : -(b ?? 0));
+                    case "^":
+                        var basis = Dim(n.A, assigned);
+                        return basis.HasValue && n.B.Op == "number" ? (int)Math.Round(basis.Value * n.B.Number) : (int?)null;
+                    case "function":
+                        switch (n.Text)
+                        {
+                            case "if": return Dim(n.B, assigned) ?? Dim(n.Args[2], assigned);
+                            case "and": case "or": case "not": return Boolean;
+                            case "sin": case "cos": case "tan": case "log": case "ln": case "exp": return 0;
+                            case "asin": case "acos": case "atan": return Angle;
+                            case "sqrt": var root = Dim(n.A, assigned); return root.HasValue ? root.Value / 2 : (int?)null;
+                            case "round": case "roundup": case "rounddown": return assigned ? n.Unit : Dim(n.A);
+                            default: return n.Args.Select(x => Dim(x, assigned)).FirstOrDefault(x => x.HasValue);
+                        }
+                    default: return FormulaSyntax.IsComparison(n.Op) ? Boolean : (int?)null;
                 }
             }
 
-            private N Term()
-            {
-                var a = Unary();
-                while (true)
-                {
-                    Ws();
-                    if (End || (_s[_i] != '*' && _s[_i] != '/')) return a;
-                    char op = _s[_i++];
-                    a = new N { Op = op, A = a, B = Unary() };
-                }
-            }
+            public void AssignCondition(FormulaNode node) => Assign(node, Dim(node) ?? 0);
 
-            private N Unary()
+            public void Assign(FormulaNode n, int target)
             {
-                Ws();
-                if (End) throw new FormatException("Expression ended early");
-                if (_s[_i] == '-') { _i++; return new N { Op = '~', A = Unary() }; }
-                if (_s[_i] == '+') { _i++; return Unary(); }
-                return Atom();
-            }
-
-            private N Atom()
-            {
-                Ws();
-                char c = _s[_i];
-                if (c == '(')
+                n.Unit = target;
+                switch (n.Op)
                 {
-                    _i++; var e = Expr(); Ws();
-                    if (End || _s[_i] != ')') throw new FormatException("Missing ')'");
-                    _i++; return e;
-                }
-                if (char.IsDigit(c) || c == '.')
-                {
-                    int st = _i;
-                    while (!End && (char.IsDigit(_s[_i]) || _s[_i] == '.')) _i++;
-                    if (!End && (_s[_i] == 'e' || _s[_i] == 'E') && _i + 1 < _s.Length && (char.IsDigit(_s[_i + 1]) || _s[_i + 1] == '-' || _s[_i + 1] == '+'))
-                    { _i += 2; while (!End && char.IsDigit(_s[_i])) _i++; }
-                    var text = _s.Substring(st, _i - st);
-                    double.Parse(text, NumberStyles.Float, CultureInfo.InvariantCulture);
-                    return new N { Op = 'n', Text = text };
-                }
-                if (c == '[')
-                {
-                    int close = _s.IndexOf(']', _i);
-                    if (close < 0) throw new FormatException("Missing ']'");
-                    var name = _s.Substring(_i + 1, close - _i - 1).Trim();
-                    _i = close + 1;
-                    return new N { Op = 'v', Text = name };
-                }
-                if (char.IsLetter(c) || c == '_')
-                {
-                    var sb = new StringBuilder();
-                    while (!End && (char.IsLetterOrDigit(_s[_i]) || _s[_i] == '_' || _s[_i] == ' ' || _s[_i] == '.')) sb.Append(_s[_i++]);
-                    var name = sb.ToString().Trim();
-                    Ws();
-                    if (!End && _s[_i] == '(')
+                    case "number": n.Unit = n.ExplicitUnit ?? (target == Boolean ? 0 : target); break;
+                    case "neg": Assign(n.A, target); break;
+                    case "+": case "-": Assign(n.A, target); Assign(n.B, target); break;
+                    case "*": case "/":
                     {
-                        _i++;
-                        var args = new List<N>();
-                        Ws();
-                        if (!End && _s[_i] == ')') _i++;
-                        else
-                            while (true)
-                            {
-                                args.Add(Expr()); Ws();
-                                if (End) throw new FormatException("Missing ')'");
-                                if (_s[_i] == ',') { _i++; continue; }
-                                if (_s[_i] == ')') { _i++; break; }
-                                throw new FormatException($"Unexpected '{_s[_i]}'");
-                            }
-                        return new N { Op = 'f', Text = name, Args = args };
+                        var a = Dim(n.A); var b = Dim(n.B);
+                        bool multiply = n.Op == "*";
+                        if (a == null && b != null) { Assign(n.A, multiply ? target - b.Value : target + b.Value); Assign(n.B, b.Value); }
+                        else if (b == null && a != null) { Assign(n.A, a.Value); Assign(n.B, multiply ? target - a.Value : a.Value - target); }
+                        else if (a == null) { Assign(n.A, target); Assign(n.B, 0); }
+                        else { Assign(n.A, a.Value); Assign(n.B, b.Value); }
+                        break;
                     }
-                    return new N { Op = 'v', Text = name };
+                    case "^":
+                        int basis = Dim(n.A) ?? (n.B.Op == "number" && Math.Abs(n.B.Number) > 1e-9 ? (int)Math.Round(target / n.B.Number) : 0);
+                        Assign(n.A, basis); Assign(n.B, 0);
+                        break;
+                    case "function":
+                        switch (n.Text)
+                        {
+                            case "if": AssignCondition(n.A); Assign(n.B, target); Assign(n.Args[2], target); break;
+                            case "and": case "or": case "not": foreach (var x in n.Args) AssignCondition(x); break;
+                            case "sin": case "cos": case "tan": Assign(n.A, Angle); break;
+                            case "asin": case "acos": case "atan": case "log": case "ln": case "exp": Assign(n.A, 0); break;
+                            case "sqrt": Assign(n.A, target * 2); break;
+                            case "round": case "roundup": case "rounddown":
+                                Assign(n.A, target);
+                                if (n.Args.Count == 2) Assign(n.B, 0);
+                                break;
+                            default: foreach (var x in n.Args) Assign(x, target); break;
+                        }
+                        break;
+                    default:
+                        if (FormulaSyntax.IsComparison(n.Op))
+                        {
+                            int unit = Dim(n.A) ?? Dim(n.B) ?? 0;
+                            Assign(n.A, unit); Assign(n.B, unit);
+                        }
+                        break;
                 }
-                throw new FormatException($"Unexpected '{c}'");
+            }
+
+            private static int Prec(string op) => FormulaSyntax.IsComparison(op) ? 0 : op == "+" || op == "-" ? 1 :
+                op == "*" || op == "/" ? 2 : op == "neg" ? 3 : op == "^" ? 4 : 5;
+
+            private static string Unit(int dimension)
+            {
+                switch (dimension)
+                {
+                    case 1: return " mm";
+                    case 2: return " mm²";
+                    case 3: return " mm³";
+                    case Angle: return "°";
+                    default: return "";
+                }
+            }
+
+            public string Condition(FormulaNode n)
+            {
+                if (Dim(n, true) == Boolean) return Emit(n, 0);
+                int unit = Dim(n, true) ?? 0;
+                return $"not({Emit(n, 1)} = 0{Unit(unit)})";
+            }
+
+            public string Emit(FormulaNode n, int outer)
+            {
+                string text;
+                int prec = Prec(n.Op);
+                switch (n.Op)
+                {
+                    case "number": text = n.Text + Unit(n.Unit); break;
+                    case "boolean": return n.Number != 0 ? "1 = 1" : "1 = 0";
+                    case "name": text = _names(n.Text); break;
+                    case "pi": text = "pi"; break;
+                    case "neg": text = "-" + Emit(n.A, prec); break;
+                    case "function":
+                        text = EmitFunction(n, out int functionPrec); prec = functionPrec; break;
+                    case "<=": case ">=": case "!=":
+                        return $"not({Emit(n.A, 1)} {(n.Op == "<=" ? ">" : n.Op == ">=" ? "<" : "=")} {Emit(n.B, 1)})";
+                    default:
+                        int left = n.Op == "^" ? prec + 1 : prec;
+                        int right = n.Op == "-" || n.Op == "/" || FormulaSyntax.IsComparison(n.Op) ? prec + 1 : prec;
+                        text = Emit(n.A, left) + " " + n.Op + " " + Emit(n.B, right);
+                        break;
+                }
+                return prec < outer ? "(" + text + ")" : text;
+            }
+
+            private string EmitFunction(FormulaNode node, out int prec)
+            {
+                prec = 5;
+                switch (node.Text)
+                {
+                    case "if": return $"if({Condition(node.A)}, {Emit(node.B, 0)}, {Emit(node.Args[2], 0)})";
+                    case "and": case "or": return node.Args.Select(Condition).Aggregate((a, b) => $"{node.Text}({a}, {b})");
+                    case "not": return $"not({Condition(node.A)})";
+                    case "min": case "max":
+                        string op = node.Text == "min" ? "<" : ">";
+                        return node.Args.Select(a => Emit(a, 0)).Aggregate((a, b) => $"if({a} {op} {b}, {a}, {b})");
+                    case "clamp":
+                        string x = Emit(node.A, 0), low = Emit(node.B, 0), high = Emit(node.Args[2], 0);
+                        string ceiling = $"if({x} < {high}, {x}, {high})";
+                        return $"if({ceiling} > {low}, {ceiling}, {low})";
+                    case "round": case "roundup": case "rounddown":
+                    {
+                        int actual = Dim(node.A, true) ?? 0;
+                        string arg = actual == 0 ? Emit(node.A, 0) : $"({Emit(node.A, 0)}) / 1{Unit(actual)}";
+                        string rounded;
+                        if (node.Args.Count == 2)
+                        {
+                            string factor = $"(10 ^ ({Emit(node.B, 0)}))";
+                            rounded = $"round(({arg}) * {factor}) / {factor}";
+                            prec = 2;
+                        }
+                        else rounded = $"{node.Text}({arg})";
+                        if (node.Unit != 0)
+                        {
+                            rounded += $" * 1{Unit(node.Unit)}";
+                            prec = 2;
+                        }
+                        return rounded;
+                    }
+                    default: return node.Text + "(" + string.Join(", ", node.Args.Select(a => Emit(a, 0))) + ")";
+                }
             }
         }
     }

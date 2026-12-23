@@ -57,8 +57,24 @@ namespace FamilyForge.Setup
             catch (BadImageFormatException) { return null; }
         }
 
+        // The refreshed 3.1.0 release replaces the original 3.1.0 and its two local test builds.
+        public static bool CanReplace(Version installed, string productVersion, Version setupVersion) =>
+            installed != null && (installed <= setupVersion ||
+                (setupVersion.ToString(3) == "3.1.0" &&
+                    (productVersion == "3.1.1-beta" || productVersion == "3.1.2-beta")));
+
+        public static bool CanReplaceInstalled(string year, Version installed, Version setupVersion)
+        {
+            if (installed == null) return false;
+            if (installed <= setupVersion) return true;
+            var dll = Path.Combine(AddinsFolder(year), "FamilyForge", "FamilyForge.Revit.dll");
+            try { return CanReplace(installed, FileVersionInfo.GetVersionInfo(dll).ProductVersion, setupVersion); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
         public static List<string> UpgradeYears(IEnumerable<string> years, Version setupVersion) =>
-            years.Where(year => InstalledVersion(year) is Version installed && installed < setupVersion).ToList();
+            years.Where(year => CanReplaceInstalled(year, InstalledVersion(year), setupVersion)).ToList();
 
         public static bool RevitRunning() { try { return Process.GetProcessesByName("Revit").Length > 0; } catch { return false; } }
 

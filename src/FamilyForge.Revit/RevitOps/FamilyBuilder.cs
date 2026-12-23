@@ -137,8 +137,9 @@ namespace FamilyForge.Revit.RevitOps
 
         internal void Prepare()
         {
-            var v = SpecValidator.Validate(_spec);
+            var v = SpecValidator.Validate(_spec, recoverNestedLinks: true);
             if (!v.Ok) { _rep.Errors.AddRange(v.Errors); return; }
+            _rep.Warnings.AddRange(v.Warnings.Where(w => w.StartsWith("Nested '", StringComparison.Ordinal)));
             Lookups.MarkInstance(_spec);
             Nested.PropagateInstance(_spec);   // Revit refuses type formulas that use instance parameters
             if (_spec.Mode == SpecModes.Parametric) _beforeAutomaticDimensions = _spec;
@@ -739,6 +740,7 @@ namespace FamilyForge.Revit.RevitOps
                     var q = QuietFailures.Attach(t);
                     t.Start();
                     int placed = 0, linked = 0;
+                    int previousLinkFailures = _rep.FlexFailures.Count;
                     var flexElements = new List<ElementId>();
                     try
                     {
@@ -796,6 +798,7 @@ namespace FamilyForge.Revit.RevitOps
                     if (q.Errors.Count > 0)
                     {
                         t.RollBack();
+                        _rep.FlexFailures.RemoveRange(previousLinkFailures, _rep.FlexFailures.Count - previousLinkFailures);
                         _rep.Warnings.Add($"Nested '{n.Id}' could not be placed: {string.Join("; ", q.Errors.Distinct())}" +
                                           (c.HasFallback ? " Using the array with a Length parameter instead." : ""));
                         if (c.HasFallback) RemoveFamily(fam);
@@ -803,6 +806,7 @@ namespace FamilyForge.Revit.RevitOps
                     }
                     if (t.Commit() != TransactionStatus.Committed)
                     {
+                        _rep.FlexFailures.RemoveRange(previousLinkFailures, _rep.FlexFailures.Count - previousLinkFailures);
                         string reason = q.Errors.Count == 0 ? "" : " " + string.Join("; ", q.Errors.Distinct());
                         _rep.Warnings.Add($"Nested '{n.Id}' was rolled back by Revit.{reason}");
                         continue;
@@ -1032,14 +1036,23 @@ namespace FamilyForge.Revit.RevitOps
         private int LinkParameters(NestedSpec n, FamilySpec sub, FamilyInstance inst, Dictionary<string, FamilyParameter> hostParams)
         {
             int linked = 0;
+            void LinkFailure(string parameter, string reason)
+            {
+                string message = $"Nested '{n.Id}': '{parameter}' could not be associated with the parent ({reason}).";
+                if (!_rep.Warnings.Contains(message)) _rep.Warnings.Add(message);
+                var child = sub.Parameters.FirstOrDefault(p => string.Equals(p.Name, parameter, StringComparison.OrdinalIgnoreCase));
+                if (child != null && SpecResolver.IsNumericKind(child.Kind) && _opt.TestParametrics &&
+                    _spec.Mode == SpecModes.Parametric && !_rep.FlexFailures.Contains(message)) _rep.FlexFailures.Add(message);
+            }
             foreach (var kv in n.Values ?? new Dictionary<string, JToken>())
             {
                 var sp = sub.Parameters.FirstOrDefault(x => string.Equals(x.Name, kv.Key, StringComparison.OrdinalIgnoreCase));
                 var ip = sp == null ? null : inst.LookupParameter(sp.Name);
                 if (ip == null)
                 {
-                    if (sp?.Kind == ParamKinds.YesNo)
-                        _rep.Warnings.Add($"Nested '{n.Id}': '{sp.Name}' is unavailable as an instance parameter.");
+                    if (sp != null && (sp.Kind == ParamKinds.YesNo || sp.Kind == ParamKinds.Material ||
+                        _spec.Mode == SpecModes.Parametric && NestedParameterLinks.HasAssociation(_spec, sp, kv.Value)))
+                        LinkFailure(sp.Name, "the child exposes no instance parameter");
                     continue;
                 }
                 string text = kv.Value?.Type == JTokenType.String ? kv.Value.Value<string>().Trim() : null;
@@ -1051,7 +1064,8 @@ namespace FamilyForge.Revit.RevitOps
                 }
                 else if (_spec.Mode == SpecModes.Parametric && text != null && !double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
                 {
-                    host = _fm.get_Parameter(text);
+                    string directName = text.StartsWith("[", StringComparison.Ordinal) && text.EndsWith("]", StringComparison.Ordinal) ? text.Substring(1, text.Length - 2) : text;
+                    host = _fm.get_Parameter(directName);
                     if (host == null && !hostParams.TryGetValue(kv.Key, out host))
                     {
                         // An expression: a host parameter with that formula drives the component.
@@ -1063,16 +1077,22 @@ namespace FamilyForge.Revit.RevitOps
                         try { _fm.SetFormula(host, formula); }
                         catch (Exception e)
                         {
-                            _rep.Warnings.Add($"Nested '{n.Id}': formula '{text}' for {sp.Name} was not accepted: {e.Message}");
+                            LinkFailure(sp.Name, $"formula '{text}' was not accepted: {e.Message}");
                             _fm.RemoveParameter(host);
                             continue;
                         }
                         hostParams[kv.Key] = host;
                     }
                 }
-                if (host == null) continue;
+                if (host == null)
+                {
+                    if (sp.Kind == ParamKinds.YesNo || sp.Kind == ParamKinds.Material ||
+                        _spec.Mode == SpecModes.Parametric && NestedParameterLinks.HasAssociation(_spec, sp, kv.Value))
+                        LinkFailure(sp.Name, "the parent parameter is unavailable");
+                    continue;
+                }
                 try { _fm.AssociateElementParameterToFamilyParameter(ip, host); linked++; }
-                catch (Exception e) { _rep.Warnings.Add($"Nested '{n.Id}': '{sp.Name}' could not be linked to '{host.Definition.Name}': {e.Message}"); }
+                catch (Exception e) { LinkFailure(sp.Name, $"'{host.Definition.Name}': {e.Message}"); }
             }
             return linked;
         }
@@ -1080,15 +1100,14 @@ namespace FamilyForge.Revit.RevitOps
         /// <summary>The formula with Revit units on its numbers (count and integer formulas must come out unitless).</summary>
         private string RevitFormula(ParamSpec p)
         {
-            if (p.Kind != ParamKinds.Length && p.Kind != ParamKinds.Integer && p.Kind != ParamKinds.Number) return p.Formula;
-            try
-            {
-                return FormulaUnits.ToRevit(p.Formula, n =>
-                    _spec.Parameters.FirstOrDefault(x => string.Equals(x.Name, n, StringComparison.OrdinalIgnoreCase))?.Kind == ParamKinds.Length ? 1 : 0,
-                    p.Kind == ParamKinds.Length ? 1 : 0);
-            }
-            catch { return p.Formula; }
+            if (!SpecResolver.IsFormulaKind(p.Kind)) return p.Formula;
+            return FormulaUnits.ToRevit(p.Formula, FormulaDimension, FormulaKind(p.Kind), FormulaName);
         }
+
+        private static int FormulaKind(string kind) => kind == ParamKinds.Length ? 1 : kind == ParamKinds.Angle ? FormulaUnits.Angle : kind == ParamKinds.YesNo ? FormulaUnits.Boolean : 0;
+        private ParamSpec FormulaParameter(string name) => _spec.Parameters.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+        private int FormulaDimension(string name) => FormulaKind(FormulaParameter(name)?.Kind);
+        private string FormulaName(string name) => FormulaParameter(name)?.Name ?? name;
 
         private string UniqueParamName(string name)
         {
@@ -2153,8 +2172,7 @@ namespace FamilyForge.Revit.RevitOps
                             var fp = U.AddParam(_fm, paramName, ParamKinds.Length, UsesInstance(formula), constraintsGroup: true);
                             _fm.Set(fp, dim.Value ?? U.Mm(baseline + offset));
                             dim.FamilyLabel = fp;
-                            _fm.SetFormula(fp, FormulaUnits.ToRevit(formula, p =>
-                                _spec.Parameters.Any(q => q.Kind == ParamKinds.Length && string.Equals(q.Name, p, StringComparison.OrdinalIgnoreCase)) ? 1 : 0, 1));
+                            _fm.SetFormula(fp, FormulaUnits.ToRevit(formula, FormulaDimension, 1, FormulaName));
                             _params[paramName] = fp; added.Add(paramName);
                             // Constrain the sketch edge itself. A planar face alignment can leave the adjacent
                             // sketch edges free to change slope when the across-flats dimension changes.
@@ -2180,8 +2198,7 @@ namespace FamilyForge.Revit.RevitOps
                             string name = UniqueParamName($"FF {s.Id} Bore Diameter");
                             var fp = U.AddParam(_fm, name, ParamKinds.Length, UsesInstance(formula), constraintsGroup: true);
                             _fm.Set(fp, dd.Value ?? U.Mm(r.InnerRadius * 2));
-                            dd.FamilyLabel = fp; _fm.SetFormula(fp, FormulaUnits.ToRevit(formula, p =>
-                                _spec.Parameters.Any(q => q.Kind == ParamKinds.Length && string.Equals(q.Name, p, StringComparison.OrdinalIgnoreCase)) ? 1 : 0, 1));
+                            dd.FamilyLabel = fp; _fm.SetFormula(fp, FormulaUnits.ToRevit(formula, FormulaDimension, 1, FormulaName));
                             _params[name] = fp; added.Add(name);
                         }
                         _doc.Regenerate();
@@ -2580,8 +2597,7 @@ namespace FamilyForge.Revit.RevitOps
                     double measured = dimension.Value ?? 0;
                     if (measured <= U.Mm(1e-3))
                         throw new InvalidOperationException("the dimension has no measurable distance");
-                    string formula = FormulaUnits.ToRevit(expr, n =>
-                        _spec.Parameters.FirstOrDefault(p => string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase))?.Kind == ParamKinds.Length ? 1 : 0, 1);
+                    string formula = FormulaUnits.ToRevit(expr, FormulaDimension, 1, FormulaName);
                     var fp = U.AddParam(_fm, UniqueParamName(name), ParamKinds.Length, UsesInstance(expr), constraintsGroup: true);
                     _shapeDimensionParameters.Add(fp.Definition.Name);
                     _fm.Set(fp, measured);
@@ -3944,8 +3960,7 @@ namespace FamilyForge.Revit.RevitOps
                 if (named.Kind != ParamKinds.Integer)
                     _rep.Warnings.Add($"Repeat of '{id}': '{named.Name}' is not an integer parameter; a count parameter with a formula is used instead.");
             }
-            string formula = FormulaUnits.ToRevit(text, n =>
-                _spec.Parameters.FirstOrDefault(p => string.Equals(p.Name, n, StringComparison.OrdinalIgnoreCase))?.Kind == ParamKinds.Length ? 1 : 0, 0);
+            string formula = FormulaUnits.ToRevit(text, FormulaDimension, 0, FormulaName);
             var fp = U.AddParam(_fm, UniqueParamName($"{id} Count"), ParamKinds.Integer, UsesInstance(text), constraintsGroup: true);
             _fm.SetFormula(fp, formula);
             _params[fp.Definition.Name] = fp;

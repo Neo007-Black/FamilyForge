@@ -1,168 +1,88 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
+using System.Linq;
 
 namespace FamilyForge.Core.Spec
 {
-    /// <summary>
-    /// Tiny evaluator for Revit-style formulas: + - * / parentheses, unary minus, numbers,
-    /// parameter names (spaces allowed, e.g. "Base Height"), and min/max/abs/sqrt, sin/cos/tan (degrees) and Revit's round/rounddown/roundup.
-    /// </summary>
+    /// <summary>Evaluate FamilyForge/Revit numeric formulas in millimeters and decimal degrees.</summary>
     public static class Expr
     {
-        public static double Eval(string text, Func<string, double?> lookup)
-        {
-            var p = new Parser(text ?? "", lookup);
-            double v = p.ParseExpr();
-            p.SkipWs();
-            if (!p.End) throw new FormatException($"Unexpected '{p.Rest}' in \"{text}\"");
-            if (double.IsNaN(v) || double.IsInfinity(v)) throw new FormatException($"\"{text}\" is not a finite number");
-            return v;
-        }
+        public static double Eval(string text, Func<string, double?> lookup) => Evaluate(FormulaSyntax.Parse(text), lookup);
 
-        /// <summary>Parameter names referenced by an expression (used for dependency checks).</summary>
+        internal static List<string> CheckedIdentifiers(string text) => FormulaSyntax.Identifiers(FormulaSyntax.Parse(text)).ToList();
+
+        /// <summary>All references, including those in branches of a conditional that are not currently selected.</summary>
         public static List<string> Identifiers(string text)
         {
-            var names = new List<string>();
-            try { Eval(text, n => { names.Add(n); return 1.0; }); } catch (FormatException) { }
-            return names;
+            try { return CheckedIdentifiers(text); }
+            catch (FormatException) { return new List<string>(); }
         }
 
-        private sealed class Parser
+        internal static double Evaluate(FormulaNode node, Func<string, double?> lookup)
         {
-            private readonly string _s;
-            private readonly Func<string, double?> _lookup;
-            private int _i;
-            public Parser(string s, Func<string, double?> lookup) { _s = s; _lookup = lookup; }
-            public bool End => _i >= _s.Length;
-            public string Rest => _s.Substring(_i);
-            public void SkipWs() { while (!End && char.IsWhiteSpace(_s[_i])) _i++; }
-
-            public double ParseExpr()
+            double Value(FormulaNode child) => Evaluate(child, lookup);
+            double result;
+            switch (node.Op)
             {
-                double v = ParseTerm();
-                while (true)
-                {
-                    SkipWs();
-                    if (End) return v;
-                    char c = _s[_i];
-                    if (c == '+') { _i++; v += ParseTerm(); }
-                    else if (c == '-') { _i++; v -= ParseTerm(); }
-                    else return v;
-                }
+                case "number": case "boolean": result = node.Number; break;
+                case "pi": result = Math.PI; break;
+                case "name": result = lookup(node.Text) ?? throw new FormatException($"Unknown parameter '{node.Text}'"); break;
+                case "neg": result = -Value(node.A); break;
+                case "+": result = Value(node.A) + Value(node.B); break;
+                case "-": result = Value(node.A) - Value(node.B); break;
+                case "*": result = Value(node.A) * Value(node.B); break;
+                case "/":
+                    double denominator = Value(node.B);
+                    if (Math.Abs(denominator) < 1e-12) throw new FormatException("Division by zero");
+                    result = Value(node.A) / denominator;
+                    break;
+                case "^": result = Math.Pow(Value(node.A), Value(node.B)); break;
+                case "<": result = Value(node.A) < Value(node.B) ? 1 : 0; break;
+                case ">": result = Value(node.A) > Value(node.B) ? 1 : 0; break;
+                case "=": result = Value(node.A) == Value(node.B) ? 1 : 0; break;
+                case "<=": result = Value(node.A) <= Value(node.B) ? 1 : 0; break;
+                case ">=": result = Value(node.A) >= Value(node.B) ? 1 : 0; break;
+                case "!=": result = Value(node.A) != Value(node.B) ? 1 : 0; break;
+                case "function": result = Function(node, Value); break;
+                default: throw new FormatException($"Unknown operation '{node.Op}'");
             }
+            if (double.IsNaN(result) || double.IsInfinity(result)) throw new FormatException("Formula result is not a finite number");
+            return result;
+        }
 
-            private double ParseTerm()
+        private static double Function(FormulaNode node, Func<FormulaNode, double> value)
+        {
+            // IF and logical functions evaluate only the selected branch.
+            switch (node.Text)
             {
-                double v = ParseUnary();
-                while (true)
-                {
-                    SkipWs();
-                    if (End) return v;
-                    char c = _s[_i];
-                    if (c == '*') { _i++; v *= ParseUnary(); }
-                    else if (c == '/')
-                    {
-                        _i++;
-                        double d = ParseUnary();
-                        if (Math.Abs(d) < 1e-12) throw new FormatException("Division by zero");
-                        v /= d;
-                    }
-                    else return v;
-                }
+                case "if": return value(node.A) != 0 ? value(node.B) : value(node.Args[2]);
+                case "and": return node.Args.All(a => value(a) != 0) ? 1 : 0;
+                case "or": return node.Args.Any(a => value(a) != 0) ? 1 : 0;
+                case "not": return value(node.A) == 0 ? 1 : 0;
+                case "min": return node.Args.Min(value);
+                case "max": return node.Args.Max(value);
+                case "clamp": return Math.Max(value(node.B), Math.Min(value(node.A), value(node.Args[2])));
             }
-
-            private double ParseUnary()
+            double x = value(node.A);
+            switch (node.Text)
             {
-                SkipWs();
-                if (!End && _s[_i] == '-') { _i++; return -ParseUnary(); }
-                if (!End && _s[_i] == '+') { _i++; return ParseUnary(); }
-                return ParsePrimary();
-            }
-
-            private double ParsePrimary()
-            {
-                SkipWs();
-                if (End) throw new FormatException("Expression ended early");
-                char c = _s[_i];
-                if (c == '(')
-                {
-                    _i++;
-                    double v = ParseExpr();
-                    SkipWs();
-                    if (End || _s[_i] != ')') throw new FormatException("Missing ')'");
-                    _i++;
-                    return v;
-                }
-                if (char.IsDigit(c) || c == '.')
-                {
-                    int start = _i;
-                    while (!End && (char.IsDigit(_s[_i]) || _s[_i] == '.')) _i++;
-                    if (!End && (_s[_i] == 'e' || _s[_i] == 'E'))
-                    {
-                        _i++;
-                        if (!End && (_s[_i] == '+' || _s[_i] == '-')) _i++;
-                        while (!End && char.IsDigit(_s[_i])) _i++;
-                    }
-                    return double.Parse(_s.Substring(start, _i - start), CultureInfo.InvariantCulture);
-                }
-                if (char.IsLetter(c) || c == '_' || c == '[')
-                {
-                    string name;
-                    if (c == '[')
-                    {
-                        int close = _s.IndexOf(']', _i);
-                        if (close < 0) throw new FormatException("Missing ']'");
-                        name = _s.Substring(_i + 1, close - _i - 1).Trim();
-                        _i = close + 1;
-                    }
-                    else
-                    {
-                        int start = _i;
-                        while (!End && (char.IsLetterOrDigit(_s[_i]) || _s[_i] == '_' || _s[_i] == ' ')) _i++;
-                        name = _s.Substring(start, _i - start).Trim();
-                    }
-                    SkipWs();
-                    if (!End && _s[_i] == '(') return ParseCall(name);
-                    var val = _lookup(name);
-                    if (val == null) throw new FormatException($"Unknown parameter '{name}'");
-                    return val.Value;
-                }
-                throw new FormatException($"Unexpected '{c}'");
-            }
-
-            private double ParseCall(string name)
-            {
-                _i++; // (
-                var args = new List<double>();
-                SkipWs();
-                if (!End && _s[_i] == ')') { _i++; }
-                else
-                {
-                    while (true)
-                    {
-                        args.Add(ParseExpr());
-                        SkipWs();
-                        if (End) throw new FormatException("Missing ')'");
-                        if (_s[_i] == ',') { _i++; continue; }
-                        if (_s[_i] == ')') { _i++; break; }
-                        throw new FormatException($"Unexpected '{_s[_i]}'");
-                    }
-                }
-                switch (name.ToLowerInvariant())
-                {
-                    case "min" when args.Count == 2: return Math.Min(args[0], args[1]);
-                    case "max" when args.Count == 2: return Math.Max(args[0], args[1]);
-                    case "abs" when args.Count == 1: return Math.Abs(args[0]);
-                    case "sqrt" when args.Count == 1: return Math.Sqrt(args[0]);
-                    case "sin" when args.Count == 1: return Math.Sin(args[0] * Math.PI / 180);   // angles in degrees, as Revit's sin(Angle)
-                    case "cos" when args.Count == 1: return Math.Cos(args[0] * Math.PI / 180);
-                    case "tan" when args.Count == 1: return Math.Tan(args[0] * Math.PI / 180);
-                    case "round" when args.Count == 1: return Math.Round(args[0], MidpointRounding.AwayFromZero);
-                    case "rounddown" when args.Count == 1: return Math.Floor(args[0] + 1e-9);
-                    case "roundup" when args.Count == 1: return Math.Ceiling(args[0] - 1e-9);
-                    default: throw new FormatException($"Unknown function '{name}'");
-                }
+                case "abs": return Math.Abs(x);
+                case "sqrt": return Math.Sqrt(x);
+                case "sin": return Math.Sin(x * Math.PI / 180);
+                case "cos": return Math.Cos(x * Math.PI / 180);
+                case "tan": return Math.Tan(x * Math.PI / 180);
+                case "asin": return Math.Asin(x) * 180 / Math.PI;
+                case "acos": return Math.Acos(x) * 180 / Math.PI;
+                case "atan": return Math.Atan(x) * 180 / Math.PI;
+                case "log": return Math.Log10(x);
+                case "ln": return Math.Log(x);
+                case "exp": return Math.Exp(x);
+                case "round":
+                    double factor = node.Args.Count == 2 ? Math.Pow(10, value(node.B)) : 1;
+                    return Math.Round(x * factor, MidpointRounding.AwayFromZero) / factor;
+                case "rounddown": return Math.Floor(x + 1e-9);
+                case "roundup": return Math.Ceiling(x - 1e-9);
+                default: throw new FormatException($"Unknown function '{node.Text}'");
             }
         }
     }

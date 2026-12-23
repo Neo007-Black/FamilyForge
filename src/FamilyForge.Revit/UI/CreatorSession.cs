@@ -1046,7 +1046,7 @@ namespace FamilyForge.Revit.UI
 
         private Draft NewDraft(FamilySpec spec, int attempts)
         {
-            var v = SpecValidator.Validate(spec);
+            var v = SpecValidator.Validate(spec, recoverNestedLinks: true);
             return new Draft { Spec = spec, Validation = v, Checks = SpecChecks.Run(spec, v), Attempts = attempts };
         }
 
@@ -1248,7 +1248,7 @@ namespace FamilyForge.Revit.UI
         {
             if (_cts != null) { Send("toast", new { message = "Busy — wait or press Stop." }); return; }
             var e = _historyStore.Get(id ?? "") ?? throw new InvalidOperationException("That family is no longer in the history.");
-            var v = SpecValidator.Validate(e.Spec);
+            var v = SpecValidator.Validate(e.Spec, recoverNestedLinks: true);
             _description = e.Description ?? "";
             _units = e.Units == "imperial" ? "imperial" : "metric";
             _mode = e.Spec.Mode;
@@ -1609,7 +1609,7 @@ namespace FamilyForge.Revit.UI
             if (description != null) _description = description;
             _editTitle = _editPath = null; Send("editMode", new { title = (string)null });
             var spec = JsonExtract.FirstObject(json).ToObject<FamilySpec>();
-            var v = SpecValidator.Validate(spec);
+            var v = SpecValidator.Validate(spec, recoverNestedLinks: true);
             if (!v.Ok) throw new InvalidOperationException("The spec is not valid:\n" + string.Join("\n", v.Errors.Take(10)));
             _mode = spec.Mode;
             _history.Clear();

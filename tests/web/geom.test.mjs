@@ -5,6 +5,38 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const G = require('../../src/FamilyForge.Revit/web/geom.js');
 
+test('conditional formulas and unit constants use the core formula syntax', () => {
+  const cases = [
+    ['IF(AND(3 <= 3, NOT(4 = 5)), 2 cm, 1/0)', 20],
+    ['=if(4 <> 5, 2^3, 0)', 8], ['round(1.267, 2)', 1.27],
+    ['clamp(4, 1, 3)', 3], ['1 in + 2.54 cm', 50.8], ['sin(90 deg) + cos(0)', 2]
+  ];
+  for (const [formula, expected] of cases) assert.ok(Math.abs(G.evalExpr(formula, () => undefined) - expected) < 1e-8, formula);
+});
+
+test('damper formula dependencies resolve across sizes and do not use stale values', () => {
+  const spec = {
+    parameters: [
+      { name: 'Blade Radius', kind: 'length', formula: 'Diameter / 2 - Wall Thickness - max(2, Diameter * 0.01)' },
+      { name: 'Wall Thickness', kind: 'length', formula: 'if(Diameter <= 315 mm, 0.8 mm, 1.5 mm)', value: 0.8 },
+      { name: 'Diameter', kind: 'length', value: 100 },
+      { name: 'Show Blade', kind: 'yesno', formula: 'Diameter >= 500 mm' }
+    ],
+    solids: [{ id: 'blade', kind: 'cylinder', axis: 'z', center: [0, 0], radius: 'Blade Radius', range: [0, 2], visible: 'Show Blade' }],
+    types: [100, 315, 400, 500, 600].map(d => ({ name: `DN${d}`, values: { Diameter: d } }))
+  };
+  for (const d of [100, 315, 400, 500, 600]) {
+    const scene = G.resolveScene(spec, `DN${d}`);
+    assert.deepEqual(scene.errors, []);
+    assert.ok(Math.abs(scene.objects[0].radius - (d / 2 - (d <= 315 ? 0.8 : 1.5) - Math.max(2, d * 0.01))) < 1e-8);
+    assert.equal(scene.objects[0].hidden, d < 500);
+  }
+  spec.parameters[1].formula = '1 / 0';
+  const scene = G.resolveScene(spec, 'DN100');
+  assert.equal(scene.objects.length, 0);
+  assert.ok(scene.errors.some(e => e.includes('Wall Thickness') && e.includes('Division by zero')));
+});
+
 test('fitBox ignores voids and reports size/centre', () => {
   const b = G.fitBox([
     { min: [-500, -200, 0], max: [500, 200, 800] },

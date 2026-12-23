@@ -80,6 +80,11 @@ namespace FamilyForge.Core.Generation
             {
                 if (req.BaseSpec != null) EditMerge.Merge(spec, req.BaseSpec);
                 if (req.HasTypeTable) spec.HasTypeTable = true;
+                if (req.BaseSpec == null && req.Mode == SpecModes.Parametric && req.ParameterControl != null)
+                {
+                    spec.ParameterControl = req.ParameterControl == "all" ? "all" : "main";
+                    spec.MainParameters = req.MainParameters?.ToList();
+                }
                 SpecValidator.ApplyModeParameterRules(spec, preserveTypes: spec.HasTypeTable);
             };
             Action<FamilySpec, ValidationResult> check = req.BaseSpec == null
@@ -225,7 +230,11 @@ namespace FamilyForge.Core.Generation
                 SpecValidator.ApplyModeParameterRules(s, preserveTypes: s.HasTypeTable);
             };
             return RunLoopAsync(system, user, references ?? new List<AiImage>(), current.Mode, model, "change", ct, prepare,
-                (s, validation) => validation.Errors.AddRange(HardwareNesting.Check(s)), preserveContext: true);
+                (s, validation) =>
+                {
+                    validation.Errors.AddRange(HardwareNesting.Check(s));
+                    if (!s.EditExisting && s.ParameterControl != null) validation.Errors.AddRange(ParametricDesign.Check(s));
+                }, preserveContext: true);
         }
 
         /// <summary>Repair native flex failures while protecting every existing physical part and size definition.</summary>
@@ -284,7 +293,7 @@ If the request needs other changes outside the selection, explain the dependency
                 throw new AiException("The AI did not return a valid shared parameter edit list.");
             var revised = PartRefinement.Apply(current, parts, edits.ToObject<List<PartEdit>>(), out var changed);
             var shared = PartRefinement.ApplyParameterEdits(revised, response["parameterEdits"] as JArray);
-            var check = SpecValidator.Validate(revised, current.Mode);
+            var check = SpecValidator.Validate(revised, current.Mode, recoverNestedLinks: true);
             if (!check.Ok)
                 throw new AiException("The proposed part edits failed validation:\n" + string.Join("\n", check.Errors.Take(8)));
             bool review = shared.Count > 0;
@@ -347,15 +356,27 @@ If the request needs other changes outside the selection, explain the dependency
                 {
                     var validationClock = Stopwatch.StartNew();
                     int declaredPlanes = spec.Planes?.Count ?? 0;
-                    var v = SpecValidator.Validate(spec, mode);
+                    var v = SpecValidator.Validate(spec, mode, recoverNestedLinks: true);
                     if (draft != null && spec.Planes.Count > declaredPlanes)
                         draft["planes"] = JArray.FromObject(spec.Planes);
+                    if (draft != null && v.Fixes.Any(fix => fix.StartsWith("Nested '", StringComparison.Ordinal)))
+                    {
+                        // Retain recovered associations when a later AI repair fixes an unrelated field.
+                        draft["parameters"] = JArray.FromObject(spec.Parameters);
+                        draft["nested"] = JArray.FromObject(spec.Nested);
+                    }
                     // FamilyForge makes 3D families; 2D goes in as a plan symbol (familyKind is only for the nested detail component).
                     if (spec.FamilyKind != null)
                         v.Errors.Add("Leave out 'familyKind' and make a 3D family; draw any 2D symbol with 'symbols' and 'planSymbol'.");
                     if (v.Ok) check?.Invoke(spec, v);
+                    string validationNote = $"attempt {attempt}; {v.Errors.Count} errors";
+                    if (!v.Ok)
+                    {
+                        string diagnostic = v.Errors.FirstOrDefault(e => e.Contains("formula of '")) ?? v.Errors.First();
+                        validationNote += "; " + diagnostic.Substring(0, Math.Min(diagnostic.Length, 500));
+                    }
                     ActivityLog.Write(purpose + "-validation", reply.Provider, reply.Model, validationClock.Elapsed,
-                        v.Ok, $"attempt {attempt}; {v.Errors.Count} errors", 0, 0, 0);
+                        v.Ok, validationNote, 0, 0, 0);
                     if (v.Ok)
                     {
                         return new GenerationResult

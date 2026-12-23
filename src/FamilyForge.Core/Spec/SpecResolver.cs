@@ -12,12 +12,14 @@ namespace FamilyForge.Core.Spec
         private readonly FamilySpec _spec;
         private readonly TypeSpec _type;
         private readonly Dictionary<string, double> _values = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, (string Root, string Message)> _formulaIssues = new Dictionary<string, (string, string)>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, PlaneSpec> _planes;
         private readonly Dictionary<string, double> _planeCache = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _planeStack = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public string TypeName { get; }
         public IReadOnlyDictionary<string, double> Values => _values;
+        public IReadOnlyDictionary<string, (string Root, string Message)> FormulaIssues => _formulaIssues;
 
         public SpecResolver(FamilySpec spec, TypeSpec type = null)
         {
@@ -28,38 +30,72 @@ namespace FamilyForge.Core.Spec
             foreach (var p in spec.Planes ?? new List<PlaneSpec>())
                 if (!string.IsNullOrWhiteSpace(p.Name) && !_planes.ContainsKey(p.Name)) _planes[p.Name] = p;
 
-            // 1. defaults, 2. type overrides, 3. formulas (several passes for chains).
-            foreach (var p in spec.Parameters ?? new List<ParamSpec>())
-                if (IsNumericKind(p.Kind) && TryNumber(p.Value, out double d)) _values[p.Name] = d;
+            var parameters = spec.Parameters ?? new List<ParamSpec>();
+            var formulas = parameters.Where(p => IsFormulaKind(p.Kind) && !string.IsNullOrWhiteSpace(p.Name) && !string.IsNullOrWhiteSpace(p.Formula))
+                .GroupBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+            foreach (var p in parameters)
+                if (IsFormulaKind(p.Kind) && !string.IsNullOrWhiteSpace(p.Name) && !formulas.ContainsKey(p.Name))
+                {
+                    if (TryNumber(p.Value, out double d)) _values[p.Name] = d;
+                    else if (p.Kind == ParamKinds.YesNo) _values[p.Name] = BooleanValue(p.Value);
+                }
             if (type?.Values != null)
                 foreach (var kv in type.Values)
-                    if (TryNumber(kv.Value, out double d)) _values[kv.Key] = d;
-            Lookups.Apply(spec, type, _values);
-
-            var formulas = (spec.Parameters ?? new List<ParamSpec>())
-                .Where(p => IsNumericKind(p.Kind) && !string.IsNullOrWhiteSpace(p.Formula)).ToList();
-            for (int pass = 0; pass < formulas.Count + 1; pass++)
-            {
-                bool changed = false;
-                foreach (var f in formulas)
-                {
-                    try
+                    if (!formulas.ContainsKey(kv.Key))
                     {
-                        double v = Expr.Eval(f.Formula, Lookup);
-                        if (!_values.TryGetValue(f.Name, out double old) || Math.Abs(old - v) > 1e-9) { _values[f.Name] = v; changed = true; }
+                        if (TryNumber(kv.Value, out double d)) _values[kv.Key] = d;
+                        else if (parameters.Any(p => p.Kind == ParamKinds.YesNo && string.Equals(p.Name, kv.Key, StringComparison.OrdinalIgnoreCase)))
+                            _values[kv.Key] = BooleanValue(kv.Value);
                     }
-                    catch (FormatException) { /* reported by the validator */ }
+            Lookups.Apply(spec, type, _values);
+            foreach (var name in formulas.Keys) _values.Remove(name);
+            var active = new List<string>();
+            double? Calculate(string name)
+            {
+                if (!formulas.TryGetValue(name, out var f) || _values.ContainsKey(name)) return Lookup(name);
+                if (_formulaIssues.TryGetValue(name, out var issue)) throw new FormulaDependencyException(issue.Root, issue.Message);
+                int cycle = active.FindIndex(x => string.Equals(x, name, StringComparison.OrdinalIgnoreCase));
+                if (cycle >= 0) throw new FormulaDependencyException(f.Name, "Circular formula dependency: " + string.Join(" -> ", active.Skip(cycle).Concat(new[] { f.Name })));
+                active.Add(f.Name);
+                try
+                {
+                    var syntax = FormulaSyntax.Parse(f.Formula);
+                    foreach (var dependency in FormulaSyntax.Identifiers(syntax).Distinct(StringComparer.OrdinalIgnoreCase))
+                        if (!Calculate(dependency).HasValue) throw new FormatException($"Unknown or nonnumeric parameter '{dependency}'");
+                    double v = Expr.Evaluate(syntax, Calculate);
+                    if (f.Kind == ParamKinds.YesNo) v = v != 0 ? 1 : 0;
+                    _values[f.Name] = v;
+                    return v;
                 }
-                if (!changed) break;
+                catch (FormulaDependencyException e) { _formulaIssues[f.Name] = (e.Root, e.Message); throw; }
+                catch (FormatException e) { _formulaIssues[f.Name] = (f.Name, e.Message); throw new FormulaDependencyException(f.Name, e.Message); }
+                finally { active.RemoveAt(active.Count - 1); }
             }
+            foreach (var f in formulas.Values)
+                try { Calculate(f.Name); } catch (FormulaDependencyException) { /* reported by the validator */ }
+        }
+
+        private sealed class FormulaDependencyException : FormatException
+        {
+            public string Root { get; }
+            public FormulaDependencyException(string root, string message) : base(message) { Root = root; }
+        }
+
+        private static double BooleanValue(JToken value)
+        {
+            string text = value?.ToString().Trim().ToLowerInvariant();
+            return text == "no" || text == "false" || text == "off" || text == "0" ? 0 : 1;
         }
 
         public static bool IsNumericKind(string kind) =>
             kind == ParamKinds.Length || kind == ParamKinds.Angle || kind == ParamKinds.Number || kind == ParamKinds.Integer;
 
+        public static bool IsFormulaKind(string kind) => IsNumericKind(kind) || kind == ParamKinds.YesNo;
+
         public double? Lookup(string name) => _values.TryGetValue(name, out double v) ? v : (double?)null;
 
-        internal bool IsVisible(string parameter) => Visibility.IsOn(_spec, _type, parameter);
+        internal bool IsVisible(string parameter) => !string.IsNullOrEmpty(parameter) && Lookup(parameter).HasValue
+            ? Lookup(parameter).Value != 0 : Visibility.IsOn(_spec, _type, parameter);
 
         public bool IsPlane(string name) => name != null && (_planes.ContainsKey(name) || BuiltInPlanes.TryGet(name, out _));
 

@@ -236,6 +236,8 @@ namespace FamilyForge.Core.Spec
                 foreach (var kv in t.Values)
                     if (string.Equals(kv.Key, name, StringComparison.OrdinalIgnoreCase)) v = kv.Value;
             var p = s.Parameters.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
+            if (p?.Kind == ParamKinds.YesNo && !string.IsNullOrWhiteSpace(p.Formula))
+                return new SpecResolver(s, t).Lookup(p.Name).GetValueOrDefault() != 0;
             if (v == null) v = p?.Value;
             if (v == null) return true;
             if (v.Type == JTokenType.Boolean) return (bool)v;

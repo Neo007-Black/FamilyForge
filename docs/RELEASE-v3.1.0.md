@@ -1,6 +1,6 @@
 # FamilyForge v3.1.0
 
-Stable release for Autodesk Revit 2018–2026 on Windows. This document covers the changes from the published v3.0.0 release through the local v3.0.1–v3.0.9 development builds and the v3.1.0 release.
+Stable release for Autodesk Revit 2018–2026 on Windows. This document covers the changes from the published v3.0.0 release through the local development builds and the updated v3.1.0 stable release. The final nested-parameter and formula fixes were tested in the local v3.1.1-beta and v3.1.2-beta builds and are included in v3.1.0.
 
 ## v3.0.0 — December 15, 2026
 
@@ -74,12 +74,27 @@ See the [v3.0.0 release notes](RELEASE-v3.0.0.md).
 - Account for the reviewed template's X, Y and Z origin when constraining profiles, placing nested members, and comparing native solids, connectors and symbols.
 - Release displays version 3.1.0 in FamilyForge, and the installer supports updating an existing installation while retaining settings.
 
+### Nested parameter associations
+
+- Recover missing host associations for independent child geometry inputs, including nested assemblies with multiple solids, local derived dimensions, reference planes and placement offsets.
+- Enable parametric child mode, link editable child dimensions to compatible host inputs or formulas and retain the child's own derived formulas. Convert geometry-driving associations to instance parameters so the nested assembly flexes when the parent changes.
+- Retain the starting dimensions and use the selected main parameters to drive the recovered associations. Apply the recovery when generating, repairing, loading or reopening a specification.
+- Regression checks cover the through-shaft, drive-bearing and return-bearing in a spindle assembly, including independent shaft diameter and length changes.
+
+### Formula evaluation and diagnostics
+
+- Support conditional `if` formulas, comparisons, Boolean functions, arithmetic powers, explicit length and angle units, rounding and mathematical functions in the shared formula engine and live preview.
+- Resolve formulas in dependency order for each declared type. Detect invalid formulas, missing inputs and circular dependencies even when the spec contains a previously calculated default value.
+- Translate comparison operators, minimum, maximum and clamp expressions into native Revit conditional syntax and add appropriate units to literal values.
+- Report a failed root formula and its dependent parameter names together. Record the first validation error in the local AI activity log and direct subsequent AI repair attempts to that formula.
+- Regression checks cover all twelve reported Circular Air Duct Damper formula-driven dimensions at nominal sizes of 100, 315, 400, 500 and 600 mm, including the conditional thickness transitions.
+
 ### Verification
 
-- 231 automated core tests and 62 automated web tests passed, including the published template-review tests and the newer hardware, geometry, profile and repair regression tests.
+- 251 automated core tests and 64 automated web tests passed, including the published template-review tests and the newer hardware, geometry, profile, nested association, conditional formula and repair regression tests.
 - The installer contains compiled payloads for Revit 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025 and 2026.
-- The user manually verified the v3.0.9 beta. The integrated v3.1.0 release was checked with the automated suite and compilation across all supported Revit versions. Complex rotated or repeated profiles, multi-segment or oblique sweeps, and native sketch topology changes can still require individual Revit verification.
+- The user reported successful manual Revit testing of the v3.0.9 and final v3.1.2-beta builds. The updated stable release was checked with the automated suite and compilation across all supported Revit versions. Complex rotated or repeated profiles, multi-segment or oblique sweeps, and native sketch topology changes can still require individual Revit verification.
 
 ### Installation
 
-Close Revit and run `FamilyForge-Setup.exe`. Choose **Update** if Setup detects an older version. For first-time installation, select your Revit versions and configure an AI provider. The installer is unsigned and includes no user credentials. See the [Installation & Software UI Guide](INSTALL_GUIDE.md).
+Close Revit and run `FamilyForge-Setup.exe`. Choose **Update** if Setup detects an existing v3.1.0, v3.1.1-beta, v3.1.2-beta or older installation. Your settings and saved families are retained. For first-time installation, select your Revit versions and configure an AI provider. The installer is unsigned and includes no user credentials. See the [Installation & Software UI Guide](INSTALL_GUIDE.md).

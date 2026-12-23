@@ -250,11 +250,12 @@ namespace FamilyForge.Core.Spec
             }
         }
 
-        public static ValidationResult Validate(FamilySpec s, string requestedMode = null)
+        public static ValidationResult Validate(FamilySpec s, string requestedMode = null, bool recoverNestedLinks = false)
         {
             var r = new ValidationResult();
             if (s == null) { r.Errors.Add("Spec is empty."); return r; }
             Normalize(s, r, requestedMode);
+            if (recoverNestedLinks) NestedParameterLinks.Recover(s, r);
 
             if (string.IsNullOrWhiteSpace(s.Name)) r.Errors.Add("'name' is required.");
             if (s.BuiltInCategory != null && !BuiltInCategoryName.IsMatch(s.BuiltInCategory))
@@ -289,9 +290,8 @@ namespace FamilyForge.Core.Spec
                 if (p.Kind == ParamKinds.Material && p.Value != null && p.Value.Type == JTokenType.String
                     && !s.Materials.Any(m => Eq(m.Name, p.Value.Value<string>())))
                     r.Errors.Add($"Material parameter '{p.Name}' refers to undeclared material '{p.Value}'.");
-                if (!string.IsNullOrWhiteSpace(p.Formula))
-                    foreach (var id in Expr.Identifiers(p.Formula))
-                        if (!s.Parameters.Any(q => Eq(q.Name, id))) r.Errors.Add($"Formula of '{p.Name}' uses unknown parameter '{id}'.");
+                if (!string.IsNullOrWhiteSpace(p.Formula) && !SpecResolver.IsFormulaKind(p.Kind))
+                    r.Errors.Add($"Parameter '{p.Name}' has kind '{p.Kind}', which cannot be evaluated as a numeric or yes/no formula.");
             }
 
             foreach (var m in s.Materials)
@@ -389,8 +389,13 @@ namespace FamilyForge.Core.Spec
             foreach (var t in s.Types)
             {
                 var res = new SpecResolver(s, t);
-                foreach (var p in s.Parameters.Where(p => !string.IsNullOrWhiteSpace(p.Formula)))
-                    if (res.Lookup(p.Name) == null) r.Errors.Add($"Type '{t.Name}': formula of '{p.Name}' could not be evaluated.");
+                foreach (var group in res.FormulaIssues.GroupBy(x => x.Value.Root, StringComparer.OrdinalIgnoreCase))
+                {
+                    var dependents = group.Select(x => x.Key).Where(name => !Eq(name, group.Key)).ToList();
+                    string affected = dependents.Count == 0 ? "" : $" Dependent parameters: {string.Join(", ", dependents)}.";
+                    r.Errors.Add($"Type '{t.Name}': formula of '{group.Key}' could not be evaluated: {group.First().Value.Message}.{affected}");
+                }
+                if (res.FormulaIssues.Count > 0) continue;
                 foreach (var p in s.Planes)
                 {
                     try { res.PlaneOffset(p.Name); }

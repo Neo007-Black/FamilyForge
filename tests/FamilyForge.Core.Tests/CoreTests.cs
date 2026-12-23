@@ -213,6 +213,44 @@ namespace FamilyForge.Core.Tests
     /// <summary>The whole loop with a scripted fake provider: bad JSON → invalid spec → valid spec.</summary>
     public class GeneratorLoopTests
     {
+        [Fact]
+        public async Task RecoversSpindleLinksBeforeRequestingAnotherAiReply()
+        {
+            var ai = new ScriptedProvider(NestedParameterLinksTests.Spindle().ToJson(false));
+            var result = await new FamilyGenerator(ai, null, maxRepairs: 0).GenerateAsync(new GenerationRequest
+            {
+                Description = "A spindle and two bearings", Mode = SpecModes.Parametric, ParameterControl = "main", HasTypeTable = true,
+                MainParameters = new List<string> { "Shaft Diameter", "Shaft Length" }
+            }, CancellationToken.None);
+            Assert.Equal(1, ai.Calls);
+            Assert.Empty(ParametricDesign.Check(result.Spec));
+            Assert.Contains(result.Validation.Fixes, f => f.Contains("spindle-assembly") && f.Contains("Bearing Width"));
+        }
+
+        [Fact]
+        public async Task AnUnrelatedAiRepairKeepsPreviouslyRecoveredNestedAssociations()
+        {
+            var spec = NestedParameterLinksTests.Spindle();
+            spec.Solids.Add(new SolidSpec { Id = "body", Kind = SolidKinds.Box, X = new List<JToken> { 0, 100 },
+                Y = new List<JToken> { -10, 10 }, Z = new List<JToken> { -10, 10 } });
+            int calls = 0;
+            var ai = new CapturingProvider(request =>
+            {
+                if (++calls == 1) return spec.ToJson(false);
+                Assert.Contains("Bearing Width", request.Prompt);
+                Assert.Contains("Shaft Length *", request.Prompt);
+                return @"{""repair"":[{""op"":""replace"",""path"":""/solids/0/x/1"",""value"":""Shaft Length/2""}]}";
+            });
+            var result = await new FamilyGenerator(ai, null, maxRepairs: 1).GenerateAsync(new GenerationRequest
+            {
+                Description = "A spindle and two bearings", Mode = SpecModes.Parametric, ParameterControl = "main", HasTypeTable = true,
+                MainParameters = new List<string> { "Shaft Diameter", "Shaft Length" }
+            }, CancellationToken.None);
+            Assert.Equal(2, calls);
+            Assert.Contains("Shaft Length", (string)result.Spec.Nested[0].Values["Bearing Width"]);
+            Assert.Empty(ParametricDesign.Check(result.Spec));
+        }
+
         private sealed class ScriptedProvider : IAiProvider
         {
             private readonly string[] _replies; private int _i;

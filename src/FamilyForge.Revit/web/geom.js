@@ -534,70 +534,132 @@
 
   // ---------------------------------------------------------------- spec evaluation (mirror of C# Expr/SpecResolver/PreviewScene)
 
-  /** Revit-style formula: + - * / ( ), unary minus, names with spaces or [brackets], min/max/abs/sqrt. */
-  function evalExpr(text, lookup) {
+  /** Parse the same numeric and conditional syntax used by the core evaluator. */
+  function parseFormula(text) {
     const s = String(text ?? '');
     let i = 0;
     const ws = () => { while (i < s.length && /\s/.test(s[i])) i++; };
     const fail = m => { throw new Error(`${m} in "${s}"`); };
+    const take = token => { ws(); if (!s.startsWith(token, i)) return false; i += token.length; return true; };
+    const node = (op, ...args) => ({ op, args });
     function expr() {
+      const a = sum();
+      for (const [token, op] of [['<=', '<='], ['>=', '>='], ['<>', '!='], ['!=', '!='], ['==', '='], ['≤', '<='], ['≥', '>='], ['≠', '!='], ['<', '<'], ['>', '>'], ['=', '=']])
+        if (take(token)) return node(op, a, sum());
+      return a;
+    }
+    function sum() {
       let v = term();
-      for (;;) { ws(); if (s[i] === '+') { i++; v += term(); } else if (s[i] === '-') { i++; v -= term(); } else return v; }
+      for (;;) { if (take('+')) v = node('+', v, term()); else if (take('-') || take('−')) v = node('-', v, term()); else return v; }
     }
     function term() {
       let v = unary();
       for (;;) {
-        ws();
-        if (s[i] === '*') { i++; v *= unary(); }
-        else if (s[i] === '/') { i++; const d = unary(); if (Math.abs(d) < 1e-12) fail('Division by zero'); v /= d; }
+        if (take('*') || take('×')) v = node('*', v, unary());
+        else if (take('/') || take('÷')) v = node('/', v, unary());
         else return v;
       }
     }
-    function unary() { ws(); if (s[i] === '-') { i++; return -unary(); } if (s[i] === '+') { i++; return unary(); } return primary(); }
+    function unary() {
+      if (take('-') || take('−')) return node('neg', unary());
+      if (take('+')) return unary();
+      const a = primary();
+      return take('^') ? node('^', a, unary()) : a;
+    }
     function primary() {
       ws();
       if (i >= s.length) fail('Expression ended early');
       const c = s[i];
       if (c === '(') { i++; const v = expr(); ws(); if (s[i] !== ')') fail("Missing ')'"); i++; return v; }
       if (/[0-9.]/.test(c)) {
-        const m = /^(\d*\.?\d+(?:[eE][+-]?\d+)?|\d+\.)/.exec(s.slice(i));
+        const m = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/.exec(s.slice(i));
         if (!m) fail(`Bad number`);
-        i += m[0].length; return parseFloat(m[0]);
+        i += m[0].length; ws();
+        let value = Number(m[0]);
+        const unit = /^(mm|cm|dm|m|in|ft|deg|rad|°|'|"|%)(?:(?:\^?([23]))|([²³]))?(?![\p{L}\p{N}_])/iu.exec(s.slice(i));
+        if (unit) {
+          i += unit[0].length;
+          const symbol = unit[1].toLowerCase(), power = Number(unit[2] || (unit[3] === '²' ? 2 : unit[3] === '³' ? 3 : 1));
+          if (['deg', 'rad', '°'].includes(symbol)) {
+            if (power !== 1) fail('An angle unit cannot have an area or volume exponent');
+            if (symbol === 'rad') value *= 180 / Math.PI;
+          } else if (symbol === '%') value *= 0.01;
+          else value *= ({ mm: 1, cm: 10, dm: 100, m: 1000, in: 25.4, ft: 304.8, "'": 304.8, '"': 25.4 })[symbol] ** power;
+        }
+        return { op: 'number', value, args: [] };
       }
-      if (/[A-Za-z_\[]/.test(c)) {
+      if (/[\p{L}_\[]/u.test(c)) {
         let name;
-        if (c === '[') { const close = s.indexOf(']', i); if (close < 0) fail("Missing ']'"); name = s.slice(i + 1, close).trim(); i = close + 1; }
-        else { const st = i; while (i < s.length && /[A-Za-z0-9_ ]/.test(s[i])) i++; name = s.slice(st, i).trim(); }
+        if (c === '[') { const close = s.indexOf(']', i); if (close < 0) fail("Missing ']'"); name = s.slice(i + 1, close).trim(); i = close + 1; return { op: 'name', name, args: [] }; }
+        else { const st = i; while (i < s.length && /[\p{L}\p{N}_ .]/u.test(s[i])) i++; name = s.slice(st, i).trim(); }
         ws();
         if (s[i] === '(') {
           i++; const args = [];
           ws();
           if (s[i] === ')') i++;
           else for (;;) { args.push(expr()); ws(); if (s[i] === ',') { i++; continue; } if (s[i] === ')') { i++; break; } fail("Missing ')'"); }
-          const f = name.toLowerCase();
-          if (f === 'min' && args.length === 2) return Math.min(...args);
-          if (f === 'max' && args.length === 2) return Math.max(...args);
-          if (f === 'abs' && args.length === 1) return Math.abs(args[0]);
-          if (f === 'sqrt' && args.length === 1) return Math.sqrt(args[0]);
-          if (f === 'sin' && args.length === 1) return Math.sin(args[0] * Math.PI / 180);
-          if (f === 'cos' && args.length === 1) return Math.cos(args[0] * Math.PI / 180);
-          if (f === 'tan' && args.length === 1) return Math.tan(args[0] * Math.PI / 180);
-          if (f === 'round' && args.length === 1) return Math.sign(args[0]) * Math.round(Math.abs(args[0]));
-          if (f === 'rounddown' && args.length === 1) return Math.floor(args[0] + 1e-9);
-          if (f === 'roundup' && args.length === 1) return Math.ceil(args[0] - 1e-9);
-          fail(`Unknown function '${name}'`);
+          const lower = name.toLowerCase();
+          const f = ({ ceil: 'roundup', ceiling: 'roundup', floor: 'rounddown', log10: 'log' })[lower] || lower;
+          const count = args.length;
+          const arity = { if: 3, clamp: 3, pow: 2, pi: 0, not: 1, abs: 1, sqrt: 1, sin: 1, cos: 1, tan: 1, asin: 1, acos: 1, atan: 1, log: 1, ln: 1, exp: 1, rounddown: 1, roundup: 1 };
+          const valid = ['min', 'max', 'and', 'or'].includes(f) ? count >= 2 : f === 'round' ? count === 1 || count === 2 : arity[f] === count;
+          if (!valid) fail(`Unknown function or incorrect arguments '${name}'`);
+          return node(f === 'pow' ? '^' : f, ...args);
         }
-        const v = lookup(name);
-        if (v === undefined || v === null) fail(`Unknown parameter '${name}'`);
-        return v;
+        if (['pi', 'π'].includes(name.toLowerCase())) return node('pi');
+        if (['true', 'false'].includes(name.toLowerCase())) return { op: 'number', value: name.toLowerCase() === 'true' ? 1 : 0, args: [] };
+        return { op: 'name', name, args: [] };
       }
       fail(`Unexpected '${c}'`);
     }
+    take('=');
     const v = expr(); ws();
     if (i < s.length) fail(`Unexpected '${s.slice(i)}'`);
-    if (!isFinite(v)) fail('Not a finite number');
     return v;
   }
+
+  function formulaIdentifiers(n) { return n.op === 'name' ? [n.name] : n.args.flatMap(formulaIdentifiers); }
+  function evalFormula(n, lookup) {
+    const a = () => evalFormula(n.args[0], lookup), b = () => evalFormula(n.args[1], lookup);
+    const all = () => n.args.map(arg => evalFormula(arg, lookup));
+    let value;
+    switch (n.op) {
+      case 'number': value = n.value; break;
+      case 'pi': value = Math.PI; break;
+      case 'name': value = lookup(n.name); if (value == null) throw new Error(`Unknown parameter '${n.name}'`); break;
+      case 'neg': value = -a(); break;
+      case '+': value = a() + b(); break;
+      case '-': value = a() - b(); break;
+      case '*': value = a() * b(); break;
+      case '/': { const d = b(); if (Math.abs(d) < 1e-12) throw new Error('Division by zero'); value = a() / d; break; }
+      case '^': value = a() ** b(); break;
+      case '<': value = +(a() < b()); break;
+      case '>': value = +(a() > b()); break;
+      case '=': value = +(a() === b()); break;
+      case '<=': value = +(a() <= b()); break;
+      case '>=': value = +(a() >= b()); break;
+      case '!=': value = +(a() !== b()); break;
+      case 'if': value = a() ? b() : evalFormula(n.args[2], lookup); break;
+      case 'and': value = +n.args.every(arg => evalFormula(arg, lookup) !== 0); break;
+      case 'or': value = +n.args.some(arg => evalFormula(arg, lookup) !== 0); break;
+      case 'not': value = +!a(); break;
+      case 'min': value = Math.min(...all()); break;
+      case 'max': value = Math.max(...all()); break;
+      case 'clamp': value = Math.max(b(), Math.min(a(), evalFormula(n.args[2], lookup))); break;
+      case 'abs': case 'sqrt': case 'exp': value = Math[n.op](a()); break;
+      case 'log': value = Math.log10(a()); break;
+      case 'ln': value = Math.log(a()); break;
+      case 'sin': case 'cos': case 'tan': value = Math[n.op](a() * Math.PI / 180); break;
+      case 'asin': case 'acos': case 'atan': value = Math[n.op](a()) * 180 / Math.PI; break;
+      case 'round': { const x = a(), factor = n.args.length === 2 ? 10 ** b() : 1; value = Math.sign(x * factor) * Math.round(Math.abs(x * factor)) / factor; break; }
+      case 'rounddown': value = Math.floor(a() + 1e-9); break;
+      case 'roundup': value = Math.ceil(a() - 1e-9); break;
+      default: throw new Error(`Unknown operation '${n.op}'`);
+    }
+    if (!Number.isFinite(value)) throw new Error('Formula result is not a finite number');
+    return value;
+  }
+  function evalExpr(text, lookup) { return evalFormula(parseFormula(text), lookup); }
 
   const BUILTIN_PLANES = { 'Center (Left/Right)': 'x', 'Center (Front/Back)': 'y', 'Placement Side': 'y', 'Ref. Level': 'z' };
   const NUMERIC = ['length', 'angle', 'number', 'integer'];
@@ -793,10 +855,19 @@
   function resolver(spec, typeName, overrides) {
     const lc = n => String(n).trim().toLowerCase();
     const values = new Map();
-    for (const p of spec.parameters || []) if (NUMERIC.includes(p.kind) && num(p.value) !== undefined) values.set(lc(p.name), num(p.value));
+    const parameters = spec.parameters || [];
+    const formulaKind = p => NUMERIC.includes(p.kind) || p.kind === 'yesno';
+    const formulas = new Map(parameters.filter(p => formulaKind(p) && p.formula?.trim()).map(p => [lc(p.name), p]));
+    const booleanValue = v => +!['no', 'false', 'off', '0'].includes(String(v).trim().toLowerCase());
+    for (const p of parameters) if (formulaKind(p) && !formulas.has(lc(p.name))) {
+      if (num(p.value) !== undefined) values.set(lc(p.name), num(p.value));
+      else if (p.kind === 'yesno') values.set(lc(p.name), booleanValue(p.value));
+    }
     const type = (spec.types || []).find(t => t.name === typeName) || (spec.types || [])[0];
-    for (const [k, v] of Object.entries(type?.values || {})) if (num(v) !== undefined) values.set(lc(k), num(v));
-    for (const [k, v] of Object.entries(overrides || {})) if (typeof v === 'number') values.set(lc(k), v);
+    for (const source of [type?.values, overrides]) for (const [k, v] of Object.entries(source || {})) if (!formulas.has(lc(k))) {
+      if (num(v) !== undefined) values.set(lc(k), num(v));
+      else if (parameters.some(p => lc(p.name) === lc(k) && p.kind === 'yesno')) values.set(lc(k), booleanValue(v));
+    }
     // Lookup tables (mirrors C# Lookups.Apply): the size (e.g. Nominal Diameter) picks a row that drives the column parameters.
     for (const l of spec.lookups || []) {
       const rows = l.rows || {}, keys = Object.keys(rows);
@@ -808,14 +879,30 @@
       (l.columns || []).forEach((c, i) => { if (typeof row[i] === 'number') values.set(lc(c), row[i]); });
     }
     const lookup = n => values.get(lc(n));
-    const formulas = (spec.parameters || []).filter(p => NUMERIC.includes(p.kind) && p.formula);
-    for (let pass = 0; pass <= formulas.length; pass++) {
-      let changed = false;
-      for (const f of formulas) {
-        try { const v = evalExpr(f.formula, lookup); if (values.get(lc(f.name)) !== v) { values.set(lc(f.name), v); changed = true; } } catch (e) { /* reported elsewhere */ }
-      }
-      if (!changed) break;
+    for (const key of formulas.keys()) values.delete(key);
+    const active = [], issues = new Map();
+    function calculate(name) {
+      const key = lc(name), f = formulas.get(key);
+      if (!f || values.has(key)) return lookup(name);
+      if (issues.has(key)) throw issues.get(key);
+      const cycle = active.indexOf(key);
+      if (cycle >= 0) throw Object.assign(new Error('Circular formula dependency: ' + [...active.slice(cycle), key].join(' -> ')), { root: f.name });
+      active.push(key);
+      try {
+        const syntax = parseFormula(f.formula);
+        for (const dep of new Set(formulaIdentifiers(syntax))) if (calculate(dep) == null) throw new Error(`Unknown or nonnumeric parameter '${dep}'`);
+        let v = evalFormula(syntax, calculate);
+        if (f.kind === 'yesno') v = +(v !== 0);
+        values.set(key, v);
+        return v;
+      } catch (e) {
+        if (!e.root) e.root = f.name;
+        issues.set(key, e);
+        throw e;
+      } finally { active.pop(); }
     }
+    for (const f of formulas.values()) try { calculate(f.name); } catch (e) { /* recorded in issues */ }
+    const formulaErrors = [...new Set(issues.values())].map(e => `Formula of '${e.root}' could not be evaluated: ${e.message}`);
     const planes = new Map((spec.planes || []).map(p => [lc(p.name), p]));
     const cache = new Map();
     const isPlane = n => typeof n === 'string' && (n.trim() in BUILTIN_PLANES || planes.has(lc(n)));
@@ -1011,14 +1098,14 @@
       }
       return out;
     }
-    return { values, lookup, planeOffset, solid, solidAll, type, ev, bound };
+    return { values, lookup, planeOffset, solid, solidAll, type, ev, bound, formulaErrors };
   }
 
   /** Same shape as one entry of the C# PreviewScene: { objects, planes, values, errors }. */
   function resolveScene(spec, typeName, overrides) {
     const R = resolver(spec, typeName, overrides);
     const mats = new Map((spec.materials || []).map(m => [String(m.name).toLowerCase(), m]));
-    const objects = [], errors = [];
+    const objects = [], errors = [...R.formulaErrors];
     for (const s of spec.solids || []) {
       try {
         const m = mats.get(String(s.material || '').toLowerCase());
@@ -1148,9 +1235,11 @@
     const lc = String(name).toLowerCase();
     const pick = obj => { for (const [k, v] of Object.entries(obj || {})) if (k.toLowerCase() === lc) return v; return undefined; };
     const type = (spec.types || []).find(t => t.name === typeName) || (spec.types || [])[0];
+    const p = (spec.parameters || []).find(p => p.name.toLowerCase() === lc);
+    if (p?.kind === 'yesno' && p.formula?.trim()) return !!resolver(spec, typeName, overrides).lookup(p.name);
     let v = pick(overrides);
     if (v === undefined) v = pick(type?.values);
-    if (v === undefined) v = (spec.parameters || []).find(p => p.name.toLowerCase() === lc)?.value;
+    if (v === undefined) v = p?.value;
     if (v === undefined || v === null) return true;
     if (typeof v === 'boolean') return v;
     if (typeof v === 'number') return v !== 0;

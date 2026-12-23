@@ -162,7 +162,7 @@ namespace FamilyForge.Setup
             {
                 bool found = SetupCore.RevitFound(y), has = SetupCore.FamilyForgeInstalled(y);
                 var installed = SetupCore.InstalledVersion(y);
-                bool newer = installed != null && installed > SetupVersion;
+                bool newer = installed != null && !SetupCore.CanReplaceInstalled(y, installed, SetupVersion);
                 if (!_yearBoxes.TryGetValue(y, out var cb))
                 {
                     cb = new CheckBox { IsChecked = found && !newer, IsEnabled = !newer, Style = CheckStyle() };
