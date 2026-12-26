@@ -19,9 +19,7 @@ flowchart LR
 1. **Close Autodesk Revit** completely (all open sessions).
 2. **Download** [`FamilyForge-Setup.exe`](https://github.com/Neo007-Black/FamilyForge/releases/latest) from GitHub Releases.
 3. **Prepare one AI provider** (you only need one):
-   - **Claude Code CLI** *(Claude subscription)*: install Claude Code, open a terminal, run `claude`, and sign in once.
-   - **Codex CLI** *(ChatGPT subscription)*: run `npm i -g @openai/codex`, then run `codex` once and sign in.
-   - **Antigravity CLI** *(Google account)*: install Antigravity CLI and run `agy` once interactively to sign in.
+   - **Claude Code**, **Codex** or **Antigravity** requires an account with the selected provider and internet access for installation and sign-in.
    - **Anthropic API** or **OpenAI API**: have your API key ready (stored encrypted with Windows DPAPI for your user account only).
 
 ### Installer Walkthrough (3 Steps)
@@ -36,7 +34,8 @@ If Setup finds an older FamilyForge version, click **Update**. Setup updates the
 
 2. **Step 2 — AI provider**
    - Select your AI provider (or paste your API key).
-   - Click **Check** to verify your CLI sign-in or API connection.
+   - Setup checks the selected CLI and its sign-in status. Choose **Install & sign in** to download and install a missing CLI for your Windows account, or **Sign in** for an existing CLI. Complete the provider's prompts in the browser or terminal. Setup checks your session again automatically.
+   - For an API key, click **Check**. If installation is blocked, install the selected CLI manually and retry.
    - **Next** unlocks once the check passes.
 
 3. **Step 3 — Install**

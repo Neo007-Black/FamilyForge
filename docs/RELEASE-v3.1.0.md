@@ -2,6 +2,10 @@
 
 Stable release for Autodesk Revit 2018–2026 on Windows. This document covers the changes from the published v3.0.0 release through the local development builds and the updated v3.1.0 stable release. The final nested-parameter and formula fixes were tested in the local v3.1.1-beta and v3.1.2-beta builds and are included in v3.1.0.
 
+## Setup update
+
+On first installation, choose Claude Code, Codex or Antigravity. Setup checks the selected CLI and its sign-in status. Choose **Install & sign in** to install a missing CLI in the background or **Sign in** to connect an existing installation. Complete the provider prompts in your browser or terminal. Setup verifies the session before enabling **Next**. Existing signed-in sessions are reused.
+
 ## v3.0.0 — December 15, 2026
 
 - Successfully built families are saved as `.rfa` files. Open them from Recent or save them as reusable design examples.

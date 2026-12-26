@@ -143,7 +143,7 @@ namespace FamilyForge.Core.AI
         protected override string ExeName => "codex";
         protected override string[] KnownPaths => new[]
         {
-            @"%APPDATA%\npm\codex.cmd",
+            @"%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe", @"%APPDATA%\npm\codex.cmd",
             @"%USERPROFILE%\.local\bin\codex.exe",
             @"%LOCALAPPDATA%\Microsoft\WindowsApps\codex.exe"
         };
@@ -214,7 +214,7 @@ namespace FamilyForge.Core.AI
         public override AiProviderKind Kind => AiProviderKind.Antigravity;
         public override string DisplayName => "Antigravity CLI";
         protected override string ExeName => "agy";
-        protected override string[] KnownPaths => new[] { @"%LOCALAPPDATA%\Programs\antigravity-cli\agy.exe", @"%USERPROFILE%\.local\bin\agy.exe", @"%APPDATA%\npm\agy.cmd" };
+        protected override string[] KnownPaths => new[] { @"%LOCALAPPDATA%\agy\bin\agy.exe", @"%LOCALAPPDATA%\Programs\antigravity-cli\agy.exe", @"%USERPROFILE%\.local\bin\agy.exe", @"%APPDATA%\npm\agy.cmd" };
         protected override string InstallHint => "Install the Antigravity CLI, run 'agy' once interactively to sign in, or set its path in Settings.";
 
         /// <summary>Runs "agy models" and keeps the model slugs (first token of each line that looks like one).</summary>

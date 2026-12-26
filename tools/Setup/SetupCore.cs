@@ -159,7 +159,7 @@ namespace FamilyForge.Setup
     /// <summary>One AI provider FamilyForge can use. Kind is the AiProviderKind name written to settings.json.</summary>
     public sealed class Provider
     {
-        public string Kind, Title, Note, Exe, PathField, KeyField, KeyHint, InstallHint;
+        public string Kind, Title, Note, Exe, PathField, KeyField, KeyHint, InstallHint, InstallerUrl, LoginArgs, StatusArgs;
         public string[] KnownPaths = new string[0];
         public bool IsKey => KeyField != null;
 
@@ -167,12 +167,15 @@ namespace FamilyForge.Setup
         {
             new Provider { Kind = "ClaudeCode", Title = "Claude Code", Note = "Your Claude subscription, through the Claude Code CLI", Exe = "claude", PathField = "ClaudePath",
                 KnownPaths = new[] { @"%USERPROFILE%\.local\bin\claude.exe", @"%APPDATA%\npm\claude.cmd", @"%LOCALAPPDATA%\Programs\claude\claude.exe" },
+                InstallerUrl = "https://claude.ai/install.ps1", LoginArgs = "auth login", StatusArgs = "auth status",
                 InstallHint = "Install Claude Code from claude.com/code, run 'claude' once and sign in, then check again." },
             new Provider { Kind = "Codex", Title = "Codex (ChatGPT)", Note = "Your ChatGPT subscription, through the Codex CLI", Exe = "codex", PathField = "CodexPath",
-                KnownPaths = new[] { @"%APPDATA%\npm\codex.cmd", @"%USERPROFILE%\.local\bin\codex.exe" },
+                KnownPaths = new[] { @"%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe", @"%APPDATA%\npm\codex.cmd", @"%USERPROFILE%\.local\bin\codex.exe" },
+                InstallerUrl = "https://chatgpt.com/codex/install.ps1", LoginArgs = "login", StatusArgs = "login status",
                 InstallHint = "Install with 'npm i -g @openai/codex', run 'codex' once and sign in with ChatGPT, then check again." },
             new Provider { Kind = "Antigravity", Title = "Antigravity (Google)", Note = "Your Google account, through the Antigravity CLI", Exe = "agy", PathField = "AntigravityPath",
-                KnownPaths = new[] { @"%LOCALAPPDATA%\Programs\antigravity-cli\agy.exe", @"%USERPROFILE%\.local\bin\agy.exe", @"%APPDATA%\npm\agy.cmd" },
+                KnownPaths = new[] { @"%LOCALAPPDATA%\agy\bin\agy.exe", @"%LOCALAPPDATA%\Programs\antigravity-cli\agy.exe", @"%USERPROFILE%\.local\bin\agy.exe", @"%APPDATA%\npm\agy.cmd" },
+                InstallerUrl = "https://antigravity.google/cli/install.ps1", LoginArgs = "login", StatusArgs = "login --status",
                 InstallHint = "Install the Antigravity CLI, run 'agy' once and sign in, then check again." },
             new Provider { Kind = "AnthropicApi", Title = "Anthropic API key", Note = "Pay per use with your own key", KeyField = "AnthropicKeyProtected", KeyHint = "sk-ant-..." },
             new Provider { Kind = "OpenAiApi", Title = "OpenAI API key", Note = "Pay per use with your own key", KeyField = "OpenAiKeyProtected", KeyHint = "sk-..." },
@@ -196,34 +199,77 @@ namespace FamilyForge.Setup
                 if (string.IsNullOrWhiteSpace(dir)) continue;
                 foreach (var ext in new[] { ".exe", ".cmd", ".bat" })
                 {
-                    try { var f = System.IO.Path.Combine(dir.Trim(), p.Exe + ext); if (File.Exists(f)) return f; } catch (ArgumentException) { }
+                    try { var f = System.IO.Path.Combine(dir.Trim().Trim('"'), p.Exe + ext); if (System.IO.Path.IsPathRooted(f) && File.Exists(f)) return f; } catch (ArgumentException) { }
                 }
             }
             foreach (var k in p.KnownPaths) { var f = Environment.ExpandEnvironmentVariables(k); if (File.Exists(f)) return f; }
             return null;
         }
 
-        /// <summary>A CLI: found on this PC and answers --version.</summary>
-        public static Task<CheckResult> CheckCliAsync(Provider p) => Task.Run(() =>
+        // Only an explicit setup action may install software or open the sign-in window.
+        public static Task<CheckResult> CheckCliAsync(Provider p, bool connect = false,
+            IProgress<string> progress = null) => Task.Run(() =>
         {
-            var exe = FindExe(p);
-            if (exe == null) return CheckResult.Bad("Not found on this PC. " + p.InstallHint);
             try
             {
-                bool script = exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || exe.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
-                var psi = new ProcessStartInfo(script ? "cmd.exe" : exe, script ? "/c \"\"" + exe + "\" --version\"" : "--version")
-                { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-                using (var proc = Process.Start(psi))
+                var exe = FindExe(p);
+                if (exe == null)
                 {
-                    var outTask = proc.StandardOutput.ReadToEndAsync();
-                    if (!proc.WaitForExit(20000)) { try { proc.Kill(); } catch { } return CheckResult.Bad("Found, but it did not answer. Run '" + p.Exe + "' once in a terminal and sign in."); }
-                    var text = (outTask.Result ?? "").Trim().Split('\n')[0].Trim();
-                    if (proc.ExitCode != 0) return CheckResult.Bad("Found, but it reported an error. Run '" + p.Exe + "' once in a terminal and sign in.");
-                    return CheckResult.Good("Ready" + (text.Length > 0 ? " · " + (text.Length > 40 ? text.Substring(0, 40) : text) : ""), exe);
+                    if (!connect) return CheckResult.Bad("CLI missing. Choose Install & sign in.");
+                    progress?.Report("Downloading and installing " + p.Title + "…");
+                    var powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+                    var command = "-NoProfile -NonInteractive -Command \"$ErrorActionPreference='Stop'; " +
+                        "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " +
+                        "Invoke-RestMethod -Uri '" + p.InstallerUrl + "' | Invoke-Expression\"";
+                    int result = Run(powershell, command, 600);
+                    exe = FindExe(p);
+                    if (result != 0 || exe == null)
+                        return CheckResult.Bad("Install failed. Check your network and retry. " + p.InstallHint);
                 }
+
+                progress?.Report("Checking CLI and sign-in…");
+                if (Run(exe, "--version", 30) != 0)
+                    return CheckResult.Bad("CLI failed to start. " + p.InstallHint);
+                if (Run(exe, p.StatusArgs, 30) != 0)
+                {
+                    if (!connect) return CheckResult.Bad("CLI installed. Choose Sign in to connect your account.");
+                    progress?.Report("Complete sign-in in the browser or terminal, then return here.");
+                    Run(exe, p.LoginArgs, 600, interactive: true);
+                    if (Run(exe, p.StatusArgs, 30) != 0)
+                        return CheckResult.Bad("Sign-in unconfirmed. Retry or update the CLI. " + p.InstallHint);
+                }
+                return CheckResult.Good("Ready · Signed in", exe);
             }
-            catch (Exception e) { return CheckResult.Bad("Found, but could not start: " + e.Message); }
+            catch (Exception e) { return CheckResult.Bad(e.Message + " Retry or check the CLI manually."); }
         });
+
+        static int Run(string exe, string args, int seconds, bool interactive = false)
+        {
+            bool script = exe.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) ||
+                          exe.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
+            var start = new ProcessStartInfo
+            {
+                FileName = script ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : exe,
+                Arguments = script ? "/d /s /c \"\"" + exe + "\" " + args + "\"" : args,
+                WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                UseShellExecute = false,
+                CreateNoWindow = !interactive,
+                RedirectStandardOutput = !interactive,
+                RedirectStandardError = !interactive,
+            };
+            using (var process = Process.Start(start))
+            {
+                // Drain both pipes without retaining account details or login URLs.
+                if (!interactive)
+                {
+                    process.BeginOutputReadLine();
+                    process.BeginErrorReadLine();
+                }
+                if (process.WaitForExit(seconds * 1000)) return process.ExitCode;
+                try { process.Kill(); } catch (InvalidOperationException) { }
+                throw new TimeoutException("The operation timed out.");
+            }
+        }
 
         /// <summary>An API key: asks the provider for its model list, which only works with a valid key.</summary>
         public static async Task<CheckResult> CheckKeyAsync(Provider p, string key)

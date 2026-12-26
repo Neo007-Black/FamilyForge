@@ -125,9 +125,9 @@ FamilyForge for Revit - how to install          Created by TYRO
    If setup finds an older FamilyForge version, click Update to replace those add-ins and keep your settings.
    On a first install, continue with the steps below.
 3. Step 1: tick the Revit versions to install for (the ones found on your PC are ticked).
-4. Step 2: choose ONE AI provider and press Check. Next unlocks when the check passes.
-   - Claude Code / Codex / Antigravity: install the CLI and sign in once first.
-   - API key: paste your own key. It is stored encrypted for your Windows user only.
+4. Step 2: choose ONE AI provider. Next unlocks when the check passes.
+   - Claude Code / Codex / Antigravity: choose Install & sign in or Sign in if needed. Complete the provider prompts.
+   - API key: paste your own key and click Check. It is stored encrypted for your Windows user only.
 5. Step 3: press Install, then start Revit and open the FamilyForge tab.
 
 No keys or sign-ins are included in this installer.

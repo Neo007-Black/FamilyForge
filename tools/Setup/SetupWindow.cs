@@ -37,7 +37,8 @@ namespace FamilyForge.Setup
         readonly TextBlock[] _dotLabels = new TextBlock[3];
         Grid _body;
         Button _next, _back, _cancel, _uninstall;
-        bool _installed;
+        bool _installed, _checking;
+        readonly Dictionary<string, Button> _actions = new Dictionary<string, Button>();
 
         public SetupWindow()
         {
@@ -190,7 +191,7 @@ namespace FamilyForge.Setup
         {
             var p = new StackPanel();
             p.Children.Add(H("Which AI should FamilyForge use?"));
-            p.Children.Add(Sub("Choose one. It is checked on this PC before you can go on. You can change it later in FamilyForge settings."));
+            p.Children.Add(Sub("Choose one provider. Setup can install its CLI from the provider and open sign-in."));
             var list = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
             foreach (var pr in Provider.All)
             {
@@ -198,7 +199,7 @@ namespace FamilyForge.Setup
                 {
                     rb = new RadioButton { GroupName = "ai", Style = RadioStyle() };
                     var k = pr;
-                    rb.Checked += async (s, e) => { UpdateNext(); if (!k.IsKey && !_checks.ContainsKey(k.Kind)) await CheckAsync(k); };
+                    rb.Checked += async (s, e) => { UpdateNext(); if (!_checking && !k.IsKey && !_checks.ContainsKey(k.Kind)) await CheckAsync(k); };
                     _radios[pr.Kind] = rb;
                     _status[pr.Kind] = new TextBlock { Foreground = Muted, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(26, 4, 0, 0) };
                     if (pr.IsKey)
@@ -214,7 +215,6 @@ namespace FamilyForge.Setup
                 g.ColumnDefinitions.Add(new ColumnDefinition());
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 var left = new StackPanel();
-                var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
                 rb.Content = new StackPanel
                 {
                     Margin = new Thickness(10, 0, 0, 0),
@@ -225,7 +225,12 @@ namespace FamilyForge.Setup
                 left.Children.Add(_status[pr.Kind]);
                 g.Children.Add(left);
                 var chk = Ghost("Check"); chk.Padding = new Thickness(12, 4, 12, 4); chk.VerticalAlignment = VerticalAlignment.Top;
-                var kk = pr; chk.Click += async (s, e) => { _radios[kk.Kind].IsChecked = true; await CheckAsync(kk); };
+                _actions[pr.Kind] = chk;
+                chk.Click += async (s, e) =>
+                {
+                    bool ready = _checks.TryGetValue(pr.Kind, out var previous) && previous.Ok;
+                    await CheckAsync(pr, connect: !pr.IsKey && !ready);
+                };
                 Grid.SetColumn(chk, 1); g.Children.Add(chk);
                 list.Children.Add(Card(g, new Thickness(14, 9, 10, 9)));
                 ShowCheck(pr);
@@ -234,18 +239,37 @@ namespace FamilyForge.Setup
             return p;
         }
 
-        async Task CheckAsync(Provider p)
+        async Task CheckAsync(Provider p, bool connect = false)
         {
-            _status[p.Kind].Foreground = Muted; _status[p.Kind].Text = "Checking…";
-            _next.IsEnabled = false;
-            var r = p.IsKey ? await AiCheck.CheckKeyAsync(p, _keys[p.Kind].Password) : await AiCheck.CheckCliAsync(p);
-            _checks[p.Kind] = r;
-            ShowCheck(p);
-            UpdateNext();
+            if (_checking) return;
+            _checking = true;
+            _radios[p.Kind].IsChecked = true;
+            _body.IsEnabled = _back.IsEnabled = _next.IsEnabled = false;
+            _status[p.Kind].Foreground = Muted;
+            _status[p.Kind].Text = "Checking…";
+            try
+            {
+                var progress = new Progress<string>(message => _status[p.Kind].Text = message);
+                _checks[p.Kind] = p.IsKey
+                    ? await AiCheck.CheckKeyAsync(p, _keys[p.Kind].Password)
+                    : await AiCheck.CheckCliAsync(p, connect, progress);
+                ShowCheck(p);
+            }
+            finally
+            {
+                _checking = false;
+                _body.IsEnabled = _back.IsEnabled = true;
+                UpdateNext();
+            }
         }
 
         void ShowCheck(Provider p)
         {
+            if (!p.IsKey)
+            {
+                bool ready = _checks.TryGetValue(p.Kind, out var check) && check.Ok;
+                _actions[p.Kind].Content = AiCheck.FindExe(p) == null ? "Install & sign in" : ready ? "Check" : "Sign in";
+            }
             if (!_checks.TryGetValue(p.Kind, out var r)) return;
             _status[p.Kind].Foreground = r.Ok ? Good : Bad;
             _status[p.Kind].Text = (r.Ok ? "✓ " : "✕ ") + r.Message;

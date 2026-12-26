@@ -27,9 +27,7 @@ See [What's new in v3.1.0](docs/RELEASE-v3.1.0.md) for the complete update histo
 - [.NET 8 SDK](https://dotnet.microsoft.com/download) to build (it also builds the .NET Framework 4.8 targets)
 - Microsoft Edge WebView2 Runtime (already installed on Windows 11)
 - One AI provider:
-  - **Claude Code**: install it, run `claude` once and sign in (Claude subscription)
-  - **ChatGPT**: `npm i -g @openai/codex`, run `codex` once and sign in with ChatGPT
-  - **Antigravity**: install the Antigravity CLI, run `agy` once interactively to sign in
+  - **Claude Code**, **Codex (ChatGPT)** or **Antigravity (Google)**: select your provider in Setup. Choose **Install & sign in** for a missing CLI or **Sign in** for an existing CLI. Complete the provider's sign-in prompts. Setup verifies the session before continuing.
   - **Anthropic API** or **OpenAI API**: paste a key in Settings (stored encrypted for your Windows user)
 
 ## Build and install
